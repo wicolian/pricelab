@@ -1,0 +1,154 @@
+//! local state: ai cost events (stripe has no idea what a token costs you)
+//! and a small key/value store for cached snapshots, proposals and runs.
+
+use anyhow::Result;
+use rusqlite::{params, Connection};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub struct Db(Arc<Mutex<Connection>>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CostEvent {
+    pub id: String,
+    pub customer: String,
+    pub feature: String,
+    pub model: String,
+    #[serde(default)]
+    pub input_tokens: i64,
+    #[serde(default)]
+    pub output_tokens: i64,
+    /// cost in millionths of a usd, so tiny calls stay exact
+    pub cost_micros: i64,
+    pub ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CostRow {
+    pub customer: String,
+    pub feature: String,
+    pub model: String,
+    pub cost_micros: i64,
+    pub tokens: i64,
+    pub events: i64,
+}
+
+impl Db {
+    pub fn open(path: &str) -> Result<Self> {
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(dir).ok();
+        }
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "pragma journal_mode=wal;
+             create table if not exists cost_events(
+               id text primary key, customer text not null, feature text not null, model text not null,
+               input_tokens integer not null default 0, output_tokens integer not null default 0,
+               cost_micros integer not null, ts integer not null);
+             create index if not exists cost_events_cust_ts on cost_events(customer, ts);
+             create table if not exists kv(key text primary key, value text not null, updated integer not null);",
+        )?;
+        Ok(Self(Arc::new(Mutex::new(conn))))
+    }
+
+    pub fn insert_costs(&self, events: &[CostEvent]) -> Result<usize> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut n = 0;
+        {
+            let mut stmt = tx.prepare(
+                "insert or ignore into cost_events(id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts)
+                 values (?1,?2,?3,?4,?5,?6,?7,?8)",
+            )?;
+            for e in events {
+                n += stmt.execute(params![
+                    e.id, e.customer, e.feature, e.model, e.input_tokens, e.output_tokens, e.cost_micros, e.ts
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// cost grouped by customer, feature and model inside [from, to)
+    pub fn costs_between(&self, from: i64, to: i64) -> Result<Vec<CostRow>> {
+        let conn = self.0.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "select customer, feature, model, sum(cost_micros), sum(input_tokens+output_tokens), count(*)
+             from cost_events where ts >= ?1 and ts < ?2 group by customer, feature, model",
+        )?;
+        let rows = stmt
+            .query_map(params![from, to], |r| {
+                Ok(CostRow {
+                    customer: r.get(0)?,
+                    feature: r.get(1)?,
+                    model: r.get(2)?,
+                    cost_micros: r.get(3)?,
+                    tokens: r.get(4)?,
+                    events: r.get(5)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn costs_raw(&self, from: i64) -> Result<Vec<CostEvent>> {
+        let conn = self.0.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "select id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts from cost_events where ts >= ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![from], |r| {
+                Ok(CostEvent {
+                    id: r.get(0)?,
+                    customer: r.get(1)?,
+                    feature: r.get(2)?,
+                    model: r.get(3)?,
+                    input_tokens: r.get(4)?,
+                    output_tokens: r.get(5)?,
+                    cost_micros: r.get(6)?,
+                    ts: r.get(7)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn cost_count(&self) -> Result<i64> {
+        let conn = self.0.lock().unwrap();
+        Ok(conn.query_row("select count(*) from cost_events", [], |r| r.get(0))?)
+    }
+
+    pub fn clear_costs(&self) -> Result<()> {
+        self.0.lock().unwrap().execute("delete from cost_events", [])?;
+        Ok(())
+    }
+
+    pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        let json = serde_json::to_string(value)?;
+        let now = chrono::Utc::now().timestamp();
+        self.0.lock().unwrap().execute(
+            "insert into kv(key,value,updated) values(?1,?2,?3)
+             on conflict(key) do update set value=excluded.value, updated=excluded.updated",
+            params![key, json, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let conn = self.0.lock().unwrap();
+        let v: Option<String> = conn
+            .query_row("select value from kv where key=?1", params![key], |r| r.get(0))
+            .ok();
+        Ok(match v {
+            Some(s) => serde_json::from_str(&s).ok(),
+            None => None,
+        })
+    }
+
+    pub fn del(&self, key: &str) -> Result<()> {
+        self.0.lock().unwrap().execute("delete from kv where key=?1", params![key])?;
+        Ok(())
+    }
+}
