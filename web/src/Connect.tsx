@@ -60,7 +60,7 @@ export default function Connect({ onClose }: { onClose: () => void }) {
         </div>
         <div className="field">
           <label htmlFor="ok">
-            <Logo kind="ai" sm /> OpenAI API key <span className="opt">optional</span>
+            <Logo kind="ai" sm /> OpenAI API key <span className="opt">Optional</span>
           </label>
           <input
             id="ok"

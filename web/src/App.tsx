@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, type AppState } from './api'
-import { Activity, ArrowRightLeft, Building2, Coins, Eye, History, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, Building2, Coins, Eye, FlaskConical, History, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Logo, Toast } from './ui'
 import Hood from './Hood'
 import Connect from './Connect'
@@ -10,6 +10,7 @@ import Models from './pages/Models'
 import Replay from './pages/Replay'
 import Switch from './pages/Switch'
 import Billing from './pages/Billing'
+import Playground from './pages/Playground'
 
 type Ctx = {
   state: AppState | null
@@ -121,7 +122,8 @@ export default function App() {
     path === '/models' ? <Models /> :
     path === '/replay' ? <Replay /> :
     path === '/switch' ? <Switch /> :
-    path === '/billing' ? <Billing /> : <Margin />
+    path === '/billing' ? <Billing /> :
+    path === '/playground' ? <Playground /> : <Margin />
 
   const nav = (to: string, label: string, Icon: LucideIcon, done?: boolean) => (
     <a
@@ -151,11 +153,12 @@ export default function App() {
           <nav className="steps" ref={stepsRef} aria-label="steps">
             {steps.map((s) => nav(s.path, s.label, s.icon, state ? s.done(state) : false))}
             <span className="sep" aria-hidden />
+            {nav('/playground', 'Playground', FlaskConical)}
             {nav('/billing', 'Credits', Coins)}
             {bar && <span className="bar" style={{ width: bar.w, transform: `translateX(${bar.x}px)` }} />}
           </nav>
           <div className="gnav-right">
-            <button className={'hood-toggle' + (hood ? ' on' : '')} onClick={() => setHood((h) => !h)} aria-pressed={hood}>
+            <button className={'hood-toggle' + (hood ? ' on' : '')} onClick={() => setHood((h) => !h)} aria-pressed={hood} aria-label="Under the hood" title="Under the hood">
               <Activity size={14} strokeWidth={1.8} aria-hidden />
               <span className="hood-label">Under the hood</span>
             </button>

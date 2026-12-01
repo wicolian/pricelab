@@ -343,7 +343,7 @@ fn fallback_text(models: &mut [PricingModel], a: &Analysis) {
     for m in models.iter_mut() {
         let (h, r, k): (&str, Vec<String>, Vec<String>) = match m.id.as_str() {
             "seat_overage" => (
-                "keep the price people know, stop giving heavy use away",
+                "Keep the price people know, stop giving heavy use away",
                 vec![
                     format!("{loss} customers cost more than they pay today, almost all of it is {top}."),
                     "A normal month stays inside the allowance, so most customers see no change.".into(),
@@ -352,7 +352,7 @@ fn fallback_text(models: &mut [PricingModel], a: &Analysis) {
                 vec!["Two prices on the invoice. Heavy users will notice and some will push back.".into()],
             ),
             "credits" => (
-                "one balance, every action burns credits at its real cost",
+                "One balance, every action burns credits at its real cost",
                 vec![
                     "The invoice shows credits for work done, not tokens and model names.".into(),
                     "Expensive actions burn more credits, so cost and price move together.".into(),
@@ -361,7 +361,7 @@ fn fallback_text(models: &mut [PricingModel], a: &Analysis) {
                 vec!["People need to learn what a credit buys. Show a live balance in the app.".into()],
             ),
             _ => (
-                "charge for work the customer can count",
+                "Charge for work the customer can count",
                 vec![
                     "A lesson completed or an essay graded is an output both sides can verify.".into(),
                     "Inputs like minutes and sessions become your cost to manage, not their bill.".into(),

@@ -326,7 +326,7 @@ export default function Margin() {
                     <td>
                       <MarginBar paid={c.billed_cents} cost={c.cost_cents} scale={scale} />
                     </td>
-                    <td className={'r num ' + (c.loss ? 'loss-t' : c.margin_pct > 60 ? 'gain-t' : '')}>{pct(c.margin_pct)}</td>
+                    <td className={'r num ' + (c.loss ? 'loss-t' : c.margin_pct > 60 ? 'gain-t' : '')}>{c.billed_cents === 0 ? 'Free' : pct(c.margin_pct)}</td>
                     <td>
                       <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                         {c.loss && <span className="tag loss">Losing {usd(c.cost_cents - c.billed_cents, 0)}</span>}

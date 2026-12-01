@@ -168,7 +168,7 @@ pub async fn ensure(st: &Stripe, cfg: &Config, db: &Db, ws: &str, label: &str) -
         "/v1/billing/credit_grants",
         &Form::new()
             .set("customer", &customer)
-            .set("name", "welcome credits")
+            .set("name", "Welcome credits")
             .set("category", "promotional")
             .set("amount[type]", "monetary")
             .set("amount[monetary][value]", WELCOME_CREDITS)
@@ -386,7 +386,7 @@ pub async fn confirm(st: &Stripe, db: &Db, ws: &str, session_id: &str) -> Result
         return Err(anyhow!("Checkout is not paid yet"));
     }
     let credits = sess["metadata"]["pricelab_credits"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0);
-    grant(st, &state, credits, "top-up (checkout)", session_id).await?;
+    grant(st, &state, credits, "Top-up (Checkout)", session_id).await?;
     if let Some(pm) = sess["payment_intent"]["payment_method"].as_str() {
         st.post(
             &format!("/v1/customers/{}", state.customer),
@@ -425,7 +425,7 @@ pub async fn auto_topup(st: &Stripe, db: &Db, ws: &str) -> Result<i64> {
     if pi["status"].as_str() != Some("succeeded") {
         return Err(anyhow!("Auto top-up payment is {}", s(&pi["status"])));
     }
-    grant(st, &state, state.auto.pack, "auto top-up", &s(&pi["id"])).await?;
+    grant(st, &state, state.auto.pack, "Auto top-up", &s(&pi["id"])).await?;
     Ok(state.auto.pack)
 }
 
