@@ -50,6 +50,9 @@ export async function streamPost(path: string, body: unknown, on: (event: string
   }
 }
 
+/** a link only for a web address; anything else (javascript:, data:) renders as plain text */
+export const webHref = (url?: string | null) => (url && /^https?:\/\//i.test(url) ? url : undefined)
+
 export const aborted = (e: unknown) => e instanceof DOMException && e.name === 'AbortError'
 
 export function reducedMotion() {
@@ -99,8 +102,9 @@ export function SourceChip({ id, sources }: { id: string; sources: AiSource[] })
   if (!s) return null
   const label = s.kind === 'competitor' ? s.label : (SHORT[s.id] ?? s.label)
   const title = `${s.label}${s.fictional ? ' (fictional)' : ''}`
-  return s.url ? (
-    <a className={'src-chip k-' + s.kind} href={s.url} target="_blank" rel="noreferrer" title={title}>
+  const href = webHref(s.url)
+  return href ? (
+    <a className={'src-chip k-' + s.kind} href={href} target="_blank" rel="noreferrer" title={title}>
       {label}
     </a>
   ) : (

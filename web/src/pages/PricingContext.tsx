@@ -4,7 +4,7 @@
 import { useRef, useState } from 'react'
 import { Check, ExternalLink, Pencil, Plus, X } from 'lucide-react'
 import { api, type ContextResponse, type PageInfo, type PagePlan, type PricingContext } from '../api'
-import { aborted, revealAll, streamPost, Thinking, useReplay } from '../ai'
+import { aborted, revealAll, streamPost, Thinking, useReplay, webHref } from '../ai'
 import { ago, DemoLock, ErrorBox, Skeleton, useLoad } from '../ui'
 
 const money = (x: number) => (x >= 100 ? `$${Math.round(x).toLocaleString('en-US')}` : `$${+x.toFixed(2)}`)
@@ -108,7 +108,7 @@ function PageHead({ page, you }: { page: PageInfo; you?: boolean }) {
           {page.fictional && <span className="tag">Fictional</span>}
           {page.edited && <span className="tag">Corrected by you</span>}
         </div>
-        <a className="sub ctx-url" href={page.url} target="_blank" rel="noreferrer">
+        <a className="sub ctx-url" href={webHref(page.url)} target="_blank" rel="noreferrer">
           {host(page.url)}
           {new URL(page.url, location.href).pathname}
           <ExternalLink size={12} strokeWidth={1.8} aria-hidden />

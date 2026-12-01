@@ -1130,7 +1130,16 @@ async fn save_context(State(app): State<App>, W(ws): W, Json(mut c): Json<Contex
         if p.plans.len() > 12 {
             p.plans.truncate(12);
         }
-        let before = old.all().find(|o| o.id == p.id);
+        // a correction changes what was read, never where it was read from: the address,
+        // the reader and the fictional label come from the stored reading
+        let Some(b) = old.all().find(|o| o.id == p.id) else {
+            return Err(bad(StatusCode::BAD_REQUEST, "That page was not read here. Read it first, then correct it"));
+        };
+        p.url = b.url.clone();
+        p.source = b.source.clone();
+        p.read_at = b.read_at;
+        p.fictional = b.fictional;
+        let before = Some(b);
         if before.is_none_or(|b| serde_json::to_value(&b.plans).ok() != serde_json::to_value(&p.plans).ok() || b.positioning != p.positioning || b.target_customer != p.target_customer) {
             p.edited = true;
             // a person typed it, so it stands as checked
