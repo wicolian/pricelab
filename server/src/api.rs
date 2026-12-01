@@ -177,7 +177,11 @@ fn account_name(a: &Value) -> String {
 }
 
 async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
-    let ws = cookie_ws(&headers).and_then(|id| app.get(&id)).or_else(|| app.get(DEFAULT_WS));
+    // a cookie the server no longer knows means the session ended: never show the server's own account instead
+    let ws = match cookie_ws(&headers) {
+        Some(id) => app.get(&id),
+        None => app.get(DEFAULT_WS),
+    };
     let Some(ws) = ws else {
         return Ok(Json(json!({
             "connected": false,

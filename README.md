@@ -1,0 +1,81 @@
+# pricelab
+
+A pricing guard for AI products. It finds the customers who cost more in AI than they pay, replays your real customers under three new pricing models with Stripe's own invoice math, and switches the ones you pick without bill shock.
+
+![pricelab margin page](docs/img/margin.png)
+
+## Try it
+
+```
+cp .env.example .env                     # add a Stripe sandbox secret key, and an OpenAI key if you have one
+docker compose up --build                # http://localhost:8080
+docker compose run --rm pricelab seed    # optional: a fictional AI tutoring app, 45 customers, 90 days
+```
+
+No keys in a file? Leave `STRIPE_SECRET_KEY` empty and paste your keys in the app with **Connect Stripe**. Each browser gets its own workspace, keys stay in server memory, and live keys are refused.
+
+Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --release -- serve` in `server/`. For development, `pnpm dev` serves the UI on :5180 with the server on :8080.
+
+## How it works
+
+1. **Workspace** imports your products, prices, meters, customers and invoices from Stripe.
+2. **Margin** lines up what each customer paid with the AI cost they created, by feature and by plan, and flags losses every week.
+3. **Pricing** drafts seat plus overage, unified credits and pay per output from your unit costs. An LLM then tunes and explains them.
+4. **Replay** asks Stripe to price every customer, month and model with an invoice preview.
+5. **Switch** creates the prices in Stripe, moves customers at renewal with subscription schedules, caps the first new bill with a credit grant, and shows that first bill on a test clock.
+
+**Under the hood** (top right) shows every Stripe, Metronome and LLM call live, with the reason for it.
+
+## Stripe and Metronome APIs used
+
+| Stripe | Used for |
+|---|---|
+| `POST /v1/invoices/create_preview` | The replay: Stripe prices past months under each model |
+| Billing Meters, `meter_events`, `event_summaries` | Usage per customer per month, and new meters for credits |
+| Products, prices (licensed, graduated tiers, metered) | The new pricing, plus licensed twins for previews |
+| Subscriptions, `subscription_schedules` | Move customers at renewal, with no mid-month change |
+| `billing/credit_grants`, `credit_balance_summary`, `credit_balance_transactions` | The first-bill guard rail, and pricelab's own credits |
+| `test_helpers/test_clocks` | The seed's 90 days of history, and the first bill after a switch |
+| Coupons | Kept through previews and schedules |
+| `checkout/sessions`, `payment_intents` (off session) | Credit top-ups (Adaptive Pricing shows local currency) and auto top-up |
+| `billing/alerts` | A usage alert before pricelab credits run out |
+| Webhooks | `checkout.session.completed`, with signature checks |
+
+| Metronome | Used for |
+|---|---|
+| `billable-metrics`, `customers`, `ingest` | A cost ledger with token-level AI cost by model and feature |
+| `usage/groups` | Cost by model, read back on the margin page |
+| `contract-pricing/products`, `rate-cards` | A rate card for contract deals when you switch |
+
+Stripe API version `2026-10-28.endive`, called over plain HTTP from Rust so new Billing APIs are not held back by an SDK.
+
+## AI cost
+
+pricelab needs to know what your AI costs. Either post cost events from your app:
+
+```
+curl -X POST localhost:8080/api/cost-events -H 'content-type: application/json' \
+  -d '[{"id":"call_1","customer":"cus_123","feature":"tutorly_tutor_session","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":1796000000}]'
+```
+
+Or set a cost per unit for each meter on the workspace page.
+
+## Screens
+
+| Replay | Switch |
+|---|---|
+| ![replay](docs/img/replay.png) | ![switch](docs/img/switch.png) |
+
+On the demo business, Stripe ran 405 invoice previews in 25 seconds. Unified credits takes it from 46.6% to 65.2% gross margin with no customer losing money, and the switch goes live with a paid first invoice on a test clock.
+
+## Running it in public
+
+Set `PRICELAB_DEFAULT_READONLY=on` so the server's own workspace is view-only and visitors run things on their own keys. `PRICELAB_SHARED_LLM=on` lets visitors without an LLM key use the server's. Set `PRICELAB_INGEST_TOKEN` before you accept cost events from apps.
+
+## More
+
+- [One-page write-up](docs/writeup.md)
+
+## Stack
+
+Rust (axum, tokio, reqwest, rusqlite) for the API, replay and seed. React 19, Vite 8 and TypeScript 7 for the UI. One binary serves both. MIT licensed.
