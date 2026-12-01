@@ -1,0 +1,22 @@
+{
+  "name": "pricelab",
+  "version": "0.1.0",
+  "description": "A pricing guard for AI products, running on real Stripe usage. Runs the pricelab server on your machine.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "pricelab": "npm/cli.mjs"
+  },
+  "files": [
+    "npm/cli.mjs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wicolian/pricelab.git"
+  },
+  "homepage": "https://pricelab.kelashik.workers.dev",
+  "keywords": ["stripe", "pricing", "usage-based-billing", "ai", "margin"]
+}

@@ -8,6 +8,16 @@ A pricing guard for AI products. It finds the customers who cost more in AI than
 
 ## Try it
 
+On your own machine, with Node 20 or later and a Stripe sandbox key:
+
+```
+npx github:wicolian/pricelab            # downloads the server for your OS, opens http://localhost:8080
+```
+
+It fetches the build for your platform from the matching GitHub release, checks it against `SHA256SUMS`, and keeps its data in `~/.pricelab`. Paste your sandbox key in the app, or put `STRIPE_SECRET_KEY` in a `.env` file in the folder you run it from. `npx github:wicolian/pricelab seed` builds the demo business in your sandbox. Live keys are refused.
+
+Or with Docker:
+
 ```
 cp .env.example .env                     # add a Stripe sandbox secret key, and an OpenAI key if you have one
 docker compose up --build                # http://localhost:8080

@@ -1,0 +1,97 @@
+name: release
+
+# A version tag (v0.1.0) builds the server for each platform, bundles the web build with it,
+# and publishes them on a GitHub release with SHA256SUMS. npx pricelab downloads from there.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build, for example v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.3.4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile && pnpm build
+        working-directory: web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: web/dist
+
+  server:
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-15, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+        working-directory: server
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: pkg/web
+      - name: package
+        shell: bash
+        run: |
+          exe=pricelab; [ "$RUNNER_OS" = Windows ] && exe=pricelab.exe
+          cp "server/target/${{ matrix.target }}/release/$exe" pkg/
+          cp LICENSE pkg/
+          tar -czf "pricelab-${{ matrix.target }}.tar.gz" -C pkg .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pricelab-${{ matrix.target }}
+          path: pricelab-${{ matrix.target }}.tar.gz
+
+  publish:
+    needs: server
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pricelab-*
+          merge-multiple: true
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          sha256sum pricelab-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "pricelab $TAG" --notes "Run it with npx github:$GITHUB_REPOSITORY. Binaries for Linux, macOS and Windows, with SHA256SUMS."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber pricelab-*.tar.gz SHA256SUMS
