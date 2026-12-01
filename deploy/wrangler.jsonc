@@ -1,0 +1,21 @@
+// pricelab on Cloudflare: one Worker in front of one container that runs the Docker image.
+// One instance only, because visitor workspaces live in that one process's memory.
+{
+  "name": "pricelab",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "containers": [
+    {
+      "class_name": "AppContainer",
+      "image": "../Dockerfile",
+      "max_instances": 1,
+      "instance_type": "basic"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "APP", "class_name": "AppContainer" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AppContainer"] }]
+}
