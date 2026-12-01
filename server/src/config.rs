@@ -77,6 +77,17 @@ impl Config {
         }
     }
 
+    /// products that belong to the business being analysed (pricelab's own billing products never do)
+    pub fn product_in_scope(&self, p: &serde_json::Value) -> bool {
+        if p["metadata"]["pricelab_role"].is_string() {
+            return false;
+        }
+        match &self.scope {
+            Some((k, v)) => p["metadata"][k].as_str() == Some(v.as_str()),
+            None => true,
+        }
+    }
+
     /// metadata every object pricelab creates for the business carries
     pub fn scope_meta(&self) -> Vec<(String, String)> {
         let mut m = vec![("created_by".to_string(), "pricelab".to_string())];

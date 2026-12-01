@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { siStripe } from 'simple-icons'
+import { Lock } from 'lucide-react'
 
 export const usd = (cents: number, digits?: number) => {
   const v = cents / 100
@@ -101,7 +102,7 @@ export function SubNav({ title, children }: { title: string; children?: ReactNod
 }
 
 export function Spin() {
-  return <span className="spin" role="status" aria-label="working" />
+  return <span className="spin" role="status" aria-label="Working" />
 }
 
 export function ErrorBox({ error, retry }: { error: string; retry?: () => void }) {
@@ -115,6 +116,19 @@ export function ErrorBox({ error, retry }: { error: string; retry?: () => void }
           Try again
         </button>
       )}
+    </div>
+  )
+}
+
+/** in the public demo, a write action becomes this calm line: what it would do, and how to do it on your own data */
+export function DemoLock({ what, onConnect }: { what: string; onConnect: () => void }) {
+  return (
+    <div className="demo-lock">
+      <Lock size={14} strokeWidth={1.7} aria-hidden />
+      <span>Connect your own sandbox to {what}.</span>
+      <button className="btn" onClick={onConnect}>
+        Use your own Stripe sandbox
+      </button>
     </div>
   )
 }

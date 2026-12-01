@@ -4,7 +4,7 @@ A pricing guard for AI products. It finds the customers who cost more in AI than
 
 ![pricelab margin page](docs/img/margin.png)
 
-**Live demo:** https://pricelab.kelashik.workers.dev (bring a Stripe sandbox key; it stays in server memory only, never on disk, and is dropped after 6 idle hours).
+**Live demo:** https://pricelab.kelashik.workers.dev. Open the link and the demo data loads, view only. Bring your own Stripe sandbox key to run the switch (it stays in server memory only, never on disk, and is dropped after 6 idle hours).
 
 ## Try it
 
@@ -72,11 +72,13 @@ On the demo business, Stripe ran 405 invoice previews in 25 seconds. Unified cre
 
 ## Running it in public
 
-Set `PRICELAB_DEFAULT_READONLY=on` so the server's own workspace is view-only and visitors run things on their own keys. `PRICELAB_SHARED_LLM=on` lets visitors without an LLM key use the server's. Set `PRICELAB_INGEST_TOKEN` before you accept cost events from apps.
+Set `PRICELAB_DEFAULT_READONLY=on` so the server's own workspace is a view-only demo: at start it builds the margin check, the pricing models and one replay, shows only the business in `PRICELAB_SCOPE`, and refuses every write. Visitors run things on their own keys, billed in their own sandbox. `PRICELAB_SHARED_LLM=on` lets visitors without an LLM key use the server's. Set `PRICELAB_INGEST_TOKEN` before you accept cost events from apps.
 
 ## Hosting on Cloudflare
 
-`deploy/` runs the same Docker image on Cloudflare Containers behind a Worker. A push to `main` deploys it (`.github/workflows/deploy.yml`, needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). The public demo holds no keys of its own: the server's workspace is off, every visitor connects their own sandbox, at most 100 at a time.
+`deploy/` runs the same Docker image on Cloudflare Containers behind a Worker. A push to `main` deploys it (`.github/workflows/deploy.yml`, needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). The demo keys are Actions secrets (`STRIPE_DEMO_KEY`, `OPENAI_DEMO_KEY`, `METRONOME_DEMO_KEY`, `STRIPE_DEMO_WEBHOOK_SECRET`); the workflow passes them to the Worker as secrets and the Worker hands them to the container env. Visitors can connect their own sandbox, at most 100 at a time.
+
+To move the demo to another sandbox: run `pricelab seed` against it, update the `STRIPE_DEMO_KEY` secret, and run the deploy workflow.
 
 ## More
 

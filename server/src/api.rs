@@ -56,6 +56,8 @@ pub struct Ws {
     pub visitor: bool,
     /// unix time of the last request, for dropping idle visitor workspaces
     pub last_seen: std::sync::atomic::AtomicI64,
+    /// the public demo's start-up step ("margin", "pricing", "replay"), empty when ready
+    pub warm: Mutex<String>,
 }
 
 #[derive(Clone)]
@@ -84,9 +86,9 @@ pub async fn make_ws(
     db: Db,
     visitor: bool,
 ) -> anyhow::Result<Ws> {
-    let key = cfg.stripe_key.clone().ok_or_else(|| anyhow::anyhow!("no stripe key"))?;
+    let key = cfg.stripe_key.clone().ok_or_else(|| anyhow::anyhow!("No Stripe key"))?;
     let st = Stripe::new(key, cfg.stripe_account.clone())?.owned_by(id);
-    let account = st.why("connect: check the key and read the account").get("/v1/account", &Form::new()).await?;
+    let account = st.why("Connect: check the key and read the account").get("/v1/account", &Form::new()).await?;
     let st = st.for_account(account["id"].as_str().unwrap_or(""));
     let metronome = cfg.metronome_key.clone().map(|k| Metronome::new(k).owned_by(id));
     Ok(Ws {
@@ -102,6 +104,7 @@ pub async fn make_ws(
         account,
         visitor,
         last_seen: std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp()),
+        warm: Default::default(),
     })
 }
 
@@ -144,11 +147,11 @@ impl FromRequestParts<App> for W {
                 ws.last_seen.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
             }
             return ws.map(W).ok_or_else(|| {
-                bad(StatusCode::PRECONDITION_REQUIRED, "your session ended (the server restarted). connect your sandbox again")
+                bad(StatusCode::PRECONDITION_REQUIRED, "Your session ended (the server restarted). Connect your sandbox again")
             });
         }
         app.get(DEFAULT_WS).map(W).ok_or_else(|| {
-            bad(StatusCode::PRECONDITION_REQUIRED, "connect a stripe sandbox key to start")
+            bad(StatusCode::PRECONDITION_REQUIRED, "Connect a Stripe sandbox key to start")
         })
     }
 }
@@ -187,6 +190,22 @@ fn account_name(a: &Value) -> String {
         .to_string()
 }
 
+/// the public demo: the server's own workspace on a read-only server
+fn is_demo(app: &App, ws: &Ws) -> bool {
+    ws.id == DEFAULT_WS && app.base.default_readonly
+}
+
+/// the account as the ui shows it. the demo shows only the business it is scoped to,
+/// never the stripe account behind it
+fn account_view(app: &App, ws: &Ws) -> Value {
+    if is_demo(app, ws) {
+        let name = ws.cfg.scope.as_ref().map(|(_, v)| format!("{v} demo")).unwrap_or_else(|| "Demo".into());
+        return json!({"id": "demo", "name": name, "country": null, "currency": ws.account["default_currency"], "visitor": false});
+    }
+    json!({"id": ws.account["id"], "name": account_name(&ws.account), "country": ws.account["country"],
+           "currency": ws.account["default_currency"], "visitor": ws.visitor})
+}
+
 async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
     // a cookie the server no longer knows means the session ended: never show the server's own account instead
     let ws = match cookie_ws(&headers) {
@@ -210,7 +229,9 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
         "connected": true,
         "visitor": ws.visitor,
         "has_default": app.get(DEFAULT_WS).is_some(),
-        "account": {"id": ws.account["id"], "name": account_name(&ws.account), "country": ws.account["country"], "currency": ws.account["default_currency"]},
+        "account": account_view(&app, &ws),
+        "demo": is_demo(&app, &ws),
+        "warming": ws.warm.lock().unwrap().clone(),
         "mode": ws.st.key_mode(),
         "scope": ws.cfg.scope.as_ref().map(|(k, v)| format!("{k}={v}")),
         "llm": ws.cfg.llm_key.as_ref().map(|_| json!({"model": ws.cfg.llm_model, "base_url": ws.cfg.llm_base_url})),
@@ -242,10 +263,10 @@ fn nonempty(v: &Option<String>) -> Option<String> {
 async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<ConnectReq>) -> Result<Response, ApiError> {
     let key = req.stripe_key.trim().to_string();
     if key.starts_with("sk_live") || key.starts_with("rk_live") {
-        return Err(bad(StatusCode::BAD_REQUEST, "that is a live key. pricelab only takes sandbox or test keys (sk_test_ or rk_test_)"));
+        return Err(bad(StatusCode::BAD_REQUEST, "That is a live key. pricelab only takes sandbox or test keys (sk_test_ or rk_test_)"));
     }
     if !(key.starts_with("sk_test_") || key.starts_with("rk_test_") || key.starts_with("rkcs_test_")) {
-        return Err(bad(StatusCode::BAD_REQUEST, "paste a stripe sandbox secret key. it starts with sk_test_ or rk_test_"));
+        return Err(bad(StatusCode::BAD_REQUEST, "Paste a Stripe sandbox secret key. It starts with sk_test_ or rk_test_"));
     }
     let mut cfg = app.base.clone();
     cfg.stripe_key = Some(key);
@@ -262,7 +283,7 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
     let old = cookie_ws(&headers);
     let visitors = app.workspaces.read().unwrap().values().filter(|w| w.visitor && Some(&w.id) != old.as_ref()).count();
     if visitors >= MAX_VISITOR_WS {
-        return Err(bad(StatusCode::SERVICE_UNAVAILABLE, "pricelab is full right now. try again in a few minutes"));
+        return Err(bad(StatusCode::SERVICE_UNAVAILABLE, "pricelab is full right now. Try again in a few minutes"));
     }
     // check the key with stripe before touching this browser's current workspace
     let id = uuid::Uuid::new_v4().to_string();
@@ -274,7 +295,7 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
             for suffix in ["", "-wal", "-shm"] {
                 let _ = std::fs::remove_file(format!("{path}{suffix}"));
             }
-            return Err(bad(StatusCode::BAD_REQUEST, format!("stripe did not accept that key: {e:#}")));
+            return Err(bad(StatusCode::BAD_REQUEST, format!("Stripe did not accept that key: {e:#}")));
         }
     };
     if let Some(old) = old {
@@ -334,24 +355,15 @@ async fn disconnect(State(app): State<App>, headers: HeaderMap) -> Response {
 }
 
 /// what pricelab found in the connected account: the catalogue it imports
-async fn workspace(W(ws): W) -> R<Value> {
-    let st = ws.st.why("workspace: list the product catalogue and meters");
+async fn workspace(State(app): State<App>, W(ws): W) -> R<Value> {
+    let st = ws.st.why("Workspace: list the product catalogue and meters");
     let (qa, qb, qc) = (Form::new().set("active", "true"), Form::new().set("active", "true"), Form::new().set("status", "active"));
     let (products, prices, meters) = tokio::try_join!(
         st.list_all("/v1/products", &qa),
         st.list_all("/v1/prices", &qb),
         st.list_all("/v1/billing/meters", &qc),
     )?;
-    let in_scope = |p: &Value| -> bool {
-        if p["metadata"]["pricelab_role"].is_string() {
-            return false;
-        }
-        match &ws.cfg.scope {
-            Some((k, v)) => p["metadata"][k].as_str() == Some(v.as_str()),
-            None => true,
-        }
-    };
-    let products: Vec<Value> = products.into_iter().filter(|p| in_scope(p)).collect();
+    let products: Vec<Value> = products.into_iter().filter(|p| ws.cfg.product_in_scope(p)).collect();
     let catalogue: Vec<Value> = products
         .iter()
         .map(|p| {
@@ -380,8 +392,8 @@ async fn workspace(W(ws): W) -> R<Value> {
     let unit_costs: BTreeMap<String, f64> = ws.db.get("unit_costs")?.unwrap_or_default();
     let snap: Option<Snapshot> = ws.db.get("snapshot")?;
     Ok(Json(json!({
-        "account": {"id": ws.account["id"], "name": account_name(&ws.account), "country": ws.account["country"],
-                    "currency": ws.account["default_currency"], "visitor": ws.visitor},
+        "account": account_view(&app, &ws),
+        "demo": is_demo(&app, &ws),
         "catalogue": catalogue,
         "meters": meters,
         "unit_costs": unit_costs,
@@ -396,7 +408,7 @@ async fn workspace(W(ws): W) -> R<Value> {
 }
 
 async fn set_unit_costs(State(app): State<App>, W(ws): W, Json(costs): Json<BTreeMap<String, f64>>) -> R<Value> {
-    writable(&app, &ws)?;
+    writable(&app, &ws, "change unit costs")?;
     let clean: BTreeMap<String, f64> = costs.into_iter().filter(|(_, v)| v.is_finite() && *v > 0.0 && *v < 100_000.0).collect();
     ws.db.put("unit_costs", &clean)?;
     Ok(Json(json!({"ok": true, "unit_costs": clean})))
@@ -407,11 +419,11 @@ async fn seed_status(W(ws): W) -> Json<SeedState> {
 }
 
 async fn start_seed(State(app): State<App>, W(ws): W) -> R<SeedState> {
-    writable(&app, &ws)?;
+    writable(&app, &ws, "build the demo business")?;
     {
         let mut s = ws.seeding.lock().unwrap();
         if s.status == "running" {
-            return Err(bad(StatusCode::CONFLICT, "the demo business is already being built"));
+            return Err(bad(StatusCode::CONFLICT, "The demo business is already being built"));
         }
         *s = SeedState { status: "running".into(), lines: vec![], started_at: chrono::Utc::now().timestamp() };
     }
@@ -449,10 +461,10 @@ async fn start_seed(State(app): State<App>, W(ws): W) -> R<SeedState> {
     Ok(Json(ws.seeding.lock().unwrap().clone()))
 }
 
-/// on a public demo the server's own workspace is look-only
-fn writable(app: &App, ws: &Ws) -> Result<(), ApiError> {
-    if ws.id == DEFAULT_WS && app.base.default_readonly {
-        return Err(bad(StatusCode::FORBIDDEN, "this is the shared demo, so it is look-only. connect your own sandbox to run this"));
+/// on a public demo the server's own workspace is view only: nothing writes to its stripe account
+fn writable(app: &App, ws: &Ws, what: &str) -> Result<(), ApiError> {
+    if is_demo(app, ws) {
+        return Err(bad(StatusCode::FORBIDDEN, format!("This is demo data, so it is view only. Connect your own sandbox to {what}.")));
     }
     Ok(())
 }
@@ -485,7 +497,7 @@ async fn need_credits(app: &App, ws: &Ws, n: i64) -> Result<(), ApiError> {
     }
     Err(bad(
         StatusCode::PAYMENT_REQUIRED,
-        format!("this needs {n} credits and {} are left. top up on the credits page", b.available.max(0)),
+        format!("This needs {n} credits and {} are left. Top up on the Credits page", b.available.max(0)),
     ))
 }
 
@@ -512,7 +524,7 @@ pub async fn do_sync(app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
 }
 
 async fn sync_now(State(app): State<App>, W(ws): W) -> R<Value> {
-    writable(&app, &ws)?;
+    writable(&app, &ws, "check margin again")?;
     let n = ws.db.get::<Snapshot>("snapshot")?.map(|s| s.customers.len() as i64).unwrap_or(0);
     need_credits(&app, &ws, n).await?;
     let a = do_sync(&app, &ws).await?;
@@ -526,7 +538,7 @@ async fn sync_now(State(app): State<App>, W(ws): W) -> R<Value> {
 
 async fn analysis(W(ws): W) -> R<Value> {
     let a: Option<Analysis> = ws.db.get("analysis")?;
-    let Some(a) = a else { return Err(bad(StatusCode::NOT_FOUND, "not checked yet")) };
+    let Some(a) = a else { return Err(bad(StatusCode::NOT_FOUND, "Not checked yet")) };
     let snap: Option<Snapshot> = ws.db.get("snapshot")?;
     let alarms: Vec<margin::Alarm> = ws.db.get("alarms")?.unwrap_or_default();
     let estimated = snap.as_ref().map(|s| s.customers.iter().any(|c| c.months.iter().any(|m| m.cost_estimated))).unwrap_or(false);
@@ -545,16 +557,16 @@ async fn get_proposals(W(ws): W) -> R<Value> {
     let p: Option<Proposals> = ws.db.get("proposals")?;
     match p {
         Some(p) => Ok(Json(json!(p))),
-        None => Err(bad(StatusCode::NOT_FOUND, "no proposals yet")),
+        None => Err(bad(StatusCode::NOT_FOUND, "No proposals yet")),
     }
 }
 
 async fn make_proposals(State(app): State<App>, W(ws): W) -> R<Proposals> {
-    writable(&app, &ws)?;
-    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "check margin first"))?;
-    let a: Analysis = ws.db.get("analysis")?.ok_or_else(|| bad(StatusCode::CONFLICT, "check margin first"))?;
+    writable(&app, &ws, "draft new pricing models")?;
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let a: Analysis = ws.db.get("analysis")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
     if a.by_feature.iter().all(|f| f.cost_cents == 0) {
-        return Err(bad(StatusCode::CONFLICT, "pricelab needs ai cost to price against. set a cost per unit on the workspace page, or send cost events"));
+        return Err(bad(StatusCode::CONFLICT, "pricelab needs AI cost to price against. Set a cost per unit on the workspace page, or send cost events"));
     }
     let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a).await?;
     ws.db.put("proposals", &p)?;
@@ -573,13 +585,13 @@ async fn get_replay(W(ws): W) -> R<Replay> {
 }
 
 async fn start_replay(State(app): State<App>, W(ws): W) -> R<Replay> {
-    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "check margin first"))?;
-    let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "suggest pricing models first"))?;
-    writable(&app, &ws)?;
+    writable(&app, &ws, "run a new replay")?;
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?;
     let previous = {
         let mut r = ws.replay.lock().unwrap();
         if r.status == "running" {
-            return Err(bad(StatusCode::CONFLICT, "a replay is already running"));
+            return Err(bad(StatusCode::CONFLICT, "A replay is already running"));
         }
         std::mem::replace(
             &mut *r,
@@ -626,8 +638,8 @@ struct PlanQuery {
 
 /// what each customer pays today, would pay, and the capped first bill: all from the replay's stripe previews
 async fn switch_plan(W(ws): W, Query(q): Query<PlanQuery>) -> R<Value> {
-    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "check margin first"))?;
-    let replay: Replay = ws.db.get("replay")?.ok_or_else(|| bad(StatusCode::CONFLICT, "replay first"))?;
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let replay: Replay = ws.db.get("replay")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Replay first"))?;
     let p: Option<Proposals> = ws.db.get("proposals")?;
     let stale = p.map(|p| p.hash != replay.proposals_hash).unwrap_or(true);
     let rows: Vec<Value> = snap
@@ -659,26 +671,26 @@ struct SwitchReq {
 }
 
 async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchReq>) -> R<switch::Run> {
-    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "check margin first"))?;
-    let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "suggest pricing models first"))?;
+    writable(&app, &ws, "run the switch")?;
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?;
     if !p.models.iter().any(|m| m.id == req.model) {
-        return Err(bad(StatusCode::BAD_REQUEST, "unknown pricing model"));
+        return Err(bad(StatusCode::BAD_REQUEST, "Unknown pricing model"));
     }
     let valid: Vec<String> =
         req.customers.into_iter().filter(|id| snap.customers.iter().any(|c| &c.id == id)).collect();
     if valid.is_empty() {
-        return Err(bad(StatusCode::BAD_REQUEST, "pick at least one customer"));
+        return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer"));
     }
-    writable(&app, &ws)?;
     let replay: Option<Replay> = ws.db.get("replay")?;
     if replay.as_ref().map(|r| r.proposals_hash != p.hash).unwrap_or(true) {
-        return Err(bad(StatusCode::CONFLICT, "the pricing models changed after the last replay. replay again before you switch"));
+        return Err(bad(StatusCode::CONFLICT, "The pricing models changed after the last replay. Replay again before you switch"));
     }
     let model_name = p.models.iter().find(|m| m.id == req.model).map(|m| m.name.clone()).unwrap_or_default();
     let previous = {
         let mut r = ws.switch.lock().unwrap();
         if r.status == "running" {
-            return Err(bad(StatusCode::CONFLICT, "a switch is already running"));
+            return Err(bad(StatusCode::CONFLICT, "A switch is already running"));
         }
         std::mem::replace(
             &mut *r,
@@ -749,7 +761,7 @@ struct TopupReq {
     packs: i64,
 }
 async fn topup(State(app): State<App>, W(ws): W, Json(req): Json<TopupReq>) -> R<Value> {
-    writable(&app, &ws)?;
+    writable(&app, &ws, "buy credits")?;
     let (st, db) = app.billing_for(&ws);
     let url = selfbill::checkout(&st, &ws.cfg, &db, &ws.id, req.packs).await?;
     Ok(Json(json!({"url": url})))
@@ -761,7 +773,7 @@ struct ConfirmReq {
 }
 async fn confirm(State(app): State<App>, W(ws): W, Json(req): Json<ConfirmReq>) -> R<Value> {
     if !req.session_id.starts_with("cs_") {
-        return Err(bad(StatusCode::BAD_REQUEST, "not a checkout session id"));
+        return Err(bad(StatusCode::BAD_REQUEST, "Not a checkout session id"));
     }
     let (st, db) = app.billing_for(&ws);
     let credits = selfbill::confirm(&st, &db, &ws.id, &req.session_id).await?;
@@ -769,14 +781,14 @@ async fn confirm(State(app): State<App>, W(ws): W, Json(req): Json<ConfirmReq>) 
 }
 
 async fn set_auto(State(app): State<App>, W(ws): W, Json(req): Json<selfbill::Auto>) -> R<Value> {
-    writable(&app, &ws)?;
+    writable(&app, &ws, "change auto top-up")?;
     let (_, db) = app.billing_for(&ws);
     selfbill::set_auto(&db, &ws.id, req)?;
     Ok(Json(json!({"ok": true})))
 }
 
 async fn run_auto(State(app): State<App>, W(ws): W) -> R<Value> {
-    writable(&app, &ws)?;
+    writable(&app, &ws, "run an auto top-up")?;
     let (st, db) = app.billing_for(&ws);
     let credits = selfbill::auto_topup(&st, &db, &ws.id).await?;
     Ok(Json(json!({"credits": credits})))
@@ -788,8 +800,15 @@ struct ActivityQuery {
 }
 
 /// the under the hood feed: every stripe, metronome and llm call with its reason
-async fn activity(W(ws): W, Query(q): Query<ActivityQuery>) -> Json<Value> {
-    let (items, totals, last) = crate::activity::since(&ws.id, q.after.unwrap_or(0), 400);
+async fn activity(State(app): State<App>, W(ws): W, Query(q): Query<ActivityQuery>) -> Json<Value> {
+    let (mut items, totals, last) = crate::activity::since(&ws.id, q.after.unwrap_or(0), 400);
+    if is_demo(&app, &ws) {
+        for e in items.iter_mut() {
+            if e.object.as_deref().is_some_and(|o| o.starts_with("acct_")) {
+                e.object = None;
+            }
+        }
+    }
     Json(json!({
         "items": items,
         "last": last,
@@ -800,7 +819,7 @@ async fn activity(W(ws): W, Query(q): Query<ActivityQuery>) -> Json<Value> {
 /// ai cost by model, read back from the metronome cost ledger (last 30 days)
 async fn metronome_ledger(W(ws): W) -> R<Value> {
     let Some(m) = &ws.metronome else { return Ok(Json(json!({"enabled": false}))) };
-    let m = &m.why("margin: ai cost by model, read back from the metronome cost ledger");
+    let m = &m.why("Margin: AI cost by model, read back from the Metronome cost ledger");
     let snap: Option<Snapshot> = ws.db.get("snapshot")?;
     let to = snap.map(|s| s.as_of).unwrap_or_else(|| chrono::Utc::now().timestamp());
     let (metric, customer) = match ws.db.get::<(String, String)>("metronome_ledger")? {
@@ -826,18 +845,18 @@ async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
     let token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
     // without a token, the shared demo workspace stays look-only like every other write
     if token.is_none() {
-        writable(&app, &ws)?;
+        writable(&app, &ws, "send cost events")?;
     }
     if let Some(token) = token {
         let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
         let want = format!("Bearer {token}");
         let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
         if !same {
-            return Err(bad(StatusCode::UNAUTHORIZED, "bad ingest token"));
+            return Err(bad(StatusCode::UNAUTHORIZED, "Bad ingest token"));
         }
     }
     if events.len() > 5000 {
-        return Err(bad(StatusCode::PAYLOAD_TOO_LARGE, "send at most 5000 events per call"));
+        return Err(bad(StatusCode::PAYLOAD_TOO_LARGE, "Send at most 5000 events per call"));
     }
     let now = chrono::Utc::now().timestamp();
     let ok = |e: &CostEvent| {
@@ -858,22 +877,91 @@ async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
     Ok(Json(json!({"stored": n})))
 }
 
+/// the public demo: build the margin check, the pricing models and one replay once
+/// at start, so visitors see real results at once and never start stripe or llm
+/// work themselves. the container has no disk, so this runs on every start.
+pub async fn warm_up(ws: Arc<Ws>) {
+    for attempt in 1..=3 {
+        match warm_once(&ws).await {
+            Ok(()) => {
+                *ws.warm.lock().unwrap() = String::new();
+                tracing::info!("demo ready");
+                return;
+            }
+            Err(e) => {
+                tracing::error!("demo warm-up failed (try {attempt} of 3): {e:#}");
+                tokio::time::sleep(std::time::Duration::from_secs(30 * attempt)).await;
+            }
+        }
+    }
+    *ws.warm.lock().unwrap() = "error".into();
+}
+
+async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
+    let step = |s: &str| *ws.warm.lock().unwrap() = s.to_string();
+    step("margin");
+    let mut snap = sync::run(&ws.st, &ws.cfg, &ws.db).await?;
+    let demo_scope = ws.cfg.scope.as_ref().is_some_and(|(_, v)| v == seed::APP);
+    if demo_scope && ws.db.cost_count()? == 0 {
+        let costs = seed::costs_from_usage(&snap);
+        ws.db.insert_costs(&costs)?;
+        sync::attach_costs(&mut snap.customers, &snap.windows, &ws.db)?;
+        ws.db.put("snapshot", &snap)?;
+    }
+    let a = margin::analyse(&snap, &ws.db)?;
+    ws.db.put("analysis", &a)?;
+    ws.db.put("alarms", &vec![a.alarm.clone()])?;
+    step("pricing");
+    let p = match ws.db.get::<Proposals>("proposals")? {
+        Some(p) => p,
+        None => {
+            let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a).await?;
+            ws.db.put("proposals", &p)?;
+            p
+        }
+    };
+    step("replay");
+    if ws.db.get::<Replay>("replay")?.is_none_or(|r| r.proposals_hash != p.hash) {
+        *ws.replay.lock().unwrap() =
+            Replay { status: "running".into(), started_at: chrono::Utc::now().timestamp(), proposals_hash: p.hash.clone(), ..Default::default() };
+        match replay::run(ws.st.clone(), snap, p, ws.replay.clone()).await {
+            Ok(r) => ws.db.put("replay", &r)?,
+            Err(e) => {
+                let mut r = ws.replay.lock().unwrap();
+                r.status = "error".into();
+                r.error = Some(format!("{e:#}"));
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// stripe webhooks for pricelab's own billing (checkout paid, usage alert)
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode, ApiError> {
     let Some(secret) = &app.base.webhook_secret else {
-        return Err(bad(StatusCode::NOT_FOUND, "webhooks are off. set STRIPE_WEBHOOK_SECRET"));
+        return Err(bad(StatusCode::NOT_FOUND, "Webhooks are off. Set STRIPE_WEBHOOK_SECRET"));
     };
     let sig = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
     if !selfbill::verify_webhook(secret, sig, &body) {
-        return Err(bad(StatusCode::BAD_REQUEST, "bad signature"));
+        return Err(bad(StatusCode::BAD_REQUEST, "Bad signature"));
     }
-    let Some((st, db)) = app.billing.clone() else { return Ok(StatusCode::OK) };
-    let ev: Value = serde_json::from_slice(&body).map_err(|_| bad(StatusCode::BAD_REQUEST, "bad json"))?;
+    let ev: Value = serde_json::from_slice(&body).map_err(|_| bad(StatusCode::BAD_REQUEST, "Bad JSON"))?;
     let obj = &ev["data"]["object"];
     match ev["type"].as_str() {
         Some("checkout.session.completed") if obj["metadata"]["pricelab_role"].as_str() == Some("topup") => {
-            if let (Some(id), Some(ws)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str()) {
-                let _ = selfbill::confirm(&st, &db, ws, id).await;
+            if let (Some(id), Some(ws_id)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str()) {
+                // pricelab bills in the server's account, or (on a public demo) in the workspace's own sandbox.
+                // confirm reads the session back from stripe, so a session from another account changes nothing
+                let target = match &app.billing {
+                    Some((st, db)) => Some((st.clone(), db.clone())),
+                    None => app.get(ws_id).map(|ws| app.billing_for(&ws)),
+                };
+                if let Some((st, db)) = target {
+                    if let Err(e) = selfbill::confirm(&st, &db, ws_id, id).await {
+                        tracing::warn!("webhook top-up for {ws_id} not confirmed: {e:#}");
+                    }
+                }
             }
         }
         _ => {}

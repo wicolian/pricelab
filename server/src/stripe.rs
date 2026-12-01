@@ -58,7 +58,7 @@ impl std::error::Error for StripeError {}
 impl Stripe {
     pub fn new(key: String, account: Option<String>) -> Result<Self> {
         if key.starts_with("sk_live") || key.starts_with("rk_live") {
-            bail!("pricelab only runs on sandbox or test keys. got a live key, refusing to start");
+            bail!("pricelab only runs on sandbox or test keys. Got a live key, refusing to start");
         }
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
@@ -199,7 +199,7 @@ impl Stripe {
                 return Ok(out);
             }
         }
-        Err(anyhow!("list {path} did not end after 200 pages"))
+        Err(anyhow!("List {path} did not end after 200 pages"))
     }
 
     pub fn dashboard_url(&self, path: &str) -> String {

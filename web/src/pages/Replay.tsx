@@ -2,12 +2,12 @@ import { ArrowRight, Play } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, ApiError, type Proposals, type Replay as ReplayT } from '../api'
 import { useApp } from '../App'
-import { Count, Empty, ErrorBox, Logo, pct, Skeleton, SubNav, usd, usdK, useLoad, usePoll } from '../ui'
+import { Count, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, SubNav, usd, usdK, useLoad, usePoll } from '../ui'
 
 const sum = (v: number[] = []) => v.reduce((a, b) => a + b, 0)
 
 export default function Replay() {
-  const { go, refresh, toast, state } = useApp()
+  const { go, refresh, toast, state, connect } = useApp()
   const { data, setData, error, loading, reload } = useLoad(async () => {
     const [r, p] = await Promise.all([
       api<ReplayT>('/api/replay'),
@@ -17,7 +17,7 @@ export default function Replay() {
       }),
     ])
     return { r, p }
-  }, [state?.account?.id])
+  }, [state?.account?.id, state?.has_proposals])
   const [err, setErr] = useState<string | null>(null)
   const [pick, setPick] = useState<string | null>(null)
   const r = data?.r
@@ -70,14 +70,14 @@ export default function Replay() {
 
   const nav = (
     <SubNav title="Replay">
-      {r?.status === 'done' && (
+      {r?.status === 'done' && !state?.demo && (
         <button className="btn" onClick={start}>
           Replay again
         </button>
       )}
       {r?.status === 'done' && (
         <button className="btn primary" onClick={() => go(`/switch?model=${model}`)}>
-          Switch customers
+          Preview the switch
           <ArrowRight size={15} strokeWidth={1.8} />
         </button>
       )}
@@ -107,8 +107,8 @@ export default function Replay() {
       <>
         {nav}
         <div className="page enter">
-          <Empty title="Nothing to replay yet" action={<button className="btn primary big" onClick={() => go('/models')}>Suggest pricing models</button>}>
-            replay needs the three pricing models first.
+          <Empty title="Nothing to replay yet" action={<button className="btn primary big" onClick={() => go('/models')}>Go to pricing</button>}>
+            Replay needs the three pricing models first.
           </Empty>
         </div>
       </>
@@ -143,13 +143,17 @@ export default function Replay() {
             <Empty
               title="What would they have paid?"
               action={
-                <button className="btn primary big" onClick={start}>
-                  <Play size={16} strokeWidth={1.8} />
-                  Replay the last 90 days
-                </button>
+                state?.demo ? (
+                  <DemoLock what="run a replay" onConnect={connect} />
+                ) : (
+                  <button className="btn primary big" onClick={start}>
+                    <Play size={16} strokeWidth={1.8} />
+                    Replay the last 90 days
+                  </button>
+                )
               }
             >
-              for every customer and each of the last three months, Stripe prices their real usage under each model with an invoice preview. nothing
+              For every customer and each of the last three months, Stripe prices their real usage under each model with an invoice preview. Nothing
               is charged.
             </Empty>
           )}
@@ -168,14 +172,18 @@ export default function Replay() {
           <div className="card pad hero">
             <div>
               <h2 style={{ fontSize: 21 }}>The models changed after this replay.</h2>
-              <p className="muted">replay again to price the new set.</p>
+              <p className="muted">Replay again to price the new set.</p>
             </div>
-            <button className="btn primary" onClick={start}>
-              Replay again
-            </button>
+            {state?.demo ? (
+              <DemoLock what="run a new replay" onConnect={connect} />
+            ) : (
+              <button className="btn primary" onClick={start}>
+                Replay again
+              </button>
+            )}
           </div>
         )}
-        <div className="seg" role="group" aria-label="model" style={{ marginBottom: 24 }}>
+        <div className="seg" role="group" aria-label="Model" style={{ marginBottom: 24 }}>
           {r.results.map((m) => (
             <button key={m.id} className={m.id === model ? 'on' : ''} onClick={() => setPick(m.id)}>
               {m.name}
@@ -188,7 +196,7 @@ export default function Replay() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24 }}>
               <Logo kind="stripe" sm />
               <span className="sub">
-                {r.stripe_previews} invoice previews in {(r.took_ms / 1000).toFixed(0)}s. every number below is Stripe's math on real usage.
+                {r.stripe_previews} invoice previews in {(r.took_ms / 1000).toFixed(0)}s. Every number below is Stripe's math on real usage.
               </span>
             </div>
             <div className="grid-3" style={{ gap: 40 }}>
@@ -226,7 +234,7 @@ export default function Replay() {
           <div className="section-h">
             <div>
               <h2>Side by side</h2>
-              <p>current is what Stripe actually invoiced.</p>
+              <p>Current is what Stripe actually invoiced.</p>
             </div>
           </div>
           <div className="card table-wrap">
@@ -244,7 +252,7 @@ export default function Replay() {
                 {[base, ...r.results].map((m) => (
                   <tr key={m.id} className={(m.id === model ? 'sel ' : '') + (m.id === 'current' ? '' : 'click')} onClick={() => m.id !== 'current' && setPick(m.id)}>
                     <td className="name">
-                      {m.name} {m.id === p.recommended && <span className="tag blue">recommended</span>}
+                      {m.name} {m.id === p.recommended && <span className="tag blue">Recommended</span>}
                     </td>
                     <td className="r num">{usdK(m.revenue_cents)}</td>
                     <td className={'r num ' + (m.margin_pct < 55 ? 'loss-t' : 'gain-t')}>{pct(m.margin_pct)}</td>
@@ -261,7 +269,7 @@ export default function Replay() {
           <div className="section-h">
             <div>
               <h2>Customer by customer</h2>
-              <p>biggest change first. hover a row for its Stripe preview ids.</p>
+              <p>Biggest change first. Hover a row for its Stripe preview IDs.</p>
             </div>
           </div>
           <div className="card table-wrap">

@@ -2,7 +2,10 @@ import { ArrowRight, Cpu, Percent, Receipt, RefreshCw, UserX } from 'lucide-reac
 import { useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
-import { ago, Count, Empty, ErrorBox, flag, Logo, MarginBar, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
+import { ago, Count, DemoLock, Empty, ErrorBox, flag, Logo, MarginBar, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
+
+/** lower-case the first word for use mid-sentence, but keep acronyms like AI */
+const lowerFirst = (t: string) => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t)
 
 type Filter = 'all' | 'loss' | 'failed' | 'week'
 type Ledger = { enabled: boolean; by_model?: { model: string; cost_cents: number }[] }
@@ -16,7 +19,7 @@ export default function Margin() {
       if (e instanceof ApiError && (e.status === 404 || e.status === 428)) return null
       throw e
     }
-  }, [state?.account?.id])
+  }, [state?.account?.id, state?.synced_at])
   const ledger = useLoad(() => api<Ledger>('/api/metronome').catch(() => ({ enabled: false }) as Ledger), [state?.account?.id, data?.synced_at])
   const [syncing, setSyncing] = useState(false)
   const [syncErr, setSyncErr] = useState<string | null>(null)
@@ -48,8 +51,8 @@ export default function Margin() {
 
   const nav = (
     <SubNav title="Margin">
-      {data && <span className="sub">checked {ago(data.synced_at)}</span>}
-      {state?.connected && (
+      {data && <span className="sub">Checked {ago(data.synced_at)}</span>}
+      {state?.connected && !state.demo && (
         <button className={'btn' + (a ? '' : ' primary')} onClick={check} disabled={syncing}>
           {syncing ? <Spin /> : <RefreshCw size={14} strokeWidth={1.8} />}
           {syncing ? 'Reading Stripe' : a ? 'Check again' : 'Check margin'}
@@ -94,15 +97,21 @@ export default function Margin() {
         <div className="page enter">
           {syncErr && <ErrorBox error={syncErr} />}
           <Empty
-            title="Who costs more than they pay?"
+            title={state.warming ? 'Loading the demo data' : 'Who costs more than they pay?'}
             action={
+              state.warming ? (
+                <span className="sub"><Spin /> Reading the tutorly customers, invoices and meters from Stripe</span>
+              ) : state.demo ? (
+                <DemoLock what="check margin" onConnect={connect} />
+              ) : (
               <button className="btn primary big" onClick={check} disabled={syncing}>
                 {syncing ? <Spin /> : null}
                 {syncing ? 'Reading customers, invoices and meters' : 'Check margin'}
               </button>
+              )
             }
           >
-            pricelab lines up 90 days of Stripe invoices and meter usage against the ai cost of every customer. about 15 seconds. your prices and subscriptions stay as they are.
+            pricelab lines up 90 days of Stripe invoices and meter usage against the AI cost of every customer. It takes about 15 seconds. Your prices and subscriptions stay as they are.
           </Empty>
         </div>
       </>
@@ -124,8 +133,8 @@ export default function Margin() {
         {t.cost_cents === 0 ? (
           <div className="card pad hero">
             <div>
-              <h2>No ai cost yet for this workspace.</h2>
-              <p className="muted">pricelab has your revenue from Stripe. tell it what each unit costs you, or send cost events from your app.</p>
+              <h2>No AI cost yet for this workspace.</h2>
+              <p className="muted">pricelab has your revenue from Stripe. Tell it what each unit costs you, or send cost events from your app.</p>
             </div>
             <button className="btn primary big" onClick={() => go('/workspace')}>
               Set costs
@@ -135,11 +144,11 @@ export default function Margin() {
           <div className="tile hero">
             <div>
               <h2>
-                {lossCount} customers cost more in ai than they pay.
+                {lossCount} customers cost more in AI than they pay.
               </h2>
               <p>
-                <span className="loss-t">{usd(a.alarm.leak_per_month_cents, 0)} a month</span> leaks out. most of it is{' '}
-                {a.by_feature[0]?.name.toLowerCase()}.
+                <span className="loss-t">{usd(a.alarm.leak_per_month_cents, 0)} a month</span> leaks out. Most of it is{' '}
+                {lowerFirst(a.by_feature[0]?.name ?? '')}.
               </p>
             </div>
             <button className="btn primary big on-tile" onClick={() => go('/models')}>
@@ -169,14 +178,14 @@ export default function Margin() {
             <div className="value">
               <Count value={t.cost_cents} format={usdK} />
             </div>
-            <div className="note">{data.cost_estimated ? 'estimated from your unit costs' : 'reported cost events'}</div>
+            <div className="note">{data.cost_estimated ? 'Estimated from your unit costs' : 'Reported cost events'}</div>
           </div>
           <div className="card figure">
             <div className="label"><Percent size={14} strokeWidth={1.7} /> Gross margin</div>
             <div className={'value' + (t.margin_pct < 60 ? ' loss' : '')}>
               <Count value={t.margin_pct} format={(v) => pct(v)} />
             </div>
-            <div className="note">software usually runs 70 to 80%</div>
+            <div className="note">Software usually runs 70 to 80%</div>
           </div>
           <div className="card figure">
             <div className="label"><UserX size={14} strokeWidth={1.7} /> Losing money</div>
@@ -192,7 +201,7 @@ export default function Margin() {
           <div className="section-h">
             <div>
               <h2>Where the margin goes</h2>
-              <p>red is ai spent on customers who lose you money.</p>
+              <p>Red is AI spent on customers who lose you money.</p>
             </div>
           </div>
           <div className="grid-2">
@@ -202,7 +211,7 @@ export default function Margin() {
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
                       <span style={{ fontWeight: 600 }}>{f.name}</span>
-                      <span className="num">{f.cost_cents ? usdK(f.cost_cents) : 'free'}</span>
+                      <span className="num">{f.cost_cents ? usdK(f.cost_cents) : 'Free'}</span>
                     </div>
                     <div className="track">
                       <div style={{ width: `${(f.cost_on_loss_cents / maxFeature) * 100}%`, background: 'var(--bar-loss)', animationDelay: `${i * 40}ms` }} />
@@ -244,7 +253,7 @@ export default function Margin() {
                     <Logo kind="metronome" />
                     <div>
                       <div style={{ fontWeight: 600 }}>AI cost by model</div>
-                      <div className="sub">last 30 days, read back from the Metronome cost ledger</div>
+                      <div className="sub">Last 30 days, read back from the Metronome cost ledger</div>
                     </div>
                   </div>
                   {ledger.data.by_model!.sort((x, y) => y.cost_cents - x.cost_cents).map((m, i) => (
@@ -268,9 +277,9 @@ export default function Margin() {
           <div className="section-h">
             <div>
               <h2>Customers</h2>
-              <p>grey is what they paid. when the cost bar runs past the tick, you pay to serve them.</p>
+              <p>Grey is what they paid. When the cost bar runs past the tick, you pay to serve them.</p>
             </div>
-            <div className="chips" role="group" aria-label="filter customers">
+            <div className="chips" role="group" aria-label="Filter customers">
               {([
                 ['all', 'All', a.customers.length],
                 ['loss', 'Losing money', lossCount],
@@ -300,7 +309,7 @@ export default function Margin() {
                 {rows.length === 0 && (
                   <tr>
                     <td colSpan={6} className="muted" style={{ padding: 32 }}>
-                      nobody here. that is good news.
+                      Nobody here. That is good news.
                     </td>
                   </tr>
                 )}
@@ -320,9 +329,9 @@ export default function Margin() {
                     <td className={'r num ' + (c.loss ? 'loss-t' : c.margin_pct > 60 ? 'gain-t' : '')}>{pct(c.margin_pct)}</td>
                     <td>
                       <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                        {c.loss && <span className="tag loss">losing {usd(c.cost_cents - c.billed_cents, 0)}</span>}
-                        {c.failed_payment && <span className="tag warn">payment failed</span>}
-                        {c.schedule_id && <span className="tag blue">moves at renewal</span>}
+                        {c.loss && <span className="tag loss">Losing {usd(c.cost_cents - c.billed_cents, 0)}</span>}
+                        {c.failed_payment && <span className="tag warn">Payment failed</span>}
+                        {c.schedule_id && <span className="tag blue">Moves at renewal</span>}
                       </div>
                     </td>
                   </tr>

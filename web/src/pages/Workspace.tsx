@@ -8,7 +8,7 @@ type Seed = { status: string; lines: string[]; started_at: number }
 
 function priceText(p: WorkspaceInfo['catalogue'][number]['prices'][number], meters: WorkspaceInfo['meters']) {
   const cur = (p.currency || 'usd').toUpperCase()
-  const amt = p.unit_amount != null ? (p.unit_amount / 100).toLocaleString('en-US', { style: 'currency', currency: cur }) : p.unit_amount_decimal ? `${(+p.unit_amount_decimal).toFixed(2)}c` : 'tiered'
+  const amt = p.unit_amount != null ? (p.unit_amount / 100).toLocaleString('en-US', { style: 'currency', currency: cur }) : p.unit_amount_decimal ? `${(+p.unit_amount_decimal).toFixed(2)}c` : 'Tiered'
   const per = p.interval ? ` / ${p.interval}` : ' once'
   if (p.usage_type === 'metered') {
     const m = meters.find((x) => x.id === p.meter)
@@ -36,7 +36,7 @@ export default function Workspace() {
     (v) => {
       setSeed(v)
       if (v.status === 'done') {
-        toast('demo business ready. margin is checked.')
+        toast('Demo business ready. Margin is checked.')
         refresh()
         reload()
       }
@@ -51,7 +51,7 @@ export default function Workspace() {
         <SubNav title="Workspace" />
         <div className="page enter">
           <Empty title="Connect a Stripe sandbox to start" action={<button className="btn primary big" onClick={connect}>Connect Stripe</button>}>
-            paste a sandbox secret key. pricelab imports your products, prices, meters, customers and invoices. add Metronome and an OpenAI key if you have them.
+            Paste a sandbox secret key. pricelab imports your products, prices, meters, customers and invoices. Add Metronome and an OpenAI key if you have them.
           </Empty>
         </div>
       </>
@@ -72,7 +72,7 @@ export default function Workspace() {
       const body = Object.fromEntries(Object.entries(costs).filter(([, v]) => v !== '').map(([k, v]) => [k, Number(v)]))
       await api('/api/unit-costs', { method: 'POST', body })
       setData({ ...data, unit_costs: body })
-      toast('saved. months without cost events now use these.')
+      toast('Saved. Months without cost events now use these.')
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -115,11 +115,11 @@ export default function Workspace() {
               <div className="section-h">
                 <div>
                   <h2>Connected</h2>
-                  <p>what pricelab reads and writes, and where.</p>
+                  <p>What pricelab reads and writes, and where.</p>
                 </div>
                 <button className="btn" onClick={connect}>
                   <KeyRound size={14} strokeWidth={1.8} />
-                  Change keys
+                  {state?.demo ? 'Use your own Stripe sandbox' : 'Change keys'}
                 </button>
               </div>
               <div className="card">
@@ -128,7 +128,7 @@ export default function Workspace() {
                   <div>
                     <h4>Stripe</h4>
                     <p>
-                      reads products, prices, customers, subscriptions, invoices and meter usage. changes prices and subscriptions only when you switch: products,
+                      Reads products, prices, customers, subscriptions, invoices and meter usage. Changes prices and subscriptions only when you switch: products,
                       prices, meters, subscription schedules, credit grants, one test clock.
                     </p>
                   </div>
@@ -138,17 +138,17 @@ export default function Workspace() {
                   <Logo kind="metronome" />
                   <div>
                     <h4>Metronome</h4>
-                    <p>keeps token-level ai cost in a cost ledger, reads cost by model back, and holds rate cards for contract deals.</p>
+                    <p>Keeps token-level AI cost in a cost ledger, reads cost by model back, and holds rate cards for contract deals.</p>
                   </div>
-                  <span className={'status' + (data.metronome ? ' on' : '')}>{data.metronome ? 'connected' : 'not connected'}</span>
+                  <span className={'status' + (data.metronome ? ' on' : '')}>{data.metronome ? 'Connected' : 'Not connected'}</span>
                 </div>
                 <div className="conn">
                   <Logo kind="ai" />
                   <div>
                     <h4>AI</h4>
-                    <p>reads your unit costs and usage, tunes three pricing models inside guard rails, explains each in plain words.</p>
+                    <p>Reads your unit costs and usage, tunes three pricing models inside guard rails, explains each in plain words.</p>
                   </div>
-                  <span className={'status' + (data.llm ? ' on' : '')}>{data.llm ? data.llm.model : 'drafts without ai'}</span>
+                  <span className={'status' + (data.llm ? ' on' : '')}>{data.llm ? data.llm.model : 'Drafts without AI'}</span>
                 </div>
               </div>
             </div>
@@ -166,8 +166,8 @@ export default function Workspace() {
                     )
                   }
                 >
-                  pricelab can build tutorly, a fictional ai tutoring app: 45 customers on 15 test clocks, 90 days of real invoices and meter usage,
-                  a few customers losing money, three failed payments. takes about six minutes.
+                  pricelab can build tutorly, a fictional AI tutoring app: 45 customers on 15 test clocks, 90 days of real invoices and meter usage,
+                  a few customers losing money, three failed payments. It takes about six minutes.
                 </Empty>
               </div>
             ) : null}
@@ -176,7 +176,7 @@ export default function Workspace() {
                 <div className="section-h">
                   <div>
                     <h2>{seed.status === 'running' ? 'Building the demo business' : seed.status === 'done' ? 'Demo business ready' : 'Demo build stopped'}</h2>
-                    <p>test clocks walk forward a month at a time while usage lands on billing meters.</p>
+                    <p>Test clocks walk forward a month at a time while usage lands on billing meters.</p>
                   </div>
                   {seed.status === 'running' && <Spin />}
                 </div>
@@ -202,7 +202,7 @@ export default function Workspace() {
                 <div className="section-h">
                   <div>
                     <h2>Your catalogue</h2>
-                    <p>products and prices, straight from Stripe.</p>
+                    <p>Products and prices, straight from Stripe.</p>
                   </div>
                 </div>
                 <div className="card table-wrap">
@@ -222,9 +222,9 @@ export default function Workspace() {
                             {p.description && <span className="meta">{p.description}</span>}
                           </td>
                           <td className="muted">
-                            {p.prices.length === 0 ? 'no active prices' : p.prices.map((x) => priceText(x, data.meters)).join(', ')}
+                            {p.prices.length === 0 ? 'No active prices' : p.prices.map((x) => priceText(x, data.meters)).join(', ')}
                           </td>
-                          <td className="r">{p.by_pricelab ? <span className="tag blue">made by pricelab</span> : <span className="tag">yours</span>}</td>
+                          <td className="r">{p.by_pricelab ? <span className="tag blue">Made by pricelab</span> : <span className="tag">Yours</span>}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -240,14 +240,16 @@ export default function Workspace() {
                     <h2>AI cost per unit</h2>
                     <p>
                       {data.cost_events > 0
-                        ? `${n(data.cost_events)} cost events reported. set a cost here only for meters your app does not report.`
-                        : 'no cost events yet. tell pricelab what one unit of each meter costs you, or send cost events from your app.'}
+                        ? `${n(data.cost_events)} cost events reported. Set a cost here only for meters your app does not report.`
+                        : 'No cost events yet. Tell pricelab what one unit of each meter costs you, or send cost events from your app.'}
                     </p>
                   </div>
-                  <button className="btn" onClick={saveCosts} disabled={saving}>
-                    {saving ? <Spin /> : null}
-                    Save costs
-                  </button>
+                  {!state?.demo && (
+                    <button className="btn" onClick={saveCosts} disabled={saving}>
+                      {saving ? <Spin /> : null}
+                      Save costs
+                    </button>
+                  )}
                 </div>
                 <div className="card">
                   {data.meters.map((m) => (
@@ -257,12 +259,13 @@ export default function Workspace() {
                         <div className="sub mono">{m.event_name}</div>
                       </div>
                       <label className="sub" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        cents per unit
+                        Cents per unit
                         <input
                           type="number"
                           min={0}
                           step={0.1}
                           placeholder="0"
+                          disabled={state?.demo}
                           value={costs[m.event_name] ?? ''}
                           onChange={(e) => setCosts({ ...costs, [m.event_name]: e.target.value })}
                         />

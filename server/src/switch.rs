@@ -88,14 +88,14 @@ pub async fn run(
     chosen: Vec<String>,
     state: Shared,
 ) -> Result<()> {
-    let st = st.why("switch: products, prices and meters for the new pricing");
-    let metronome = metronome.map(|m| m.why("switch: metronome rate card for contract deals"));
+    let st = st.why("Switch: products, prices and meters for the new pricing");
+    let metronome = metronome.map(|m| m.why("Switch: Metronome rate card for contract deals"));
     let model = proposals
         .models
         .iter()
         .find(|m| m.id == model_id)
         .cloned()
-        .ok_or_else(|| anyhow!("unknown model {model_id}"))?;
+        .ok_or_else(|| anyhow!("Unknown model {model_id}"))?;
     let run_id = state.lock().unwrap().id.clone();
     let meta = cfg.scope_meta();
     let with_meta = |mut f: Form| {
@@ -116,7 +116,7 @@ pub async fn run(
         let all = st.list_all("/v1/billing/meters", &Form::new()).await?;
         let id = match all.iter().find(|m| m["event_name"].as_str() == Some(credits_event.as_str())) {
             Some(m) => {
-                log(&state, "meter", format!("reusing meter {credits_event}"), Some(s(&m["id"])), None);
+                log(&state, "meter", format!("Reusing meter {credits_event}"), Some(s(&m["id"])), None);
                 s(&m["id"])
             }
             None => {
@@ -133,7 +133,7 @@ pub async fn run(
                         &format!("{run_id}-meter"),
                     )
                     .await?;
-                log(&state, "meter", format!("created billing meter {credits_event}"), Some(s(&m["id"])), Some(st.dashboard_url("billing/meters")));
+                log(&state, "meter", format!("Created billing meter {credits_event}"), Some(s(&m["id"])), Some(st.dashboard_url("billing/meters")));
                 s(&m["id"])
             }
         };
@@ -155,19 +155,19 @@ pub async fn run(
             )
             .await?;
         let pid = s(&product["id"]);
-        log(&state, "product", format!("created product \"{}\"", tier.name), Some(pid.clone()), Some(st.dashboard_url(&format!("products/{pid}"))));
+        log(&state, "product", format!("Created product \"{}\"", tier.name), Some(pid.clone()), Some(st.dashboard_url(&format!("products/{pid}"))));
         for c in &tier.components {
             let mut f = with_meta(price_form(c, "usd").set("product", &pid).set("nickname", &c.label));
             if c.kind == Kind::Usage {
                 let src = c.source.clone().unwrap_or_default();
-                let meter = meter_ids.get(&src).ok_or_else(|| anyhow!("no meter for {src}"))?;
+                let meter = meter_ids.get(&src).ok_or_else(|| anyhow!("No meter for {src}"))?;
                 f.push("recurring[usage_type]", "metered");
                 f.push("recurring[meter]", meter);
             }
             let price = st
                 .post_idem("/v1/prices", &f, &format!("{run_id}-price-{}-{}", tier.plan, c.key))
                 .await
-                .with_context(|| format!("price {}", c.label))?;
+                .with_context(|| format!("Price {}", c.label))?;
             let id = s(&price["id"]);
             log(&state, "price", describe(c), Some(id.clone()), Some(st.dashboard_url(&format!("prices/{id}"))));
             live.insert(format!("{}|{}", tier.plan, c.key), id.clone());
@@ -188,10 +188,10 @@ pub async fn run(
             .map(|comp| live.get(&format!("{}|{}", tier.plan, comp.key)).cloned())
             .collect::<Option<Vec<String>>>()
         else {
-            log(&state, "skipped", format!("{}: no new prices for plan {}", c.name, c.plan), None, None);
+            log(&state, "skipped", format!("{}: No new prices for plan {}", c.name, c.plan), None, None);
             continue;
         };
-        let st = st.why(format!("switch: move {} at renewal, no mid-month change", c.name));
+        let st = st.why(format!("Switch: move {} at renewal, no mid-month change", c.name));
         let sched = match &c.schedule_id {
             Some(id) => st.get(&format!("/v1/subscription_schedules/{id}"), &Form::new()).await?,
             None => {
@@ -233,7 +233,7 @@ pub async fn run(
         }
         st.post_idem(&format!("/v1/subscription_schedules/{sched_id}"), &f, &format!("{run_id}-phase-{}", c.id))
             .await
-            .with_context(|| format!("schedule for {}", c.name))?;
+            .with_context(|| format!("Schedule for {}", c.name))?;
         log(
             &state,
             "schedule",
@@ -282,10 +282,10 @@ pub async fn run(
             .unwrap_or_default();
         match m.create_outcome_rate_card(&format!("{} rate card ({})", model.name, &run_id[..8]), &rates).await {
             Ok(v) => {
-                log(&state, "metronome", format!("rate card for contract deals: {}", v["rate_card_id"].as_str().unwrap_or("")), v["rate_card_id"].as_str().map(String::from), None);
+                log(&state, "metronome", format!("Rate card for contract deals: {}", v["rate_card_id"].as_str().unwrap_or("")), v["rate_card_id"].as_str().map(String::from), None);
                 state.lock().unwrap().metronome = Some(v);
             }
-            Err(e) => log(&state, "metronome", format!("skipped: {e:#}"), None, None),
+            Err(e) => log(&state, "metronome", format!("Skipped: {e:#}"), None, None),
         }
     }
 
@@ -376,8 +376,8 @@ async fn first_bill(
     ramp: Option<(i64, i64, i64)>,
     state: &Shared,
 ) -> Result<FirstBill> {
-    let st = &st.why(format!("first bill: a twin of {} runs a month ahead on a test clock", src.name));
-    let tier = model.tier_for(&src.plan).ok_or_else(|| anyhow!("no tier"))?;
+    let st = &st.why(format!("First bill: a twin of {} runs a month ahead on a test clock", src.name));
+    let tier = model.tier_for(&src.plan).ok_or_else(|| anyhow!("No tier"))?;
     let now = chrono::Utc::now().timestamp();
     let clock = st
         .post(
@@ -406,7 +406,7 @@ async fn first_bill(
         .iter()
         .map(|comp| live.get(&format!("{}|{}", tier.plan, comp.key)).cloned())
         .collect::<Option<Vec<String>>>()
-        .ok_or_else(|| anyhow!("no new prices for plan {}", tier.plan))?;
+        .ok_or_else(|| anyhow!("No new prices for plan {}", tier.plan))?;
     for (n, comp) in tier.components.iter().enumerate() {
         f.push(format!("items[{n}][price]"), &prices[n]);
         match comp.kind {
@@ -466,7 +466,7 @@ async fn first_bill(
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
         if seen < *q {
-            return Err(anyhow!("stripe has not counted the twin's usage yet ({seen} of {q}), try again in a minute"));
+            return Err(anyhow!("Stripe has not counted the twin's usage yet ({seen} of {q}), try again in a minute"));
         }
     }
     log(state, "usage", "stripe counted the usage on the meter".into(), None, None);
@@ -478,7 +478,7 @@ async fn first_bill(
         .find(|i| i["billing_reason"].as_str() == Some("subscription_cycle"))
         .or(invoices.first())
         .cloned()
-        .ok_or_else(|| anyhow!("no invoice on the twin yet"))?;
+        .ok_or_else(|| anyhow!("No invoice on the twin yet"))?;
     let lines = st
         .list_all(&format!("/v1/invoices/{}/lines", s(&inv["id"])), &Form::new())
         .await?

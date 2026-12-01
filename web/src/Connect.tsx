@@ -25,7 +25,7 @@ export default function Connect({ onClose }: { onClose: () => void }) {
       refresh()
       onClose()
       go('/workspace')
-      toast(`connected to ${r.account}. reading your catalogue.`)
+      toast(`Connected to ${r.account}. Reading your catalogue.`)
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -43,20 +43,20 @@ export default function Connect({ onClose }: { onClose: () => void }) {
     <div className="scrim" onClick={onClose}>
       <form className={'sheet-modal' + (err ? ' shake' : '')} key={err ?? ''} onClick={(e) => e.stopPropagation()} onSubmit={submit}>
         <h2>Connect your Stripe sandbox</h2>
-        <p>pricelab reads your catalogue, customers, invoices and meters, then shows where ai eats your margin. your prices and subscriptions only change when you press switch.</p>
+        <p>pricelab reads your catalogue, customers, invoices and meters, then shows where AI eats your margin. Your prices and subscriptions only change when you press Switch.</p>
 
         <div className="field">
           <label htmlFor="sk">
             <Logo kind="stripe" sm /> Stripe secret key
           </label>
           <input id="sk" type="password" autoComplete="off" placeholder="sk_test_..." value={stripe} onChange={(e) => setStripe(e.target.value)} required />
-          <span className="hint">sandbox or test keys only. live keys are refused.</span>
+          <span className="hint">Sandbox or test keys only. Live keys are refused.</span>
         </div>
         <div className="field">
           <label htmlFor="mk">
-            <Logo kind="metronome" sm /> Metronome API key <span className="opt">optional</span>
+            <Logo kind="metronome" sm /> Metronome API key <span className="opt">Optional</span>
           </label>
-          <input id="mk" type="password" autoComplete="off" placeholder="for the cost ledger and rate cards" value={metronome} onChange={(e) => setMetronome(e.target.value)} />
+          <input id="mk" type="password" autoComplete="off" placeholder="For the cost ledger and rate cards" value={metronome} onChange={(e) => setMetronome(e.target.value)} />
         </div>
         <div className="field">
           <label htmlFor="ok">
@@ -66,14 +66,14 @@ export default function Connect({ onClose }: { onClose: () => void }) {
             id="ok"
             type="password"
             autoComplete="off"
-            placeholder={state?.llm_shared || state?.llm ? 'leave empty to use this server’s model' : 'without it, models are drafted without ai'}
+            placeholder={state?.llm_shared || (state?.visitor && state?.llm) ? 'Leave empty to use this server’s model' : 'Without it, models are drafted without AI'}
             value={llm}
             onChange={(e) => setLlm(e.target.value)}
           />
         </div>
         <label className="check">
           <input type="checkbox" checked={demo} onChange={(e) => setDemo(e.target.checked)} />
-          <span>only look at the tutorly demo data in this sandbox (customers tagged app=tutorly)</span>
+          <span>Only look at the tutorly demo data in this sandbox (customers tagged app=tutorly)</span>
         </label>
 
         {err && (
@@ -82,7 +82,7 @@ export default function Connect({ onClose }: { onClose: () => void }) {
           </div>
         )}
         <div className="sheet-actions">
-          <span className="sub">keys stay in this server's memory for your browser only. never saved to disk.</span>
+          <span className="sub">Keys stay in this server's memory for your browser only. They are never saved to disk.</span>
           <button className="btn primary big" disabled={busy || !stripe.trim()}>
             {busy ? <Spin /> : null}
             {busy ? 'Checking' : 'Connect'}
@@ -90,14 +90,14 @@ export default function Connect({ onClose }: { onClose: () => void }) {
         </div>
         {(state?.has_default || state?.visitor) && (
           <div style={{ marginTop: 24, paddingTop: 20, borderTop: '1px solid var(--hairline-2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-            <span className="sub">{state?.visitor ? 'using your own keys now.' : 'or keep exploring the demo workspace.'}</span>
+            <span className="sub">{state?.visitor ? 'You are using your own keys now.' : 'Or keep looking at the demo data.'}</span>
             {state?.visitor ? (
               <button type="button" className="btn plain" onClick={disconnect}>
-                Disconnect and forget keys
+                Disconnect and go back to the demo
               </button>
             ) : (
               <button type="button" className="btn plain" onClick={onClose}>
-                Use the demo
+                Back to the demo
               </button>
             )}
           </div>

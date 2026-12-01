@@ -133,7 +133,7 @@ async fn ensure_shadow_prices(st: &Stripe, p: &Proposals) -> Result<BTreeMap<Str
                 .set("nickname", format!("{} / {} / {}", m.name, plan, c.label))
                 .set("metadata[pricelab_role]", "shadow")
                 .set("metadata[model]", &m.id);
-            let pr = st.post("/v1/prices", &f).await.with_context(|| format!("shadow price {}", c.label))?;
+            let pr = st.post("/v1/prices", &f).await.with_context(|| format!("Shadow price {}", c.label))?;
             found.insert(k.clone(), s(&pr["id"]));
         }
     }
@@ -144,7 +144,7 @@ pub type Shared = Arc<Mutex<Replay>>;
 
 pub async fn run(st: Stripe, snap: Snapshot, p: Proposals, state: Shared) -> Result<Replay> {
     let t0 = std::time::Instant::now();
-    let shadow = ensure_shadow_prices(&st.why("replay: licensed twin prices so stripe can price past months"), &p).await?;
+    let shadow = ensure_shadow_prices(&st.why("Replay: licensed twin prices so Stripe can price past months"), &p).await?;
     let nw = snap.windows.len();
     let mut jobs = vec![];
     for (ci, c) in snap.customers.iter().enumerate() {
@@ -172,8 +172,8 @@ pub async fn run(st: Stripe, snap: Snapshot, p: Proposals, state: Shared) -> Res
             async move {
                 let c = &snap_ref.customers[ci];
                 let m = &p_ref.models[mi];
-                let st = st.why(format!("replay: {} in {}, priced as {}", c.name, snap_ref.windows[wi].label, m.name.to_lowercase()));
-                let tier = m.tier_for(&c.plan).context("model has no tiers")?;
+                let st = st.why(format!("Replay: {} in {}, priced as {}", c.name, snap_ref.windows[wi].label, m.name.to_lowercase()));
+                let tier = m.tier_for(&c.plan).context("Model has no tiers")?;
                 let usage = &c.months[wi].usage;
                 let mut f = Form::new().set("customer", &c.id).set("currency", &c.currency);
                 let mut n = 0;

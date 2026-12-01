@@ -56,7 +56,7 @@ impl Metronome {
             v["data"]["id"].as_str().map(String::from),
         );
         if !status.is_success() {
-            bail!("metronome {} on {}: {}", status.as_u16(), path, v["message"].as_str().unwrap_or(&text));
+            bail!("Metronome {} on {}: {}", status.as_u16(), path, v["message"].as_str().unwrap_or(&text));
         }
         Ok(v)
     }

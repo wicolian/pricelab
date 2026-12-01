@@ -49,15 +49,15 @@ export default function Hood({ open, onClose }: { open: boolean; onClose: () => 
   }, [open])
 
   return (
-    <aside className={'hood' + (open ? ' open' : '')} aria-hidden={!open} aria-label="under the hood">
+    <aside className={'hood' + (open ? ' open' : '')} aria-hidden={!open} aria-label="Under the hood">
       <div className="hood-head">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h3>Under the hood</h3>
-          <button className="btn plain" onClick={onClose} aria-label="close">
+          <button className="btn plain" onClick={onClose} aria-label="Close">
             Close
           </button>
         </div>
-        <p>every call pricelab makes, why it makes it, and what came back.</p>
+        <p>Every call pricelab makes, why it makes it, and what came back.</p>
         <div className="hood-totals">
           {(['stripe', 'metronome', 'ai'] as const).map((k) => (
             <div className="hood-total" key={k}>
@@ -72,7 +72,7 @@ export default function Hood({ open, onClose }: { open: boolean; onClose: () => 
       </div>
       <div className="hood-feed" aria-live="polite">
         {groups.length === 0 && (
-          <div className="hood-empty">nothing yet. check margin or run a replay and watch the calls land here.</div>
+          <div className="hood-empty">Nothing yet. Check margin or run a replay and watch the calls land here.</div>
         )}
         {groups.map((g) => (
           <div className="hood-item" key={g.key + g.first.id}>
@@ -81,7 +81,7 @@ export default function Hood({ open, onClose }: { open: boolean; onClose: () => 
               <div className="t">
                 {g.last.what} {g.count > 1 && <span className="x" key={g.count}>x{g.count}</span>}
               </div>
-              <div className="w">{g.last.why || 'no reason recorded'}</div>
+              <div className="w">{g.last.why || 'No reason recorded'}</div>
               <div className="e">
                 <span>
                   {g.first.method} {g.first.path}

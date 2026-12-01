@@ -346,28 +346,28 @@ fn fallback_text(models: &mut [PricingModel], a: &Analysis) {
                 "keep the price people know, stop giving heavy use away",
                 vec![
                     format!("{loss} customers cost more than they pay today, almost all of it is {top}."),
-                    "a normal month stays inside the allowance, so most customers see no change.".into(),
-                    "only usage above the allowance is billed, priced at about 3x what it costs you.".into(),
+                    "A normal month stays inside the allowance, so most customers see no change.".into(),
+                    "Only usage above the allowance is billed, priced at about 3x what it costs you.".into(),
                 ],
-                vec!["two prices on the invoice. heavy users will notice and some will push back.".into()],
+                vec!["Two prices on the invoice. Heavy users will notice and some will push back.".into()],
             ),
             "credits" => (
                 "one balance, every action burns credits at its real cost",
                 vec![
-                    "the invoice shows credits for work done, not tokens and model names.".into(),
-                    "expensive actions burn more credits, so cost and price move together.".into(),
-                    "you can change models under the hood without touching the price list.".into(),
+                    "The invoice shows credits for work done, not tokens and model names.".into(),
+                    "Expensive actions burn more credits, so cost and price move together.".into(),
+                    "You can change models under the hood without touching the price list.".into(),
                 ],
-                vec!["people need to learn what a credit buys. show a live balance in the app.".into()],
+                vec!["People need to learn what a credit buys. Show a live balance in the app.".into()],
             ),
             _ => (
                 "charge for work the customer can count",
                 vec![
-                    "a lesson completed or an essay graded is an output both sides can verify.".into(),
-                    "inputs like minutes and sessions become your cost to manage, not their bill.".into(),
-                    "the platform fee drops, so small schools pay less to start.".into(),
+                    "A lesson completed or an essay graded is an output both sides can verify.".into(),
+                    "Inputs like minutes and sessions become your cost to manage, not their bill.".into(),
+                    "The platform fee drops, so small schools pay less to start.".into(),
                 ],
-                vec!["revenue swings with how much work gets done. needs a floor for budgeting.".into()],
+                vec!["Revenue swings with how much work gets done. Needs a floor for budgeting.".into()],
             ),
         };
         if m.headline.is_empty() {
@@ -407,7 +407,7 @@ fn clamp_to(draft: f64, v: f64, lo: f64, hi: f64) -> f64 {
 
 pub async fn generate(ws: &str, cfg: &Config, snap: &Snapshot, a: &Analysis) -> Result<Proposals> {
     let mut models = draft(snap, a);
-    let mut source = "pricelab heuristic (no llm key set)".to_string();
+    let mut source = "pricelab heuristic (no LLM key set)".to_string();
     let mut recommended = "credits".to_string();
     let mut recommendation = String::new();
     if let Some(key) = &cfg.llm_key {
@@ -430,7 +430,7 @@ pub async fn generate(ws: &str, cfg: &Config, snap: &Snapshot, a: &Analysis) -> 
     }
     fallback_text(&mut models, a);
     if recommendation.is_empty() {
-        recommendation = "unified credits fix the loss-making accounts without a price hike for normal ones, and keep model costs off the invoice.".into();
+        recommendation = "Unified credits fix the loss-making accounts without a price hike for normal ones, and keep model costs off the invoice.".into();
     }
     let hash = hash_models(&models);
     Ok(Proposals { generated_at: chrono::Utc::now().timestamp(), source, recommended, recommendation, models, hash })
@@ -506,7 +506,7 @@ async fn ask_llm(ws: &str, cfg: &Config, key: &str, snap: &Snapshot, a: &Analysi
         })).collect::<Vec<_>>(),
         "by_plan_margin": a.by_plan,
     });
-    let system = "you are a pricing analyst for ai software companies. you write in short plain sentences, lowercase is fine, \
+    let system = "you are a pricing analyst for ai software companies. you write in short plain sentences in sentence case, \
         write money in dollars like $29 or $0.12, never in cents, no jargon, no hype, no em dashes. every reasoning bullet cites a number from the facts. \
         stripe's view (blog 'why i tried to kill token billing'): token passthrough is a bad customer-facing model; \
         unified credits hide model mix behind work done; output-based pricing (countable outputs) beats vague outcomes. \
@@ -582,9 +582,9 @@ async fn ask_llm(ws: &str, cfg: &Config, key: &str, snap: &Snapshot, a: &Analysi
         v["id"].as_str().map(String::from),
     );
     if !status.is_success() {
-        return Err(anyhow!("llm {}: {}", status.as_u16(), v["error"]["message"].as_str().unwrap_or("error")));
+        return Err(anyhow!("LLM {}: {}", status.as_u16(), v["error"]["message"].as_str().unwrap_or("error")));
     }
-    let content = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| anyhow!("llm returned no content"))?;
+    let content = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| anyhow!("LLM returned no content"))?;
     Ok(serde_json::from_str(content)?)
 }
 

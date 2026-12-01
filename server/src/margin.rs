@@ -231,19 +231,29 @@ pub fn analyse(snap: &Snapshot, db: &Db) -> Result<Analysis> {
     let leak_month: i64 = customers.iter().filter(|c| c.loss).map(|c| (c.cost_cents - c.billed_cents) / 3).sum();
     let level = if loss_ids.len() >= 3 { "red" } else if !loss_ids.is_empty() { "amber" } else { "ok" };
     let headline = if loss_ids.is_empty() {
-        "every customer pays more than they cost".to_string()
+        "Every customer pays more than they cost".to_string()
     } else {
         format!(
-            "{} customers cost more in ai than they pay",
+            "{} customers cost more in AI than they pay",
             loss_ids.len()
         )
     };
-    let top = by_feature.first().map(|f| f.name.to_lowercase()).unwrap_or_default();
+    // lower-case the first word for use mid-sentence, but keep acronyms like AI
+    let top = by_feature
+        .first()
+        .map(|f| {
+            let mut c = f.name.chars();
+            match (c.next(), c.next()) {
+                (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase() => a.to_lowercase().chain(f.name.chars().skip(1)).collect(),
+                _ => f.name.clone(),
+            }
+        })
+        .unwrap_or_default();
     let detail = if loss_ids.is_empty() {
-        "no action needed this week".into()
+        "No action needed this week".into()
     } else {
         format!(
-            "{} of them crossed the line again this week. most of the leak is {}.",
+            "{} of them crossed the line again this week. Most of the leak is {}.",
             week_flagged.len(),
             top
         )
