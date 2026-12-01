@@ -333,6 +333,7 @@ pub async fn checkout(st: &Stripe, cfg: &Config, db: &Db, ws: &str, packs: i64) 
             "/v1/checkout/sessions",
             &Form::new()
                 .set("mode", "payment")
+                .set("payment_method_types[0]", "card")
                 .set("customer", &state.customer)
                 .set("line_items[0][price]", &state.topup_price)
                 .set("line_items[0][quantity]", packs)

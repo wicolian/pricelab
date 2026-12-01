@@ -442,7 +442,8 @@ async fn first_bill(
         }
         seed::meter_event(st, &ev, &twin_id, q, now, &format!("{run_id}-{twin_id}-{ev}")).await?;
         if q >= 1.0 {
-            expect.push((meter_ids[&src_ev].clone(), q.round()));
+            // only a sum meter reports exactly what we sent; for others, any count means it landed
+            expect.push((meter_ids[&src_ev].clone(), if src_ev == "credits" { q.round() } else { 1.0 }));
         }
         sent += 1;
     }
