@@ -1,0 +1,207 @@
+//! thin stripe client. raw http on purpose: billing meters, credit grants,
+//! invoice preview and test clocks move faster than the sdk crates.
+
+use anyhow::{anyhow, bail, Result};
+use serde_json::Value;
+use std::time::Duration;
+
+pub const API_VERSION: &str = "2026-10-28.endive";
+const BASE: &str = "https://api.stripe.com";
+
+#[derive(Clone)]
+pub struct Stripe {
+    http: reqwest::Client,
+    key: String,
+    /// optional connected account (a platform reading a merchant account)
+    account: Option<String>,
+    /// why the next calls happen, shown in the under the hood panel
+    purpose: std::sync::Arc<str>,
+    /// workspace id, so the activity feed stays private to it
+    owner: std::sync::Arc<str>,
+}
+
+/// stripe form params: ordered key/value pairs with bracket nesting.
+#[derive(Default, Clone, Debug)]
+pub struct Form(pub Vec<(String, String)>);
+
+impl Form {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn set(mut self, k: impl Into<String>, v: impl ToString) -> Self {
+        self.0.push((k.into(), v.to_string()));
+        self
+    }
+    pub fn push(&mut self, k: impl Into<String>, v: impl ToString) {
+        self.0.push((k.into(), v.to_string()));
+    }
+}
+
+#[derive(Debug)]
+pub struct StripeError {
+    pub status: u16,
+    pub kind: String,
+    #[allow(dead_code)]
+    pub code: Option<String>,
+    pub message: String,
+}
+
+impl std::fmt::Display for StripeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "stripe {} {}: {}", self.status, self.kind, self.message)
+    }
+}
+impl std::error::Error for StripeError {}
+
+impl Stripe {
+    pub fn new(key: String, account: Option<String>) -> Result<Self> {
+        if key.starts_with("sk_live") || key.starts_with("rk_live") {
+            bail!("pricelab only runs on sandbox or test keys. got a live key, refusing to start");
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .user_agent("pricelab/0.1")
+            .build()?;
+        Ok(Self { http, key, account, purpose: std::sync::Arc::from(""), owner: std::sync::Arc::from("") })
+    }
+
+    /// same client, calls labelled with a reason
+    pub fn why(&self, purpose: impl AsRef<str>) -> Stripe {
+        let mut s = self.clone();
+        s.purpose = std::sync::Arc::from(purpose.as_ref());
+        s
+    }
+
+    pub fn owned_by(mut self, ws: &str) -> Stripe {
+        self.owner = std::sync::Arc::from(ws);
+        self
+    }
+
+    pub fn key_mode(&self) -> &'static str {
+        if self.key.contains("_test_") {
+            "test"
+        } else {
+            "unknown"
+        }
+    }
+
+    pub async fn get(&self, path: &str, query: &Form) -> Result<Value> {
+        self.send(reqwest::Method::GET, path, query, None).await
+    }
+
+    pub async fn post(&self, path: &str, form: &Form) -> Result<Value> {
+        self.send(reqwest::Method::POST, path, form, None).await
+    }
+
+    /// post with an idempotency key so retries and double clicks never create twice
+    pub async fn post_idem(&self, path: &str, form: &Form, idem: &str) -> Result<Value> {
+        self.send(reqwest::Method::POST, path, form, Some(idem)).await
+    }
+
+    pub async fn delete(&self, path: &str) -> Result<Value> {
+        self.send(reqwest::Method::DELETE, path, &Form::new(), None).await
+    }
+
+    async fn send(&self, method: reqwest::Method, path: &str, form: &Form, idem: Option<&str>) -> Result<Value> {
+        let url = format!("{BASE}{path}");
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let mut req = self
+                .http
+                .request(method.clone(), &url)
+                .basic_auth(&self.key, Some(""))
+                .header("Stripe-Version", API_VERSION);
+            if let Some(acct) = &self.account {
+                req = req.header("Stripe-Account", acct);
+            }
+            if let Some(k) = idem {
+                req = req.header("Idempotency-Key", k);
+            }
+            req = if method == reqwest::Method::GET || method == reqwest::Method::DELETE {
+                req.query(&form.0)
+            } else {
+                req.form(&form.0)
+            };
+            let started = std::time::Instant::now();
+            let res = req.send().await;
+            let res = match res {
+                Ok(r) => r,
+                Err(e) if attempt < 4 => {
+                    tracing::warn!("stripe network error on {path}, retrying: {e}");
+                    tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let status = res.status().as_u16();
+            let should_retry = res
+                .headers()
+                .get("stripe-should-retry")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v == "true");
+            let body: Value = res.json().await.unwrap_or(Value::Null);
+            crate::activity::record(
+                &self.owner,
+                "stripe",
+                method.as_str(),
+                path,
+                &self.purpose,
+                status,
+                started.elapsed().as_millis() as u64,
+                body["id"].as_str().map(String::from),
+            );
+            if (200..300).contains(&status) {
+                return Ok(body);
+            }
+            let retryable = status == 429 || status >= 500 || should_retry == Some(true);
+            if retryable && attempt < 6 {
+                let wait = 300 * 2u64.pow(attempt.min(5)) + (attempt as u64 * 37);
+                tracing::debug!("stripe {status} on {path}, retry in {wait}ms");
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                continue;
+            }
+            let err = &body["error"];
+            return Err(StripeError {
+                status,
+                kind: err["type"].as_str().unwrap_or("api_error").to_string(),
+                code: err["code"].as_str().map(String::from),
+                message: err["message"].as_str().unwrap_or("unknown stripe error").to_string(),
+            }
+            .into());
+        }
+    }
+
+    /// walk a list endpoint with starting_after until has_more is false
+    pub async fn list_all(&self, path: &str, query: &Form) -> Result<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..200 {
+            let mut q = query.clone().set("limit", 100);
+            if let Some(a) = &after {
+                q = q.set("starting_after", a);
+            }
+            let page = self.get(path, &q).await?;
+            let data = page["data"].as_array().cloned().unwrap_or_default();
+            after = data.last().and_then(|o| o["id"].as_str()).map(String::from);
+            let more = page["has_more"].as_bool().unwrap_or(false);
+            out.extend(data);
+            if !more || after.is_none() {
+                return Ok(out);
+            }
+        }
+        Err(anyhow!("list {path} did not end after 200 pages"))
+    }
+
+    pub fn dashboard_url(&self, path: &str) -> String {
+        format!("https://dashboard.stripe.com/test/{}", path.trim_start_matches('/'))
+    }
+}
+
+/// read an i64 from a json field that may be missing
+pub fn i(v: &Value) -> i64 {
+    v.as_i64().unwrap_or(0)
+}
+pub fn s(v: &Value) -> String {
+    v.as_str().unwrap_or("").to_string()
+}
