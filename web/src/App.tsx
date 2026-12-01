@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, type AppState } from './api'
-import { Activity, ArrowRightLeft, Building2, Coins, Eye, FlaskConical, History, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, Building2, Coins, Eye, FlaskConical, History, Plug, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Logo, Toast } from './ui'
 import Hood from './Hood'
 import Connect from './Connect'
@@ -11,6 +11,7 @@ import Replay from './pages/Replay'
 import Switch from './pages/Switch'
 import Billing from './pages/Billing'
 import Playground from './pages/Playground'
+import Sources from './pages/Sources'
 
 type Ctx = {
   state: AppState | null
@@ -24,6 +25,7 @@ export const useApp = () => useContext(AppCtx)
 
 const steps: { path: string; label: string; icon: LucideIcon; done: (s: AppState) => boolean }[] = [
   { path: '/workspace', label: 'Workspace', icon: Building2, done: (s) => !!s.connected && !!s.synced_at },
+  { path: '/sources', label: 'Data', icon: Plug, done: (s) => !!s.has_sources },
   { path: '/', label: 'Margin', icon: TrendingDown, done: (s) => !!s.synced_at },
   { path: '/models', label: 'Pricing', icon: Tags, done: (s) => !!s.has_proposals },
   { path: '/replay', label: 'Replay', icon: History, done: (s) => s.replay_status === 'done' },
@@ -119,6 +121,7 @@ export default function App() {
 
   const page =
     path === '/workspace' ? <Workspace /> :
+    path === '/sources' ? <Sources /> :
     path === '/models' ? <Models /> :
     path === '/replay' ? <Replay /> :
     path === '/switch' ? <Switch /> :

@@ -258,7 +258,7 @@ export default function Workspace() {
                         <div style={{ fontWeight: 600 }}>{m.name}</div>
                         <div className="sub mono">{m.event_name}</div>
                       </div>
-                      <label className="sub" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <label className="sub unit-cost">
                         Cents per unit
                         <input
                           type="number"

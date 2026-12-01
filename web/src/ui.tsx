@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { siStripe } from 'simple-icons'
-import { Lock } from 'lucide-react'
+import { Lock, Plug } from 'lucide-react'
 
 export const usd = (cents: number, digits?: number) => {
   const v = cents / 100
@@ -27,7 +27,33 @@ export const flag = (cc: string) =>
   cc && cc.length === 2 ? String.fromCodePoint(...[...cc.toUpperCase()].map((c) => 127397 + c.charCodeAt(0))) : ''
 
 /** official marks: stripe (simple-icons), metronome and openai (their own site icons) */
-export function Logo({ kind, sm }: { kind: 'stripe' | 'metronome' | 'ai'; sm?: boolean }) {
+/** marks we do not ship a logo file for: the first letters of the name, plainly */
+const initials: Record<string, [string, string]> = {
+  anthropic: ['An', 'Anthropic'],
+  openrouter: ['OR', 'OpenRouter'],
+  vercel: ['AI', 'Vercel AI Gateway'],
+  vercel_ai_gateway: ['AI', 'Vercel AI Gateway'],
+  litellm: ['Li', 'LiteLLM'],
+  bedrock: ['Br', 'AWS Bedrock'],
+  vertex: ['Vx', 'Google Vertex AI'],
+}
+
+export function Logo({ kind, sm }: { kind: string; sm?: boolean }) {
+  if (kind === 'openai') kind = 'ai'
+  if (kind === 'providers')
+    return (
+      <span className={`logo-mark letter${sm ? ' sm' : ''}`} aria-label="AI providers" role="img">
+        <Plug strokeWidth={1.6} />
+      </span>
+    )
+  if (initials[kind]) {
+    const [t, label] = initials[kind]
+    return (
+      <span className={`logo-mark letter${sm ? ' sm' : ''}`} aria-label={label} role="img">
+        {t}
+      </span>
+    )
+  }
   const cls = `logo-mark ${kind}${sm ? ' sm' : ''}`
   if (kind === 'stripe')
     return (

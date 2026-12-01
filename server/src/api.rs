@@ -178,6 +178,8 @@ pub fn router(app: App) -> Router {
         .route("/api/metronome", get(metronome_ledger))
         .route("/api/activity", get(activity))
         .route("/api/cost-events", post(cost_events))
+        .route("/api/sources", get(get_sources))
+        .route("/api/sources/run", post(run_sources))
         .route("/api/playground/data", get(playground_data))
         .route("/api/playground/check", post(playground_check))
         .route("/api/stripe/webhook", post(webhook))
@@ -243,6 +245,7 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
         "customers": snap.as_ref().map(|s| s.customers.len()),
         "cost_events": ws.db.cost_count().unwrap_or(0),
         "has_proposals": proposals.is_some(),
+        "has_sources": ws.db.get::<Value>("sources_report")?.is_some(),
         "replay_status": saved_replay.unwrap_or_default(),
         "switch_status": saved_switch.unwrap_or_default(),
         "seeding": ws.seeding.lock().unwrap().status,
@@ -814,7 +817,7 @@ async fn activity(State(app): State<App>, W(ws): W, Query(q): Query<ActivityQuer
     Json(json!({
         "items": items,
         "last": last,
-        "totals": {"stripe": totals[0], "metronome": totals[1], "ai": totals[2]},
+        "totals": {"stripe": totals[0], "metronome": totals[1], "ai": totals[2], "providers": totals[3]},
     }))
 }
 
@@ -868,15 +871,86 @@ async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
             && [&e.id, &e.customer, &e.feature, &e.model].iter().all(|s| !s.is_empty() && s.len() <= 200)
             && e.input_tokens >= 0
             && e.output_tokens >= 0
+            // src: ids belong to cost pricelab collects from the providers itself
+            && !e.id.starts_with("src:")
     };
     if let Some(bad_one) = events.iter().find(|e| !ok(e)) {
         return Err(bad(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("event {} is out of range: cost_micros 0 to 100000000, ts within the last 400 days, short ids", bad_one.id.chars().take(40).collect::<String>()),
+            format!("event {} is out of range: cost_micros 0 to 100000000, ts within the last 400 days, short ids that do not start with src:", bad_one.id.chars().take(40).collect::<String>()),
         ));
     }
     let n = ws.db.insert_costs(&events)?;
     Ok(Json(json!({"stored": n})))
+}
+
+#[derive(Deserialize, Default)]
+struct SourcesRun {
+    /// provider id to key. a visitor's keys are used for this one run and never stored
+    #[serde(default)]
+    keys: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    litellm_base_url: Option<String>,
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+/// the data sources screen: the last report from pricelab init, the server's
+/// own run, or the demo's example
+async fn get_sources(W(ws): W) -> R<Value> {
+    let report: Option<crate::sources::Report> = ws.db.get("sources_report")?;
+    Ok(Json(json!({"report": report, "providers": crate::sources::Provider::ALL.iter().map(|p| json!({
+        "id": p.id(), "name": p.name(), "key_env": p.key_envs().first(), "hint": p.key_hint(), "unsupported": p.unsupported(),
+    })).collect::<Vec<_>>()})))
+}
+
+/// read the providers now and store their cost. a visitor workspace only uses the
+/// keys sent with this request; the server's own provider keys are never lent to it
+async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<SourcesRun>>) -> R<crate::sources::Report> {
+    writable(&app, &ws, "read your AI providers")?;
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let days = body.days.unwrap_or(90).clamp(1, 365);
+    let file = crate::sources::load_config(&crate::sources::config_path()).ok().flatten();
+    let mut creds = vec![];
+    for p in crate::sources::Provider::ALL {
+        // a base url from the request goes only with a key from the same request: a server key never leaves for a url someone typed
+        if let Some(k) = body.keys.get(p.id()).map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+            let base_url = if p == crate::sources::Provider::Litellm { body.litellm_base_url.clone() } else { None };
+            creds.push(crate::sources::providers::Cred { provider: p, key: k, from: "this screen".into(), base_url });
+            continue;
+        }
+        if ws.visitor {
+            continue;
+        }
+        let names: Vec<&str> = match file.as_ref().and_then(|f| f.sources.iter().find(|s| s.provider == p)) {
+            Some(s) => vec![s.key_env.as_str()],
+            None => p.key_envs().to_vec(),
+        };
+        if let Some((from, key)) = crate::sources::env_key(&names) {
+            let base_url = file.as_ref().and_then(|f| f.sources.iter().find(|s| s.provider == p)).and_then(|s| s.base_url.clone());
+            creds.push(crate::sources::providers::Cred { provider: p, key, from, base_url });
+        }
+    }
+    // a hosted server never calls an address a visitor typed: LiteLLM runs next to the app, so use pricelab init there
+    if ws.visitor && (body.litellm_base_url.is_some() || body.keys.contains_key("litellm")) {
+        return Err(bad(StatusCode::UNPROCESSABLE_ENTITY, "LiteLLM runs next to your app. Read it with pricelab init on that machine."));
+    }
+    let _guard = ws.syncing.lock().await;
+    let mut snap: Snapshot = match ws.db.get("snapshot")? {
+        Some(s) => s,
+        None => sync::run(&ws.st.clone().read_only(), &ws.cfg, &ws.db).await?,
+    };
+    let to = chrono::Utc::now().timestamp();
+    let from = crate::sources::day_of(to - days as i64 * 86_400);
+    let (views, lines) = crate::sources::collect_all(&ws.id, &creds, from, to).await;
+    let mapping = file.as_ref().map(|f| f.mapping.clone()).unwrap_or_default();
+    let att = crate::sources::apply(&ws.db, &mut snap, &lines, &views, &mapping, from, to, true)?;
+    let mv = crate::sources::metronome_view(ws.metronome.as_ref(), &snap).await;
+    let every = file.as_ref().map(|f| f.sync.every_hours).unwrap_or(0);
+    let mut r = crate::sources::make_report(false, crate::sources::stripe_view(&snap), mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
+    r.note = if ws.visitor { "Keys from this screen were used for this run only and were not stored.".into() } else { String::new() };
+    ws.db.put("sources_report", &r)?;
+    Ok(Json(r))
 }
 
 /// the public demo: build the margin check, the pricing models and one replay once
@@ -913,6 +987,10 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
     let a = margin::analyse(&snap, &ws.db)?;
     ws.db.put("analysis", &a)?;
     ws.db.put("alarms", &vec![a.alarm.clone()])?;
+    step("sources");
+    let mv = crate::sources::metronome_view(ws.metronome.as_ref(), &snap).await;
+    let r = crate::sources::demo::report(&snap, &ws.db, mv)?;
+    ws.db.put("sources_report", &r)?;
     step("pricing");
     let p = match ws.db.get::<Proposals>("proposals")? {
         Some(p) => p,

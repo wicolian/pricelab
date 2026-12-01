@@ -4,12 +4,12 @@ import { Logo } from './ui'
 
 type Group = { key: string; first: ActivityItem; last: ActivityItem; count: number; ms: number; failed: number }
 
-const label: Record<ActivityItem['service'], string> = { stripe: 'Stripe', metronome: 'Metronome', ai: 'AI' }
+const label: Record<string, string> = { stripe: 'Stripe', metronome: 'Metronome', ai: 'AI', providers: 'AI providers' }
 
 /** live feed of every stripe, metronome and llm call this workspace makes, with the reason */
 export default function Hood({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [groups, setGroups] = useState<Group[]>([])
-  const [totals, setTotals] = useState({ stripe: 0, metronome: 0, ai: 0 })
+  const [totals, setTotals] = useState({ stripe: 0, metronome: 0, ai: 0, providers: 0 })
   const last = useRef(0)
 
   useEffect(() => {
@@ -59,7 +59,7 @@ export default function Hood({ open, onClose }: { open: boolean; onClose: () => 
         </div>
         <p>Every call pricelab makes, why it makes it, and what came back.</p>
         <div className="hood-totals">
-          {(['stripe', 'metronome', 'ai'] as const).map((k) => (
+          {(['stripe', 'metronome', 'ai', 'providers'] as const).filter((k) => k !== 'providers' || totals.providers > 0).map((k) => (
             <div className="hood-total" key={k}>
               <Logo kind={k} sm />
               <div>

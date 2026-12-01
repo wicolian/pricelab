@@ -228,6 +228,7 @@ export type AppState = {
   customers?: number | null
   cost_events?: number
   has_proposals?: boolean
+  has_sources?: boolean
   replay_status?: string
   switch_status?: string
   seeding?: string
@@ -240,7 +241,7 @@ export type AppState = {
 export type ActivityItem = {
   id: number
   at_ms: number
-  service: 'stripe' | 'metronome' | 'ai'
+  service: string
   method: string
   path: string
   what: string
@@ -306,4 +307,67 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
     throw new ApiError(res.status, msg)
   }
   return data as T
+}
+
+/** one connection on the data sources screen */
+export type SourceView = {
+  id: string
+  name: string
+  /** connected, not_set, denied, error, not_supported, demo */
+  state: string
+  detail: string
+  next: string
+  attribution: string[]
+  cost_micros: number
+  lines: number
+}
+
+export type Coverage = {
+  from: number
+  to: number
+  total_micros: number
+  exact_micros: number
+  name_micros: number
+  allocated_micros: number
+  unallocated_micros: number
+  customers_with_cost: number
+}
+
+export type MappingRule = {
+  provider: string
+  kind: 'user' | 'api_key' | 'project' | 'workspace'
+  id: string
+  name: string
+  customer: string
+  customer_name: string
+  how: string
+}
+
+export type SourcesReport = {
+  demo: boolean
+  generated_at: number
+  from: number
+  to: number
+  stripe: SourceView
+  metronome: SourceView
+  providers: SourceView[]
+  coverage: Coverage
+  coverage_all: Coverage
+  by_how: Record<string, number>
+  by_how_all: Record<string, number>
+  rules: { rule: MappingRule; cost_micros: number; how_label: string }[]
+  tag_customers: number
+  unmatched: { provider: string; kind: MappingRule['kind'] | null; id: string; name: string; cost_micros: number }[]
+  suggestions: { rule: MappingRule; reason: string }[]
+  gaps: string[]
+  snippets: { stack: string; title: string; code: string; note: string }[]
+  events: number
+  schedule: string
+  config: string | null
+  note: string
+}
+
+export type SourcesData = {
+  report: SourcesReport | null
+  providers: { id: string; name: string; key_env: string | null; hint: string; unsupported: string | null }[]
 }

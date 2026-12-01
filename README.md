@@ -63,6 +63,23 @@ Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --re
 
 Stripe API version `2026-10-28.endive`, called over plain HTTP from Rust so new Billing APIs are not held back by an SDK.
 
+## Connect your data
+
+```
+npx github:wicolian/pricelab init        # in your app's folder; --dry-run to write nothing, --yes for CI
+```
+
+`init` ties your real AI cost to Stripe customers in six steps, read only:
+
+1. **Keys.** It finds keys in the environment and `.env`, and asks for the rest with a hidden prompt. For Stripe it asks for a restricted key with read access to customers, subscriptions, invoices, products, prices, billing meters and test clocks. Keys are never printed or written to a file.
+2. **Sources.** Stripe and Metronome for billing; the OpenAI and Anthropic admin cost APIs, OpenRouter, the Vercel AI Gateway and a LiteLLM proxy for AI cost. Bedrock and Vertex have no read path yet and say so. Every call is a GET, except two read-only query endpoints (OpenRouter analytics, Metronome usage); the HTTP client refuses anything else.
+3. **Match.** Each dollar goes to one customer by the best signal it has: a tag on the request (the Stripe id as `user`), then a key, project or workspace of its own, then Stripe metadata. A match on a name is shown as one to check. Cost nobody can be matched with is split by each customer's share of metered usage and labelled as an estimate. With an LLM key it can suggest matches for the rest; you confirm each one.
+4. **Collection.** It writes `pricelab.config.json` (no keys in it), backfills 90 days and polls every 6 hours while pricelab runs. Re-runs replace the same days, so nothing is counted twice.
+5. **Your code.** A read-only scan lists AI calls with no customer tag, with the snippet that fixes each one for your SDK.
+6. **Report.** Coverage in dollars and percent, and the gaps, biggest first.
+
+Every call goes to your own providers only, and lands in a local audit log (`.pricelab/audit.log` in that folder) with no keys or bodies. The **Data** page shows the same report in the app; on the demo the AI provider side is labelled example data.
+
 ## AI cost
 
 pricelab needs to know what your AI costs. Either post cost events from your app:

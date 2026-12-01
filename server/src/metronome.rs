@@ -16,15 +16,22 @@ pub struct Metronome {
     key: String,
     purpose: std::sync::Arc<str>,
     owner: std::sync::Arc<str>,
+    /// only reads: GET, plus the usage queries metronome serves as POST
+    read_only: bool,
 }
 
 impl Metronome {
     pub fn new(key: String) -> Self {
-        Self { http: reqwest::Client::new(), key, purpose: std::sync::Arc::from(""), owner: std::sync::Arc::from("") }
+        Self { http: reqwest::Client::new(), key, purpose: std::sync::Arc::from(""), owner: std::sync::Arc::from(""), read_only: false }
     }
 
     pub fn owned_by(mut self, ws: &str) -> Metronome {
         self.owner = std::sync::Arc::from(ws);
+        self
+    }
+
+    pub fn read_only(mut self) -> Metronome {
+        self.read_only = true;
         self
     }
 
@@ -36,6 +43,9 @@ impl Metronome {
 
     async fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value> {
         let m = method.to_string();
+        if self.read_only && !crate::sources::providers::is_read_call("metronome", &m, path.split('?').next().unwrap_or(path)) {
+            bail!("refused {m} {path}: this Metronome client is read only");
+        }
         let mut req = self.http.request(method, format!("{BASE}{path}")).bearer_auth(&self.key);
         if let Some(b) = body {
             req = req.json(&b);

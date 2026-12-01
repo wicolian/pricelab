@@ -75,6 +75,9 @@ pub struct Customer {
     pub discount_coupon: Option<String>,
     pub schedule_id: Option<String>,
     pub months: Vec<Month>,
+    /// the customer's stripe metadata, used to map ai cost to them
+    #[serde(default)]
+    pub metadata: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,7 +105,8 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
         calls.fetch_add(n, Ordering::Relaxed);
     };
 
-    let acct = st.get("/v1/account", &Form::new()).await?;
+    // a restricted key without account access still works: the name falls back
+    let acct = st.get("/v1/account", &Form::new()).await.unwrap_or(Value::Null);
     count(1);
     // a scoped workspace looks at one business inside the account: name it after that business
     let account_name = match &cfg.scope {
@@ -390,6 +394,10 @@ async fn load_customer(
             discount_coupon: coupon,
             schedule_id: schedule,
             months,
+            metadata: c["metadata"]
+                .as_object()
+                .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect())
+                .unwrap_or_default(),
         },
         calls,
     ))
