@@ -18,6 +18,8 @@ pub struct Stripe {
     purpose: std::sync::Arc<str>,
     /// workspace id, so the activity feed stays private to it
     owner: std::sync::Arc<str>,
+    /// account id for dashboard links
+    acct: std::sync::Arc<str>,
 }
 
 /// stripe form params: ordered key/value pairs with bracket nesting.
@@ -62,7 +64,7 @@ impl Stripe {
             .timeout(Duration::from_secs(60))
             .user_agent("pricelab/0.1")
             .build()?;
-        Ok(Self { http, key, account, purpose: std::sync::Arc::from(""), owner: std::sync::Arc::from("") })
+        Ok(Self { http, key, account, purpose: std::sync::Arc::from(""), owner: std::sync::Arc::from(""), acct: std::sync::Arc::from("") })
     }
 
     /// same client, calls labelled with a reason
@@ -70,6 +72,11 @@ impl Stripe {
         let mut s = self.clone();
         s.purpose = std::sync::Arc::from(purpose.as_ref());
         s
+    }
+
+    pub fn for_account(mut self, acct: &str) -> Stripe {
+        self.acct = std::sync::Arc::from(acct);
+        self
     }
 
     pub fn owned_by(mut self, ws: &str) -> Stripe {
@@ -89,8 +96,10 @@ impl Stripe {
         self.send(reqwest::Method::GET, path, query, None).await
     }
 
+    /// every post gets an idempotency key, so a retried timeout never creates twice
     pub async fn post(&self, path: &str, form: &Form) -> Result<Value> {
-        self.send(reqwest::Method::POST, path, form, None).await
+        let key = uuid::Uuid::new_v4().to_string();
+        self.send(reqwest::Method::POST, path, form, Some(&key)).await
     }
 
     /// post with an idempotency key so retries and double clicks never create twice
@@ -194,7 +203,12 @@ impl Stripe {
     }
 
     pub fn dashboard_url(&self, path: &str) -> String {
-        format!("https://dashboard.stripe.com/test/{}", path.trim_start_matches('/'))
+        let p = path.trim_start_matches('/');
+        if self.acct.is_empty() {
+            format!("https://dashboard.stripe.com/test/{p}")
+        } else {
+            format!("https://dashboard.stripe.com/{}/test/{p}", self.acct)
+        }
     }
 }
 
