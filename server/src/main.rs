@@ -1,8 +1,12 @@
 mod activity;
 mod api;
 mod config;
+mod context;
 mod db;
+mod explain;
+mod fetch;
 mod init;
+mod llm;
 mod margin;
 mod metronome;
 mod playground;

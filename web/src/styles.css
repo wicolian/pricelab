@@ -557,3 +557,82 @@ kbd { font: 11px var(--mono); border: 1px solid var(--hairline); border-radius: 
   .pg-pick { max-width: 52vw; }
   .pg-story { font-size: 14px; }
 }
+
+/* ai answers: streamed text, source chips, the workings fold */
+.btn.small { height: 30px; padding: 0 12px; font-size: 13px; }
+.rec-card { display: grid; grid-template-columns: 44px 1fr; gap: 24px; align-items: start; padding: 36px; }
+.rec-h { margin: 4px 0 0; font: 600 28px/1.2 var(--display); letter-spacing: -0.025em; }
+.rec-card .ai-text { margin-top: 10px; font-size: 16px; color: var(--ink-3); max-width: 860px; }
+.ai-text { display: flex; flex-direction: column; gap: 10px; color: var(--ink-2); font-size: 14px; line-height: 1.55; }
+.ai-text p { margin: 0; }
+.src-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; vertical-align: 1px; }
+.src-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; line-height: 1; background: var(--inset); color: var(--ink-3); border: 1px solid var(--hairline-2); text-decoration: none; white-space: nowrap; transition: color var(--quick) var(--ease), border-color var(--quick) var(--ease); }
+a.src-chip:hover { color: var(--blue); border-color: var(--blue); }
+.src-chip.k-page, .src-chip.k-competitor { color: var(--ink-2); }
+.ai-caret { display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -2px; border-radius: 2px; background: var(--blue); animation: caret 1s steps(2) infinite; }
+.ai-thinking { display: inline-flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 14px; min-height: 24px; }
+.ai-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); animation: pulse 1.4s var(--ease) infinite; }
+.ai-foot { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 13px; color: var(--ink-3); flex-wrap: wrap; }
+.ai-foot.bad b { color: var(--loss); }
+.ai-fold { margin-top: 24px; border-top: 1px solid var(--hairline); padding-top: 4px; }
+.ai-fold summary { cursor: pointer; padding: 12px 0; font-size: 14px; color: var(--ink-2); list-style: none; display: flex; align-items: center; gap: 8px; }
+.ai-fold summary::-webkit-details-marker { display: none; }
+.ai-fold summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--quick) var(--ease); }
+.ai-fold[open] summary::before { transform: rotate(45deg); }
+.ai-fold-body { display: grid; gap: 18px; padding: 4px 0 8px; }
+.ai-fold-body > .sub { margin: 0; max-width: 760px; line-height: 1.5; }
+.ai-facts ul { margin: 8px 0 0; padding: 0 0 0 18px; display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.ai-facts-h { display: flex; gap: 8px; align-items: center; }
+.model .ai-text { gap: 12px; }
+.note-bar.action { background: var(--blue-wash); }
+.note-bar.action b { color: var(--blue); }
+@keyframes caret { 0% { opacity: 1; } 50% { opacity: 0; } }
+@keyframes pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1); } }
+
+/* business context: the pricing page and competitors */
+.ctx-card { display: grid; gap: 24px; }
+.ctx-why { margin: 0; color: var(--ink-2); font-size: 15px; max-width: 720px; line-height: 1.5; }
+.ctx-form { display: grid; gap: 4px; max-width: 640px; }
+.ctx-form .field > span { font-size: 14px; font-weight: 600; }
+.ctx-comp { display: flex; gap: 6px; align-items: center; }
+.ctx-comp input { flex: 1; min-width: 0; }
+.field input[inputmode='url'] { height: 44px; border-radius: 12px; border: 1px solid var(--field); background: var(--sheet); padding: 0 14px; font: 14px var(--mono); width: 100%; }
+.ctx-form .btn.add { justify-self: start; align-self: flex-start; padding: 0 4px; }
+.ctx-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ctx-page { display: grid; gap: 16px; }
+.ctx-page + .ctx-page { border-top: 1px solid var(--hairline); padding-top: 24px; }
+.ctx-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.ctx-name { display: flex; align-items: center; gap: 8px; font-size: 17px; flex-wrap: wrap; }
+.ctx-url { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; text-decoration: none; overflow-wrap: anywhere; }
+.ctx-url:hover { color: var(--blue); }
+.ctx-quote { margin: 0; padding: 0 0 0 16px; border-left: 2px solid var(--hairline); font: 500 19px/1.4 var(--display); letter-spacing: -0.01em; color: var(--ink); }
+.ctx-quote .sub { display: block; margin-top: 6px; font: 13px var(--sans); letter-spacing: 0; }
+.ctx-plans { border: 1px solid var(--hairline-2); border-radius: 14px; max-height: none; }
+.ctx-plans .ledger td { vertical-align: top; }
+.ctx-plans .num .tag { margin-left: 8px; }
+.ctx-jobs { display: grid; gap: 20px; }
+.ctx-job { display: grid; gap: 12px; }
+.cell-in { height: 34px; border-radius: 9px; border: 1px solid var(--field); background: var(--sheet); padding: 0 10px; font-size: 14px; width: 100%; min-width: 72px; }
+.cell-in:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-wash); }
+.cell-in.wide { font: inherit; height: 40px; }
+.cell-row { display: grid; grid-template-columns: 90px 100px 1fr; gap: 6px; min-width: 300px; }
+.bench tr.you td { background: var(--blue-wash); }
+.bench tr.you:hover td { background: var(--blue-wash); }
+.ctx-bench { margin-top: 40px; }
+.bench .per { display: none; }
+.ctx-bench .table-wrap { max-height: none; }
+tr.appear { animation: print var(--std) var(--ease-out) both; }
+@media (max-width: 760px) {
+  .rec-card { grid-template-columns: 1fr; padding: 24px; gap: 16px; }
+  .rec-h { font-size: 23px; }
+  .ctx-quote { font-size: 17px; }
+  /* on a phone each plan is a small block, and the benchmark keeps the one number that compares */
+  .ctx-plans .ledger thead { display: none; }
+  .ctx-plans .ledger tr { display: grid; gap: 6px; padding: 14px 16px; border-bottom: 1px solid var(--hairline-2); }
+  .ctx-plans .ledger tr:last-child { border-bottom: 0; }
+  .ctx-plans .ledger td { display: block; padding: 0; border: 0; }
+  .ctx-plans .ledger td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--ink-3); margin-bottom: 2px; }
+  .ctx-plans .ledger td.name { font-size: 15px; }
+  .bench th:nth-child(3), .bench td:nth-child(3), .bench th:nth-child(5), .bench td:nth-child(5) { display: none; }
+  .bench .per { display: block; font-size: 12px; color: var(--ink-3); font-weight: 400; }
+}

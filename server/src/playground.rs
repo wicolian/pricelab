@@ -229,7 +229,7 @@ pub async fn check(base: &Config, t: &Tables) -> Result<Checked> {
     let analysis = margin::analyse(&snap, &db)?;
     let mut cfg = base.clone();
     cfg.llm_key = None;
-    let mut proposals = pricing::generate("playground", &cfg, &snap, &analysis).await?;
+    let mut proposals = pricing::generate("playground", &cfg, &snap, &analysis, None, &mut |_| {}).await?;
     proposals.source = "pricelab draft from the playground tables (no AI, nothing in Stripe)".into();
     Ok(Checked { analysis, proposals })
 }
