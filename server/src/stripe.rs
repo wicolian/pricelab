@@ -20,6 +20,8 @@ pub struct Stripe {
     owner: std::sync::Arc<str>,
     /// account id for dashboard links
     acct: std::sync::Arc<str>,
+    /// refuse every call that is not a GET (pricelab init and source sync)
+    read_only: bool,
 }
 
 /// stripe form params: ordered key/value pairs with bracket nesting.
@@ -64,7 +66,15 @@ impl Stripe {
             .timeout(Duration::from_secs(60))
             .user_agent("pricelab/0.1")
             .build()?;
-        Ok(Self { http, key, account, purpose: std::sync::Arc::from(""), owner: std::sync::Arc::from(""), acct: std::sync::Arc::from("") })
+        Ok(Self {
+            http,
+            key,
+            account,
+            purpose: std::sync::Arc::from(""),
+            owner: std::sync::Arc::from(""),
+            acct: std::sync::Arc::from(""),
+            read_only: false,
+        })
     }
 
     /// same client, calls labelled with a reason
@@ -81,6 +91,12 @@ impl Stripe {
 
     pub fn owned_by(mut self, ws: &str) -> Stripe {
         self.owner = std::sync::Arc::from(ws);
+        self
+    }
+
+    /// a client that can only read: any post or delete fails before it leaves
+    pub fn read_only(mut self) -> Stripe {
+        self.read_only = true;
         self
     }
 
@@ -112,6 +128,9 @@ impl Stripe {
     }
 
     async fn send(&self, method: reqwest::Method, path: &str, form: &Form, idem: Option<&str>) -> Result<Value> {
+        if self.read_only && method != reqwest::Method::GET {
+            bail!("refused {method} {path}: this Stripe client is read only");
+        }
         let url = format!("{BASE}{path}");
         let mut attempt = 0u32;
         loop {

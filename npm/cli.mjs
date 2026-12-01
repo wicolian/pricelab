@@ -19,6 +19,8 @@ if (args.includes('--help') || args.includes('-h')) {
 
 Usage:
   npx github:${REPO}                 start on http://localhost:8080 and open the browser
+  npx github:${REPO} init            connect your billing and AI providers, read only
+  npx github:${REPO} init --help     what init reads, and its options
   npx github:${REPO} seed            build the fictional demo business in your sandbox
   npx github:${REPO} --no-open       start without opening the browser
 

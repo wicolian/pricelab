@@ -2,6 +2,7 @@ mod activity;
 mod api;
 mod config;
 mod db;
+mod init;
 mod margin;
 mod metronome;
 mod playground;
@@ -10,6 +11,7 @@ mod replay;
 mod rng;
 mod seed;
 mod selfbill;
+mod sources;
 mod stripe;
 mod switch;
 mod sync;
@@ -20,7 +22,11 @@ use tower_http::services::{ServeDir, ServeFile};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = dotenvy::from_filename("../.env");
+    let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
+    // init runs in the person's own project: read only that folder's .env
+    if cmd != "init" {
+        let _ = dotenvy::from_filename("../.env");
+    }
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -28,9 +34,24 @@ async fn main() -> Result<()> {
         )
         .init();
     let cfg = config::Config::from_env()?;
+    if cmd == "init" {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        let Some(opts) = init::parse(&args)? else {
+            print!("{}", init::HELP);
+            return Ok(());
+        };
+        if let Some(dir) = std::path::Path::new(&cfg.db_path).parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let db = db::Db::open(&cfg.db_path)?;
+        if let Err(e) = init::run(cfg, db, opts).await {
+            eprintln!("\npricelab init stopped: {}", init::redact(&format!("{e:#}")));
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let db = db::Db::open(&cfg.db_path)?;
     let metronome = cfg.metronome_key.clone().map(metronome::Metronome::new);
-    let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
     if cmd == "serve" {
         return serve(cfg, db).await;
     }
@@ -71,7 +92,7 @@ async fn main() -> Result<()> {
             println!("mirrored {n} cost events into the metronome cost ledger");
             Ok(())
         }
-        other => anyhow::bail!("unknown command {other}. use: serve | seed | sync | mirror"),
+        other => anyhow::bail!("unknown command {other}. use: serve | init | seed | sync | mirror"),
     }
 }
 
@@ -155,6 +176,26 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
         }
     });
+    // provider cost from pricelab.config.json, read again on its schedule (never on the public demo)
+    if !cfg.default_readonly {
+        if let Ok(Some(file)) = sources::load_config(&sources::config_path()) {
+            if !file.sources.is_empty() && file.sync.every_hours > 0 {
+                let poller = app.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let ws = poller.workspaces.read().unwrap().get(api::DEFAULT_WS).cloned();
+                        if let Some(ws) = ws {
+                            match init::poll_once(&ws.id, &ws.db, &file).await {
+                                Ok(s) => tracing::info!("provider cost: {s}"),
+                                Err(e) => tracing::warn!("provider cost read failed: {e:#}"),
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_secs(file.sync.every_hours as u64 * 3600)).await;
+                    }
+                });
+            }
+        }
+    }
     let index = format!("{}/index.html", cfg.web_dir);
     let router = api::router(app)
         .fallback_service(ServeDir::new(&cfg.web_dir).fallback(ServeFile::new(index)));

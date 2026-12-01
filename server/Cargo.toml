@@ -9,6 +9,7 @@ axum = "0.8.9"
 chrono = { version = "0.4.45", features = ["serde"] }
 dotenvy = "0.15.7"
 futures = "0.3.34"
+rpassword = "7.5.5"
 hex = "0.4.3"
 hmac = "0.13.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "form", "query", "http2"] }

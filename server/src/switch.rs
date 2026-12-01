@@ -545,6 +545,7 @@ mod tests {
             discount_coupon: None,
             schedule_id: None,
             months: vec![Month::default()],
+            metadata: Default::default(),
         }
     }
 

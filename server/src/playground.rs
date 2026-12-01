@@ -180,6 +180,7 @@ pub fn to_snapshot(t: &Tables, now: i64) -> Result<Snapshot> {
                 discount_coupon: None,
                 schedule_id: None,
                 months,
+                metadata: Default::default(),
             }
         })
         .collect();
