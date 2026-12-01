@@ -1,0 +1,51 @@
+# pricelab: a pricing guard for ai products
+
+Make it Count, Usage-Based track. One page.
+
+## The problem
+
+AI products are priced like SaaS but cost like utilities. A flat plan with "unlimited ai" makes money on most customers and loses it on a few heavy ones, and nobody notices until the gross margin report.
+
+- Replit's gross margin swung from 36% to negative 14% in a few months as its agent burned more model cost than its pricing covered ([The Information](https://www.theinformation.com/articles/replits-margins-illustrate-high-costs-coding-agents)). Lovable sat near 35% in the same period.
+- [Bessemer, State of AI 2025](https://www.bvp.com/atlas/the-state-of-ai-2025) puts the fastest growing AI apps at about 25% gross margin; [ICONIQ, State of AI 2026](https://www.iconiq.com/growth/reports/state-of-ai-2026) puts AI products at 45% on average, against 70 to 80% for classic SaaS.
+- When companies do change pricing, it goes wrong in public: Cursor's switch from 500 flat requests to usage pricing produced a widely shared $7,225 invoice and a public apology ([breakdown](https://www.news.aakashg.com/p/how-to-price-ai-products)).
+
+So founders face two bad options: keep leaking margin, or change pricing blind and shock their best customers.
+
+Stripe's own view ([Why I tried to kill token billing](https://stripe.com/blog/where-pricing-is-headed)) is that token passthrough is a bad customer-facing model, unified credits hide the model mix behind work done, and output pricing (count what the product produces) beats vague outcomes. pricelab turns that argument into numbers for one specific business.
+
+## What pricelab does
+
+1. **Connect.** Paste a Stripe sandbox key (and optionally Metronome and an LLM key). pricelab imports products, prices, meters, customers, subscriptions and 90 days of invoices. Each visitor gets an isolated workspace; keys live only in server memory.
+2. **Margin alarm.** It lines up what each customer paid (Stripe invoices) with the AI they burned (cost events from the app, or a cost per unit you enter) and flags who costs more than they pay, by feature and by plan. It re-checks every week.
+3. **Three pricing models.** A data-driven draft (unit costs, usage percentiles per plan) of seat plus overage, unified credits and pay per output. An LLM (OpenAI `gpt-6-luna` by default, any OpenAI-compatible API) tunes the numbers inside guard rails and explains each one in plain words.
+4. **Replay.** For every real customer, every month and every model, Stripe prices the bill with `POST /v1/invoices/create_preview`. 405 previews in about 25 seconds. Every number on the screen is Stripe's math on real meter usage, including coupons.
+5. **Safe switch.** One click creates the products, prices and meters, then moves the chosen subscribers with subscription schedules: they finish the month they paid for, the new price starts at renewal. A one-time credit grant, sized from last month's usage, keeps the first new bill near 1.5x the old one (never below cost plus 15%). A twin of the worst customer runs a month ahead on a test clock with their real usage, so you see the first real invoice before anyone gets it. For the credits model the app then reports credits to the new meter; pricelab shows the snippet.
+6. **pricelab bills itself on Stripe.** One credit per customer checked, metered on a Billing Meter, paid from Credit Grants, topped up with Checkout, with auto top-up on the saved card and a Stripe usage alert.
+
+"Under the hood", a side panel, shows every Stripe, Metronome and LLM call live, with the endpoint, the reason in plain words, the status and the time.
+
+## Results on the demo business
+
+tutorly is a fictional AI tutoring app: 45 customers across 18 countries on flat Solo, Team and School plans with unlimited AI, 90 days of real Stripe invoices on test clocks, 4 billing meters, three failed payments.
+
+| | Today | Unified credits |
+|---|---|---|
+| Gross margin, same 90 days | 46.6% | 65.2% |
+| Customers losing money | 7 | 0 |
+| Bills that do not change | | 23 of 45 |
+| Where the number comes from | Stripe invoices | 405 Stripe invoice previews |
+
+Moving only the 7 loss-makers takes the whole book from 46.6% to 63.7% gross margin. The switch goes live in Stripe: 3 products, 6 prices on a credits meter, 7 subscription schedules, a Metronome rate card for contract deals, and a test clock twin of the worst customer whose first invoice Stripe finalized and paid: $2,266.02 for usage that cost $1,983 in AI and used to bill $899. The AI pricing step varies a little between runs, so these are the numbers from the run in the screenshots.
+
+## How it uses Stripe and Metronome
+
+Stripe: Billing Meters and meter events, meter event summaries, invoice preview, products and prices (licensed, graduated tiered, metered), subscriptions and subscription schedules, coupons, test clocks, billing credit grants, credit balance summary and transactions, billing alerts, Checkout (Adaptive Pricing shows local currency), PaymentIntents off session, webhooks with signature checks.
+
+Metronome: billable metrics, a cost-ledger customer, usage ingest of token-level cost, usage groups to read cost by model back, products and rate cards for outcome deals.
+
+## Why it is real
+
+The founder's question is not "what should my pricing be" in the abstract. It is "who exactly loses me money, what would each of them have paid, and can I change it without a support fire". pricelab answers with their own customers and Stripe's own invoice math, then makes the change in Stripe with the guard rails a careful finance lead would add by hand.
+
+Built in Rust (axum) and React. One binary, one `docker compose up`. MIT licensed.
