@@ -8,14 +8,14 @@
   "observability": { "enabled": true },
   "containers": [
     {
-      "class_name": "Pricelab",
+      "class_name": "AppContainer",
       "image": "../Dockerfile",
       "max_instances": 1,
       "instance_type": "basic"
     }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "PRICELAB", "class_name": "Pricelab" }]
+    "bindings": [{ "name": "APP", "class_name": "AppContainer" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Pricelab"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AppContainer"] }]
 }
