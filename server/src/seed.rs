@@ -279,11 +279,11 @@ pub async fn wait_clock(st: &Stripe, clock: &str) -> Result<i64> {
         let c = st.get(&format!("/v1/test_helpers/test_clocks/{clock}"), &Form::new()).await?;
         match c["status"].as_str() {
             Some("ready") => return Ok(c["frozen_time"].as_i64().unwrap_or(0)),
-            Some("internal_failure") => return Err(anyhow!("test clock {clock} failed to advance")),
+            Some("internal_failure") => return Err(anyhow!("Test clock {clock} failed to advance")),
             _ => tokio::time::sleep(std::time::Duration::from_millis(1500)).await,
         }
     }
-    Err(anyhow!("test clock {clock} still advancing after 6 minutes"))
+    Err(anyhow!("Test clock {clock} still advancing after 6 minutes"))
 }
 
 pub async fn advance(st: &Stripe, clock: &str, to: i64) -> Result<i64> {
@@ -338,16 +338,35 @@ pub fn cost_events_for(customer: &str, units: &[f64; 4], slot_ts: i64, slot: usi
     out
 }
 
+/// the seed keeps its ai cost events in the local database only. a fresh server
+/// (a container without a disk) gets them back from the meter usage stripe
+/// holds, priced with the same unit costs the seed used.
+pub fn costs_from_usage(snap: &crate::sync::Snapshot) -> Vec<CostEvent> {
+    let mut out = vec![];
+    for (ci, c) in snap.customers.iter().enumerate() {
+        let mut r = Rng::new(9_000 + ci as u64);
+        for (wi, w) in snap.windows.iter().enumerate() {
+            let Some(m) = c.months.get(wi) else { continue };
+            let mut units = [0.0; 4];
+            for (fi, f) in FEATURES.iter().enumerate() {
+                units[fi] = m.usage.get(f.event).copied().unwrap_or(0.0);
+            }
+            out.extend(cost_events_for(&c.id, &units, w.start + 15 * DAY, wi, &mut r));
+        }
+    }
+    out
+}
+
 pub type Progress = Arc<dyn Fn(String) + Send + Sync>;
 
 pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress) -> Result<()> {
     let t0 = std::time::Instant::now();
-    say("seed: wiping old tutorly simulation".to_string());
+    say("Seed: wiping old tutorly simulation".to_string());
     let wiped = wipe(&st, &db).await?;
-    say(format!("seed: removed {wiped} old clocks"));
-    let st = st.why("seed: build the fictional tutorly business");
-    let cat = Arc::new(ensure_catalog(&st).await.context("catalog")?);
-    say("seed: catalog ready (3 plans, 4 meters, 1 coupon)".to_string());
+    say(format!("Seed: removed {wiped} old clocks"));
+    let st = st.why("Seed: build the fictional tutorly business");
+    let cat = Arc::new(ensure_catalog(&st).await.context("Catalog")?);
+    say("Seed: catalog ready (3 plans, 4 meters, 1 coupon)".to_string());
 
     let now = chrono::Utc::now().timestamp();
     let start = now / DAY * DAY - 90 * DAY; // midnight utc, 90 days ago
@@ -363,30 +382,30 @@ pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress
             let adv = adv.clone();
             let say = say.clone();
             let all_costs = all_costs.clone();
-            async move { seed_group(&st, &cat, &adv, gi, group, start, all_costs, say).await.with_context(|| format!("group {gi}")) }
+            async move { seed_group(&st, &cat, &adv, gi, group, start, all_costs, say).await.with_context(|| format!("Group {gi}")) }
         })
         .buffer_unordered(8)
         .collect::<Vec<_>>()
         .await;
     for r in &results {
         if let Err(e) = r {
-            say(format!("seed: error {e:#}"));
+            say(format!("Seed: error {e:#}"));
         }
     }
     let costs = all_costs.lock().await.clone();
     db.insert_costs(&costs)?;
-    say(format!("seed: wrote {} ai cost events", costs.len()));
+    say(format!("Seed: wrote {} AI cost events", costs.len()));
 
     if let Some(m) = metronome {
         match mirror_to_metronome(&m, &costs, now).await {
-            Ok(n) => say(format!("seed: mirrored {n} recent cost events into the metronome cost ledger")),
-            Err(e) => say(format!("seed: metronome skipped: {e:#}")),
+            Ok(n) => say(format!("Seed: mirrored {n} recent cost events into the Metronome cost ledger")),
+            Err(e) => say(format!("Seed: Metronome skipped: {e:#}")),
         }
     }
     let failed = results.iter().filter(|r| r.is_err()).count();
-    say(format!("seed: done in {:.0}s, {failed} groups failed", t0.elapsed().as_secs_f64()));
+    say(format!("Seed: done in {:.0}s, {failed} groups failed", t0.elapsed().as_secs_f64()));
     if failed > 0 {
-        return Err(anyhow!("{failed} clock groups failed, rerun seed"));
+        return Err(anyhow!("{failed} clock groups failed. Run the seed again"));
     }
     Ok(())
 }
@@ -484,7 +503,7 @@ async fn seed_group(
             }
         }
         all_costs.lock().await.extend(costs);
-        say(format!("seed: clock {:02} month {} done", gi + 1, month + 1));
+        say(format!("Seed: clock {:02} month {} done", gi + 1, month + 1));
     }
     Ok(())
 }

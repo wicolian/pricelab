@@ -95,7 +95,7 @@ fn label(t: i64) -> String {
 }
 
 pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
-    let st = &st.why("margin check: read the account, meters, customers and test clocks");
+    let st = &st.why("Margin check: read the account, meters, customers and test clocks");
     let t0 = std::time::Instant::now();
     let calls = AtomicU32::new(0);
     let count = |n: u32| {
@@ -104,11 +104,15 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
 
     let acct = st.get("/v1/account", &Form::new()).await?;
     count(1);
-    let account_name = acct["settings"]["dashboard"]["display_name"]
-        .as_str()
-        .or(acct["business_profile"]["name"].as_str())
-        .unwrap_or("stripe account")
-        .to_string();
+    // a scoped workspace looks at one business inside the account: name it after that business
+    let account_name = match &cfg.scope {
+        Some((_, v)) => v.clone(),
+        None => acct["settings"]["dashboard"]["display_name"]
+            .as_str()
+            .or(acct["business_profile"]["name"].as_str())
+            .unwrap_or("Stripe account")
+            .to_string(),
+    };
 
     let meters: Vec<Meter> = st
         .list_all("/v1/billing/meters", &Form::new().set("status", "active"))
@@ -161,6 +165,7 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
         .list_all("/v1/products", &Form::new())
         .await?
         .into_iter()
+        .filter(|p| cfg.product_in_scope(p))
         .map(|p| (s(&p["id"]), p))
         .collect();
     count(1);
@@ -181,6 +186,36 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
         })
         .collect();
 
+    attach_costs(&mut customers, &windows, db)?;
+    customers.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let snap = Snapshot {
+        account_id: s(&acct["id"]),
+        account_name,
+        as_of,
+        windows,
+        meters,
+        customers,
+        synced_at: real_now,
+        stripe_calls: calls.load(Ordering::Relaxed),
+        took_ms: t0.elapsed().as_millis(),
+    };
+    db.put("snapshot", &snap)?;
+    Ok(snap)
+}
+
+/// puts the ai cost on each customer month: reported cost events first, then
+/// usage times the unit costs set on the workspace page for months without any
+pub fn attach_costs(customers: &mut [Customer], windows: &[Window], db: &Db) -> Result<()> {
+    for c in customers.iter_mut() {
+        for m in c.months.iter_mut() {
+            m.cost_micros = 0;
+            m.tokens = 0;
+            m.cost_by_feature.clear();
+            m.cost_by_model.clear();
+            m.cost_estimated = false;
+        }
+    }
     // ai cost per window
     for (wi, w) in windows.iter().enumerate() {
         let rows = db.costs_between(w.start, w.end)?;
@@ -214,21 +249,7 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
             }
         }
     }
-    customers.sort_by(|a, b| a.name.cmp(&b.name));
-
-    let snap = Snapshot {
-        account_id: s(&acct["id"]),
-        account_name,
-        as_of,
-        windows,
-        meters,
-        customers,
-        synced_at: real_now,
-        stripe_calls: calls.load(Ordering::Relaxed),
-        took_ms: t0.elapsed().as_millis(),
-    };
-    db.put("snapshot", &snap)?;
-    Ok(snap)
+    Ok(())
 }
 
 async fn load_customer(
@@ -240,7 +261,7 @@ async fn load_customer(
 ) -> Result<(Customer, u32)> {
     let id = s(&c["id"]);
     let name = c["name"].as_str().unwrap_or("a customer");
-    let st = &st.why(format!("margin check: {name}, last 90 days of subscription, invoices and meter usage"));
+    let st = &st.why(format!("Margin check: {name}, last 90 days of subscription, invoices and meter usage"));
     let mut calls = 0u32;
     let subs = st
         .list_all("/v1/subscriptions", &Form::new().set("customer", &id).set("status", "all").set("expand[0]", "data.discounts"))

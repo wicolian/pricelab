@@ -82,8 +82,14 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
     if let Some(dir) = ws_dir {
         let _ = std::fs::remove_dir_all(dir);
     }
+    // on a public demo the server's own workspace is view only and bills nobody:
+    // visitors who connect their own sandbox are billed in that sandbox
+    let mut default_cfg = cfg.clone();
+    if cfg.default_readonly {
+        default_cfg.self_billing = false;
+    }
     let default_ws = match &cfg.stripe_key {
-        Some(_) => match api::make_ws(api::DEFAULT_WS, cfg.clone(), db.clone(), false).await {
+        Some(_) => match api::make_ws(api::DEFAULT_WS, default_cfg, db.clone(), false).await {
             Ok(ws) => Some(ws),
             Err(e) => {
                 tracing::error!("STRIPE_SECRET_KEY did not work ({e:#}). starting empty, connect from the ui");
@@ -93,11 +99,13 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
         None => None,
     };
     if let Some(ws) = default_ws {
-        billing = Some((ws.st.clone(), db.clone()));
-        if cfg.self_billing {
-            let name = ws.account["settings"]["dashboard"]["display_name"].as_str().unwrap_or("default").to_string();
-            if let Err(e) = selfbill::ensure(&ws.st, &cfg, &db, api::DEFAULT_WS, &name).await {
-                tracing::warn!("pricelab self billing not ready: {e:#}");
+        if !cfg.default_readonly {
+            billing = Some((ws.st.clone(), db.clone()));
+            if cfg.self_billing {
+                let name = ws.account["settings"]["dashboard"]["display_name"].as_str().unwrap_or("default").to_string();
+                if let Err(e) = selfbill::ensure(&ws.st, &cfg, &db, api::DEFAULT_WS, &name).await {
+                    tracing::warn!("pricelab self billing not ready: {e:#}");
+                }
             }
         }
         workspaces.insert(api::DEFAULT_WS.to_string(), std::sync::Arc::new(ws));
@@ -109,6 +117,12 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
         workspaces: std::sync::Arc::new(std::sync::RwLock::new(workspaces)),
         billing,
     };
+    // the public demo builds its results once at start, so visitors never wait or spend
+    if cfg.default_readonly {
+        if let Some(ws) = app.workspaces.read().unwrap().get(api::DEFAULT_WS).cloned() {
+            tokio::spawn(api::warm_up(ws));
+        }
+    }
     // drop idle visitor workspaces, so their keys do not sit in memory
     let reaper = app.clone();
     tokio::spawn(async move {

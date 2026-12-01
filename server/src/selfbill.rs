@@ -212,7 +212,7 @@ pub async fn ensure(st: &Stripe, cfg: &Config, db: &Db, ws: &str, label: &str) -
 
 pub async fn status(st: &Stripe, db: &Db, ws: &str) -> Result<Billing> {
     let st = &st.why("pricelab billing: read your credit balance");
-    let state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("self billing not set up"))?;
+    let state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("Self billing not set up"))?;
     let summary = st
         .get(
             "/v1/billing/credit_balance_summary",
@@ -325,7 +325,7 @@ pub async fn charge(st: &Stripe, db: &Db, ws: &str, checks: i64, reason: &str) -
 
 pub async fn checkout(st: &Stripe, cfg: &Config, db: &Db, ws: &str, packs: i64) -> Result<String> {
     let st = &st.why("pricelab billing: checkout for a credit top-up");
-    let state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("self billing not set up"))?;
+    let state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("Self billing not set up"))?;
     let packs = packs.clamp(1, 50);
     let base = cfg.public_url.trim_end_matches('/');
     let sess = st
@@ -338,6 +338,7 @@ pub async fn checkout(st: &Stripe, cfg: &Config, db: &Db, ws: &str, packs: i64) 
                 .set("line_items[0][price]", &state.topup_price)
                 .set("line_items[0][quantity]", packs)
                 .set("payment_intent_data[setup_future_usage]", "off_session")
+                .set("adaptive_pricing[enabled]", "true")
                 .set("success_url", format!("{base}/billing?session_id={{CHECKOUT_SESSION_ID}}"))
                 .set("cancel_url", format!("{base}/billing"))
                 .set("metadata[pricelab_credits]", packs * 1000)
@@ -367,8 +368,11 @@ async fn grant(st: &Stripe, state: &State, credits: i64, name: &str, source: &st
 
 /// after checkout returns (or the webhook fires): turn the payment into credits once
 pub async fn confirm(st: &Stripe, db: &Db, ws: &str, session_id: &str) -> Result<i64> {
+    // the return page and the webhook can arrive together: one at a time, so a payment grants once
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
     let st = &st.why("pricelab billing: turn a paid checkout into credits");
-    let mut state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("self billing not set up"))?;
+    let mut state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("Self billing not set up"))?;
     if state.granted_sessions.iter().any(|s| s == session_id) {
         return Ok(0);
     }
@@ -376,10 +380,10 @@ pub async fn confirm(st: &Stripe, db: &Db, ws: &str, session_id: &str) -> Result
         .get(&format!("/v1/checkout/sessions/{session_id}"), &Form::new().set("expand[0]", "payment_intent"))
         .await?;
     if sess["customer"].as_str() != Some(state.customer.as_str()) {
-        return Err(anyhow!("that checkout session is not for this workspace"));
+        return Err(anyhow!("That checkout session is not for this workspace"));
     }
     if sess["payment_status"].as_str() != Some("paid") {
-        return Err(anyhow!("checkout is not paid yet"));
+        return Err(anyhow!("Checkout is not paid yet"));
     }
     let credits = sess["metadata"]["pricelab_credits"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0);
     grant(st, &state, credits, "top-up (checkout)", session_id).await?;
@@ -397,11 +401,11 @@ pub async fn confirm(st: &Stripe, db: &Db, ws: &str, session_id: &str) -> Result
 
 pub async fn auto_topup(st: &Stripe, db: &Db, ws: &str) -> Result<i64> {
     let st = &st.why("pricelab billing: auto top-up on the saved card");
-    let state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("self billing not set up"))?;
+    let state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("Self billing not set up"))?;
     let cust = st.get(&format!("/v1/customers/{}", state.customer), &Form::new()).await?;
     let pm = cust["invoice_settings"]["default_payment_method"]
         .as_str()
-        .ok_or_else(|| anyhow!("no saved card yet. do one checkout top-up first"))?;
+        .ok_or_else(|| anyhow!("No saved card yet. Do one checkout top-up first"))?;
     let key = format!("auto-{}-{}", state.customer, chrono::Utc::now().timestamp() / 60);
     let pi = st
         .post_idem(
@@ -419,14 +423,14 @@ pub async fn auto_topup(st: &Stripe, db: &Db, ws: &str) -> Result<i64> {
         )
         .await?;
     if pi["status"].as_str() != Some("succeeded") {
-        return Err(anyhow!("auto top-up payment is {}", s(&pi["status"])));
+        return Err(anyhow!("Auto top-up payment is {}", s(&pi["status"])));
     }
     grant(st, &state, state.auto.pack, "auto top-up", &s(&pi["id"])).await?;
     Ok(state.auto.pack)
 }
 
 pub fn set_auto(db: &Db, ws: &str, auto: Auto) -> Result<()> {
-    let mut state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("self billing not set up"))?;
+    let mut state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("Self billing not set up"))?;
     state.auto = Auto { enabled: auto.enabled, threshold: auto.threshold.clamp(50, 100_000), pack: auto.pack.clamp(500, 100_000) };
     db.put(&key(ws), &state)?;
     Ok(())
