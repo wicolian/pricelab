@@ -178,6 +178,8 @@ pub fn router(app: App) -> Router {
         .route("/api/metronome", get(metronome_ledger))
         .route("/api/activity", get(activity))
         .route("/api/cost-events", post(cost_events))
+        .route("/api/playground/data", get(playground_data))
+        .route("/api/playground/check", post(playground_check))
         .route("/api/stripe/webhook", post(webhook))
         .with_state(app)
 }
@@ -935,6 +937,17 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// the workspace's last margin check as playground tables
+async fn playground_data(W(ws): W) -> R<crate::playground::Tables> {
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::NOT_FOUND, "Check margin first"))?;
+    Ok(Json(crate::playground::from_snapshot(&snap)))
+}
+
+/// margin and pricing drafts on tables the visitor sent. no stripe, no llm, nothing stored
+async fn playground_check(State(app): State<App>, Json(t): Json<crate::playground::Tables>) -> R<crate::playground::Checked> {
+    crate::playground::check(&app.base, &t).await.map(Json).map_err(|e| bad(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))
 }
 
 /// stripe webhooks for pricelab's own billing (checkout paid, usage alert)

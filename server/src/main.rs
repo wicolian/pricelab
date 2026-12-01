@@ -4,6 +4,7 @@ mod config;
 mod db;
 mod margin;
 mod metronome;
+mod playground;
 mod pricing;
 mod replay;
 mod rng;
