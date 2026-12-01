@@ -142,7 +142,13 @@ impl Db {
             .query_row("select value from kv where key=?1", params![key], |r| r.get(0))
             .ok();
         Ok(match v {
-            Some(s) => serde_json::from_str(&s).ok(),
+            Some(s) => match serde_json::from_str(&s) {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    tracing::warn!("saved {key} no longer parses, ignoring it: {e}");
+                    None
+                }
+            },
             None => None,
         })
     }
