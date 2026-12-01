@@ -276,7 +276,7 @@ export default function Switch() {
   return (
     <>
       {nav}
-      <div className="page enter" style={{ paddingBottom: 160 }}>
+      <div className="page enter with-bar">
         <div>
           <h2 className="lead">Move the customers who cost you money.</h2>
           <p className="lead-sub">They finish the month they paid for. The new price starts at renewal, and the first new bill is capped.</p>
@@ -348,9 +348,9 @@ export default function Switch() {
         </div>
       </div>
 
-      <div className="subnav" style={{ position: 'fixed', top: 'auto', bottom: 0, left: 0, right: 0, borderBottom: 0, borderTop: '1px solid var(--hairline)' }}>
-        <div className="subnav-in" style={{ height: 76 }}>
-          <div>
+      <div className="action-bar">
+        <div className="action-bar-in">
+          <div className="action-bar-text">
             <div style={{ fontWeight: 600 }}>
               {picked.length ? `${picked.length} customers to ${modelObj ? modelObj.name.charAt(0).toLowerCase() + modelObj.name.slice(1) : ''}` : 'Pick at least one customer'}
             </div>
