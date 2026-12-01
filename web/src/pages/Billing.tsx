@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { api, type Billing as BillingT } from '../api'
 import { useApp } from '../App'
-import { ago, Count, day, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, usd, useLoad } from '../ui'
+import { ago, Count, day, DemoLock, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, usd, useLoad } from '../ui'
 
 const PACKS = [1, 5, 10]
 
 export default function Billing() {
-  const { toast, state } = useApp()
+  const { toast, state, connect } = useApp()
   const { data, setData, error, loading, reload } = useLoad(() => api<BillingT & { billed_by?: string }>('/api/billing'), [state?.account?.id])
   const [busy, setBusy] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -24,7 +24,7 @@ export default function Billing() {
     api<{ credits: number }>('/api/billing/confirm', { method: 'POST', body: { session_id: sid } })
       .then(async (r) => {
         history.replaceState(null, '', '/billing')
-        if (r.credits) toast(`${n(r.credits)} credits added. card saved for auto top-up.`)
+        if (r.credits) toast(`${n(r.credits)} credits added. Card saved for auto top-up.`)
         setData(await api<BillingT>('/api/billing'))
       })
       .catch((e) => setErr(e.message))
@@ -48,7 +48,7 @@ export default function Billing() {
     setErr(null)
     try {
       await api('/api/billing/auto', { method: 'POST', body: next })
-      toast(next.enabled ? `auto top-up on: ${n(next.pack)} credits under ${n(next.threshold)}` : 'auto top-up off')
+      toast(next.enabled ? `Auto top-up on: ${n(next.pack)} credits under ${n(next.threshold)}` : 'Auto top-up off')
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -60,7 +60,7 @@ export default function Billing() {
     setErr(null)
     try {
       const r = await api<{ credits: number }>('/api/billing/auto/run', { method: 'POST' })
-      toast(`charged the saved card, ${n(r.credits)} credits granted`)
+      toast(`Charged the saved card, ${n(r.credits)} credits granted`)
       setData(await api<BillingT>('/api/billing'))
     } catch (e) {
       setErr((e as Error).message)
@@ -93,7 +93,13 @@ export default function Billing() {
       <>
         {nav}
         <div className="page enter">
-          <Empty title="pricelab is free here">PRICELAB_SELF_BILLING=off is set on this install.</Empty>
+          {state?.demo ? (
+            <Empty title="Credits live in your own sandbox" action={<DemoLock what="see pricelab's credits, Checkout top-ups and auto top-up" onConnect={connect} />}>
+              pricelab bills its own usage on Stripe: one credit for each customer it checks, paid with Checkout or a saved card. The demo data bills nobody.
+            </Empty>
+          ) : (
+            <Empty title="pricelab is free here">PRICELAB_SELF_BILLING=off is set on this install.</Empty>
+          )}
         </div>
       </>
     )
@@ -117,7 +123,7 @@ export default function Billing() {
             <div className={'big-delta' + (low ? ' loss-t' : '')} style={{ fontSize: 64, marginTop: 8 }}>
               <Count value={b.available} format={n} />
             </div>
-            <p className="muted" style={{ margin: '8px 0 0' }}>one credit checks one customer once. one cent each.</p>
+            <p className="muted" style={{ margin: '8px 0 0' }}>One credit checks one customer once. One cent each.</p>
             <div className="progress" style={{ marginTop: 24 }}>
               <div style={{ width: `${usedPct}%`, background: low ? 'var(--loss)' : 'var(--blue)' }} />
             </div>
@@ -138,7 +144,7 @@ export default function Billing() {
               <div>
                 <div style={{ font: '600 21px var(--display)', letterSpacing: '-0.02em' }}>Auto top-up</div>
                 <div className="sub" style={{ marginTop: 4 }}>
-                  {b.has_card ? 'charges your saved card when credits run low.' : 'do one top-up first. it saves your card.'}
+                  {b.has_card ? 'Charges your saved card when credits run low.' : 'Do one top-up first. It saves your card.'}
                 </div>
               </div>
               {auto && (
@@ -146,7 +152,7 @@ export default function Billing() {
                   className={'switch' + (auto.enabled ? ' on' : '')}
                   role="switch"
                   aria-checked={auto.enabled}
-                  aria-label="auto top-up"
+                  aria-label="Auto top-up"
                   disabled={!b.has_card || busy === 'auto'}
                   onClick={() => saveAuto({ ...auto, enabled: !auto.enabled })}
                 />
@@ -174,7 +180,7 @@ export default function Billing() {
             <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 'auto', paddingTop: 16, borderTop: '1px solid var(--hairline-2)' }}>
               <Logo kind="stripe" sm />
               <span className="sub">
-                billed by {b.billed_by ?? 'pricelab'} on Stripe: a billing meter, credit grants, Checkout, off-session payments
+                Billed by {b.billed_by ?? 'pricelab'} on Stripe: a billing meter, credit grants, Checkout, off-session payments
                 {b.alert ? ', and a usage alert' : ''}.
               </span>
             </div>
@@ -186,7 +192,7 @@ export default function Billing() {
             <div className="section-h">
               <div>
                 <h2>Credit grants</h2>
-                <p>from the Stripe billing credits api.</p>
+                <p>From the Stripe Billing credits API.</p>
               </div>
             </div>
             <div className="card table-wrap">
@@ -194,7 +200,7 @@ export default function Billing() {
                 <tbody>
                   {b.ledger.length === 0 && (
                     <tr>
-                      <td className="muted">no grants yet</td>
+                      <td className="muted">No grants yet</td>
                     </tr>
                   )}
                   {b.ledger.map((l) => (
@@ -204,7 +210,7 @@ export default function Billing() {
                         <span className="meta">{ago(l.at)}</span>
                       </td>
                       <td>
-                        <span className={'tag ' + (l.kind === 'paid' ? 'blue' : l.kind === 'applied' ? '' : 'gain')}>{l.kind}</span>
+                        <span className={'tag ' + (l.kind === 'paid' ? 'blue' : l.kind === 'applied' ? '' : 'gain')}>{l.kind.charAt(0).toUpperCase() + l.kind.slice(1)}</span>
                       </td>
                       <td className={'r num ' + (l.credits < 0 ? '' : 'gain-t')}>
                         {l.credits > 0 ? '+' : ''}
@@ -220,7 +226,7 @@ export default function Billing() {
             <div className="section-h">
               <div>
                 <h2>Usage</h2>
-                <p>each check is a Stripe meter event.</p>
+                <p>Each check is a Stripe meter event.</p>
               </div>
             </div>
             <div className="card table-wrap">
@@ -228,7 +234,7 @@ export default function Billing() {
                 <tbody>
                   {b.recent_usage.length === 0 && (
                     <tr>
-                      <td className="muted">nothing used yet</td>
+                      <td className="muted">Nothing used yet</td>
                     </tr>
                   )}
                   {b.recent_usage.map(([t, c, why], i) => (

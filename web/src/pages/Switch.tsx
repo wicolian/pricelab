@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse, type Proposals, type Replay, type SwitchRun } from '../api'
 import { useApp } from '../App'
 import { ArrowRightLeft, ExternalLink, Info } from 'lucide-react'
-import { Count, day, Empty, ErrorBox, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
+import { Count, day, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
 
 type PlanRow = { id: string; name: string; plan_name: string; old: number; next: number; capped: number | null; margin_after: number; movable: boolean; scheduled: boolean }
 type Plan = { rows: PlanRow[]; stale: boolean }
 
 export default function Switch() {
-  const { go, refresh, toast, state } = useApp()
+  const { go, refresh, toast, state, connect } = useApp()
   const { data, setData, error, loading, reload } = useLoad(async () => {
     const [p, r, a, run] = await Promise.all([
       api<Proposals>('/api/proposals').catch((e) => {
@@ -42,7 +42,7 @@ export default function Switch() {
       setData((d) => (d ? { ...d, run: v } : d))
       if (v.status === 'done') {
         refresh()
-        toast(`live in Stripe. ${v.schedules.length} customers move at renewal.`)
+        toast(`Live in Stripe. ${v.schedules.length} customers move at renewal.`)
       }
     },
     run?.status === 'running',
@@ -104,7 +104,7 @@ export default function Switch() {
         {nav}
         <div className="page enter">
           <Empty title="The models changed after the last replay" action={<button className="btn primary big" onClick={() => go('/replay')}>Replay again</button>}>
-            the switch prices every customer from the replay, so it needs one on the current models.
+            The switch prices every customer from the replay, so it needs one on the current models.
           </Empty>
         </div>
       </>
@@ -115,7 +115,7 @@ export default function Switch() {
         {nav}
         <div className="page enter">
           <Empty title="Replay before you switch" action={<button className="btn primary big" onClick={() => go('/replay')}>Go to replay</button>}>
-            the switch uses the replay to show each new bill and to cap the first one.
+            The switch uses the replay to show each new bill and to cap the first one.
           </Empty>
         </div>
       </>
@@ -127,10 +127,10 @@ export default function Switch() {
       <>
         {nav}
         <div className="page enter">
-          {run.status === 'error' && <ErrorBox error={run.error ?? 'the switch stopped'} retry={start} />}
+          {run.status === 'error' && <ErrorBox error={run.error ?? 'The switch stopped'} retry={start} />}
           {run.status === 'done' && run.projection && run.baseline ? (
             <div className="tile">
-              <p style={{ margin: 0 }}>live in Stripe. {run.schedules.length} customers move to {run.model_name.toLowerCase()} at renewal.</p>
+              <p style={{ margin: 0 }}>Live in Stripe. {run.schedules.length} customers move to {run.model_name.charAt(0).toLowerCase() + run.model_name.slice(1)} at renewal.</p>
               <div className="grid-2" style={{ marginTop: 16, alignItems: 'end' }}>
                 <div className="big-delta">
                   <span className="loss-t">{pct(run.baseline[2])}</span>
@@ -140,9 +140,9 @@ export default function Switch() {
                   </span>
                 </div>
                 <div style={{ textAlign: 'right' }}>
-                  <p style={{ margin: 0 }}>gross margin on the same 90 days</p>
+                  <p style={{ margin: 0 }}>Gross margin on the same 90 days</p>
                   <p style={{ margin: '4px 0 0' }}>
-                    losing money: {run.baseline[3]} to <span className="gain-t">{run.projection[3]}</span>
+                    Losing money: {run.baseline[3]} to <span className="gain-t">{run.projection[3]}</span>
                   </p>
                 </div>
               </div>
@@ -159,7 +159,7 @@ export default function Switch() {
               <div className="section-h">
                 <div>
                   <h2>What changed</h2>
-                  <p>every object, with its id. open any of them in Stripe.</p>
+                  <p>Every object, with its ID. Open any of them in Stripe.</p>
                 </div>
               </div>
               <div className="card log" aria-live="polite">
@@ -173,7 +173,7 @@ export default function Switch() {
                 {run.status === 'running' && (
                   <div className="row">
                     <Spin />
-                    <span className="muted">{run.steps.at(-1)?.label === 'usage' ? 'test clock jumping one month ahead, about a minute' : 'working'}</span>
+                    <span className="muted">{run.steps.at(-1)?.label === 'usage' ? 'Test clock jumping one month ahead, about a minute' : 'Working'}</span>
                     <span />
                   </div>
                 )}
@@ -183,7 +183,7 @@ export default function Switch() {
               <div className="section-h">
                 <div>
                   <h2>The first bill, before anyone gets it</h2>
-                  <p>a twin with last month's real usage, one month ahead on a test clock.</p>
+                  <p>A twin with last month's real usage, one month ahead on a test clock.</p>
                 </div>
               </div>
               {fb ? (
@@ -209,22 +209,22 @@ export default function Switch() {
                   ))}
                   {fb.ramp_credit_cents > 0 && (
                     <div className="rl gain-t" style={{ animationDelay: `${120 + fb.lines.length * 70}ms` }}>
-                      <span>credit grant applied by stripe</span>
+                      <span>Credit grant applied by Stripe</span>
                       <span>-{usd(fb.ramp_credit_cents)}</span>
                     </div>
                   )}
                   <div className="rule" />
                   <div className="rl tot" style={{ animationDelay: `${200 + fb.lines.length * 70}ms` }}>
-                    <span>total</span>
+                    <span>Total</span>
                     <span>{usd(fb.total_cents)}</span>
                   </div>
                   <div className="rule" />
                   <div className="rl muted" style={{ animationDelay: `${260 + fb.lines.length * 70}ms` }}>
-                    <span>old bill, same usage</span>
+                    <span>Old bill, same usage</span>
                     <span>{usd(fb.old_bill_cents)}</span>
                   </div>
                   <div className="rl muted" style={{ animationDelay: `${300 + fb.lines.length * 70}ms` }}>
-                    <span>ai cost of that usage</span>
+                    <span>AI cost of that usage</span>
                     <span>{usd(fb.cost_cents)}</span>
                   </div>
                   {fb.hosted_invoice_url && (
@@ -237,7 +237,7 @@ export default function Switch() {
                   )}
                 </div>
               ) : (
-                <div className="card pad muted">{run.status === 'running' ? 'coming up once the test clock has run.' : 'no first bill on this run.'}</div>
+                <div className="card pad muted">{run.status === 'running' ? 'Coming up once the test clock has run.' : 'No first bill on this run.'}</div>
               )}
               {run.status === 'done' && run.meters.length > 0 && (
                 <div className="card pad" style={{ marginTop: 24 }}>
@@ -245,7 +245,7 @@ export default function Switch() {
                     <Info size={16} strokeWidth={1.7} />
                     <b>One thing for your app</b>
                   </div>
-                  <p className="muted" style={{ margin: '0 0 12px' }}>from renewal, report credits to the new meter at the model's rates, or the credits price bills nothing.</p>
+                  <p className="muted" style={{ margin: '0 0 12px' }}>From renewal, report credits to the new meter at the model's rates, or the credits price bills nothing.</p>
                   <pre className="code">{`await stripe.billing.meterEvents.create({
   event_name: '${run.steps.find((s) => s.label === 'meter')?.detail.split(' ').pop() ?? 'credits'}',
   payload: { stripe_customer_id, value: credits },
@@ -279,11 +279,11 @@ export default function Switch() {
       <div className="page enter" style={{ paddingBottom: 160 }}>
         <div>
           <h2 className="lead">Move the customers who cost you money.</h2>
-          <p className="lead-sub">they finish the month they paid for. the new price starts at renewal, and the first new bill is capped.</p>
+          <p className="lead-sub">They finish the month they paid for. The new price starts at renewal, and the first new bill is capped.</p>
         </div>
         {err && <ErrorBox error={err} />}
         <div style={{ display: 'flex', gap: 16, alignItems: 'center', margin: '32px 0 20px', flexWrap: 'wrap' }}>
-          <div className="seg" role="group" aria-label="model">
+          <div className="seg" role="group" aria-label="Model">
             {p.models.map((x) => (
               <button key={x.id} className={x.id === m ? 'on' : ''} onClick={() => setModel(x.id)}>
                 {x.name}
@@ -319,14 +319,14 @@ export default function Switch() {
               {plan.loading && (
                 <tr>
                   <td colSpan={6} className="muted" style={{ padding: 28 }}>
-                    <Spin /> reading the replay
+                    <Spin /> Reading the replay
                   </td>
                 </tr>
               )}
               {rows.map((x) => (
                 <tr key={x.id} className={'click' + (sel.has(x.id) && x.movable ? ' sel' : '')} onClick={() => x.movable && toggle(x.id)}>
                   <td>
-                    <input type="checkbox" disabled={!x.movable} checked={sel.has(x.id) && x.movable} onChange={() => toggle(x.id)} onClick={(e) => e.stopPropagation()} aria-label={`move ${x.name}`} />
+                    <input type="checkbox" disabled={!x.movable} checked={sel.has(x.id) && x.movable} onChange={() => toggle(x.id)} onClick={(e) => e.stopPropagation()} aria-label={`Move ${x.name}`} />
                   </td>
                   <td className="name">
                     {x.name}
@@ -339,7 +339,7 @@ export default function Switch() {
                   </td>
                   <td className="r num">{usd(x.old, 0)}</td>
                   <td className="r num">{usd(x.next, 0)}</td>
-                  <td className="r num">{x.capped !== null ? <span className="gain-t">{usd(x.capped, 0)}</span> : <span className="faint">same</span>}</td>
+                  <td className="r num">{x.capped !== null ? <span className="gain-t">{usd(x.capped, 0)}</span> : <span className="faint">Same</span>}</td>
                   <td className={'r num ' + (x.margin_after < 0 ? 'loss-t' : '')}>{x.margin_after ? pct(x.margin_after) : ''}</td>
                 </tr>
               ))}
@@ -352,16 +352,18 @@ export default function Switch() {
         <div className="subnav-in" style={{ height: 76 }}>
           <div>
             <div style={{ fontWeight: 600 }}>
-              {picked.length ? `${picked.length} customers to ${modelObj?.name.toLowerCase()}` : 'pick at least one customer'}
+              {picked.length ? `${picked.length} customers to ${modelObj ? modelObj.name.charAt(0).toLowerCase() + modelObj.name.slice(1) : ''}` : 'Pick at least one customer'}
             </div>
             <div className="sub">
               Stripe gets {tiers.length} products, {prices} prices{m === 'credits' ? ', 1 meter' : ''}, {picked.length} schedules
               {ramps ? `, ${ramps} credit grants` : ''}, 1 test clock{state?.metronome ? '. Metronome gets a rate card.' : '.'}
             </div>
           </div>
-          {confirming ? (
+          {state?.demo ? (
+            <DemoLock what="run the switch" onConnect={connect} />
+          ) : confirming ? (
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              {m === 'credits' && <span className="sub" style={{ maxWidth: 300 }}>after renewal your app reports credits to the new meter. the code is on the next screen.</span>}
+              {m === 'credits' && <span className="sub" style={{ maxWidth: 300 }}>After renewal your app reports credits to the new meter. The code is on the next screen.</span>}
               <button className="btn plain" onClick={() => setConfirming(false)}>
                 Cancel
               </button>

@@ -142,7 +142,7 @@ b, strong { font-weight: 600; }
 .steps a.on { color: var(--nav-ink-on); }
 .steps .bar { position: absolute; bottom: 0; left: 0; height: 2px; background: #fff; border-radius: 2px; transition: transform var(--slow) var(--ease-out), width var(--slow) var(--ease-out); }
 .gnav-right { display: flex; align-items: center; gap: 10px; }
-.acct-chip { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px 0 5px; border-radius: 999px; border: 0; background: rgba(255, 255, 255, 0.12); color: var(--nav-ink-on); font-size: 12px; cursor: pointer; transition: background var(--quick) var(--ease), transform var(--quick) var(--ease); }
+.acct-chip { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px 0 5px; border-radius: 999px; border: 0; background: rgba(255, 255, 255, 0.12); color: var(--nav-ink-on); font-size: 12px; white-space: nowrap; cursor: pointer; transition: background var(--quick) var(--ease), transform var(--quick) var(--ease); }
 .acct-chip:hover { background: rgba(255, 255, 255, 0.2); }
 .acct-chip:active { transform: scale(0.95); }
 .acct-chip .mode { color: #ffd60a; }
@@ -159,6 +159,17 @@ b, strong { font-weight: 600; }
 .subnav .actions { display: flex; align-items: center; gap: 12px; }
 
 .page { max-width: 1240px; margin: 0 auto; padding: 56px 32px 120px; }
+/* a write action in the demo */
+.demo-lock { display: inline-flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 13px; flex-wrap: wrap; }
+.demo-lock > svg { flex: none; }
+.demo-lock .btn { height: 32px; padding: 0 14px; font-size: 13px; }
+/* the public demo: one quiet line under the nav that says what this is and how to use your own data */
+.demo-bar { background: var(--blue-wash); border-bottom: 1px solid var(--hairline); color: var(--ink-2); font-size: 14px; }
+.demo-bar-in { max-width: 1240px; margin: 0 auto; padding: 10px 32px; display: flex; align-items: center; gap: 12px; }
+.demo-bar-in > svg { color: var(--blue); flex: none; }
+.demo-bar-in > span { flex: 1; min-width: 0; }
+.demo-bar b { color: var(--ink); font-weight: 600; }
+.demo-bar .btn { height: 32px; padding: 0 14px; font-size: 13px; flex: none; }
 .lead { font: 600 40px/1.1 var(--display); letter-spacing: -0.035em; margin: 0; max-width: 900px; }
 .lead-sub { color: var(--ink-3); font-size: 19px; line-height: 1.42; margin: 12px 0 0; max-width: 720px; }
 .section { margin-top: 72px; }
@@ -320,7 +331,7 @@ table.ledger { width: 100%; border-collapse: collapse; font-size: 14px; }
 .enter > *:nth-child(n + 5) { animation-delay: 160ms; }
 
 /* under the hood: a side panel that slides in, entries drop in as calls happen */
-.hood-toggle { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border-radius: 999px; border: 0; background: rgba(255, 255, 255, 0.12); color: var(--nav-ink-on); font-size: 12px; cursor: pointer; transition: background var(--quick) var(--ease), transform var(--quick) var(--ease); }
+.hood-toggle { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border-radius: 999px; border: 0; background: rgba(255, 255, 255, 0.12); color: var(--nav-ink-on); font-size: 12px; white-space: nowrap; cursor: pointer; transition: background var(--quick) var(--ease), transform var(--quick) var(--ease); }
 .hood-toggle:hover { background: rgba(255, 255, 255, 0.2); }
 .hood-toggle:active { transform: scale(0.95); }
 .hood-toggle.on { background: #fff; color: #000; }
@@ -405,7 +416,9 @@ table.ledger { width: 100%; border-collapse: collapse; font-size: 14px; }
   .figures { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 760px) {
-  .gnav-in, .subnav-in, .page { padding-left: 16px; padding-right: 16px; }
+  .gnav-in, .subnav-in, .page, .demo-bar-in { padding-left: 16px; padding-right: 16px; }
+  .demo-bar-in { flex-wrap: wrap; }
+  .demo-why { display: none; }
   .gnav-in { gap: 12px; }
   .steps a .t, .theme, .acct-chip .mode, .hood-label { display: none; }
   .steps { overflow-x: auto; scrollbar-width: none; }

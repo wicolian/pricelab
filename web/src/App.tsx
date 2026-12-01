@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, type AppState } from './api'
-import { Activity, ArrowRightLeft, Building2, Coins, History, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, Building2, Coins, Eye, History, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Logo, Toast } from './ui'
 import Hood from './Hood'
 import Connect from './Connect'
@@ -95,10 +95,12 @@ export default function App() {
       /* private mode */
     }
   }, [hood])
-  // first visit with nothing connected: open the connect sheet
+  // the public demo builds its results right after the server starts: follow it until it is ready
   useEffect(() => {
-    if (state && !state.connected) setConnectOpen(true)
-  }, [state])
+    if (!state?.warming || state.warming === 'error') return
+    const t = setTimeout(refresh, 2000)
+    return () => clearTimeout(t)
+  }, [state, refresh])
 
   // the active-step underline slides between items
   useLayoutEffect(() => {
@@ -158,10 +160,10 @@ export default function App() {
               <span className="hood-label">Under the hood</span>
             </button>
             {state?.connected ? (
-              <button className="acct-chip" onClick={() => setConnectOpen(true)} title="change the stripe sandbox">
+              <button className="acct-chip" onClick={() => setConnectOpen(true)} title={state.demo ? 'Use your own Stripe sandbox' : 'Change the Stripe sandbox'}>
                 <Logo kind="stripe" sm />
                 <span className="hood-label">{state.account?.name}</span>
-                <span className="mode">{state.mode === 'test' ? 'test' : 'sandbox'}</span>
+                <span className="mode">{state.demo ? 'Demo' : state.mode === 'test' ? 'Test' : 'Sandbox'}</span>
               </button>
             ) : (
               <button className="acct-chip connect" onClick={() => setConnectOpen(true)}>
@@ -171,7 +173,7 @@ export default function App() {
             <div className="theme" role="group" aria-label="theme">
               {(['auto', 'light', 'dark'] as Theme[]).map((t) => (
                 <button key={t} className={theme === t ? 'on' : ''} onClick={() => setTheme(t)}>
-                  {t}
+                  {t[0].toUpperCase() + t.slice(1)}
                 </button>
               ))}
             </div>
@@ -179,6 +181,20 @@ export default function App() {
         </div>
       </header>
       <main className={'main' + (hood ? ' shift' : '')}>
+        {state?.demo && (
+          <div className="demo-bar" role="status">
+            <div className="demo-bar-in">
+              <Eye size={15} strokeWidth={1.7} aria-hidden />
+              <span>
+                <b>Demo data, view only.</b>{' '}
+                <span className="demo-why">tutorly is a made-up AI tutoring app in a Stripe sandbox. Bring your own sandbox to run the switch.</span>
+              </span>
+              <button className="btn" onClick={() => setConnectOpen(true)}>
+                Use your own Stripe sandbox
+              </button>
+            </div>
+          </div>
+        )}
         {page}
       </main>
       <Hood open={hood} onClose={() => setHood(false)} />

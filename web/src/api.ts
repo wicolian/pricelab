@@ -231,6 +231,10 @@ export type AppState = {
   replay_status?: string
   switch_status?: string
   seeding?: string
+  /** the public demo: view only, scoped to the tutorly data */
+  demo?: boolean
+  /** the demo's start-up step, empty when ready */
+  warming?: string
 }
 
 export type ActivityItem = {
@@ -295,7 +299,7 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
   try {
     data = text ? JSON.parse(text) : null
   } catch {
-    throw new ApiError(res.status, 'the pricelab server sent something that is not json. is it running?')
+    throw new ApiError(res.status, 'The pricelab server sent something that is not JSON. Is it running?')
   }
   if (!res.ok) {
     const msg = (data as { error?: string } | null)?.error ?? `request failed (${res.status})`

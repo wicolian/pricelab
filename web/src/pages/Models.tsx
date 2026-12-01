@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { api, ApiError, type AnalysisResponse, type Component, type PricingModel, type Proposals } from '../api'
 import { useApp } from '../App'
 import { ArrowRight, Coins, RefreshCw, Tags, Target, TriangleAlert, Users, type LucideIcon } from 'lucide-react'
-import { ago, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, unitPrice, usd, useLoad } from '../ui'
+import { ago, DemoLock, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, unitPrice, usd, useLoad } from '../ui'
 
 function line(c: Component, meters: Record<string, string>) {
   if (c.kind === 'flat') return ['Platform fee', `${usd(c.amount_cents)} / mo`]
@@ -22,7 +22,7 @@ function ModelCard({ m, rec, meters, i }: { m: PricingModel; rec: boolean; meter
         <span className="icon-tile">
           <Icon size={20} strokeWidth={1.6} />
         </span>
-        {rec && <span className="tag blue">recommended</span>}
+        {rec && <span className="tag blue">Recommended</span>}
       </div>
       <div>
         <h3>{m.name}</h3>
@@ -41,7 +41,7 @@ function ModelCard({ m, rec, meters, i }: { m: PricingModel; rec: boolean; meter
               <b className="num">{v}</b>
             </div>
           ))}
-          <span className="sub">credits per action, 1 credit = {m.credit_cents}c</span>
+          <span className="sub">Credits per action, 1 credit = {m.credit_cents}c</span>
         </div>
       )}
       {m.risks[0] && (
@@ -103,7 +103,7 @@ function PriceTable({ models, meters, rec }: { models: PricingModel[]; meters: R
 }
 
 export default function Models() {
-  const { go, refresh, state } = useApp()
+  const { go, refresh, state, connect } = useApp()
   const { data, setData, error, loading, reload } = useLoad(async () => {
     const [p, a] = await Promise.all([
       api<Proposals>('/api/proposals').catch((e) => {
@@ -113,7 +113,7 @@ export default function Models() {
       api<AnalysisResponse>('/api/analysis').catch(() => null),
     ])
     return { p, a }
-  }, [state?.account?.id])
+  }, [state?.account?.id, state?.has_proposals])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const meters: Record<string, string> = Object.fromEntries((data?.a?.meters ?? []).map((m) => [m.event_name, m.display_name]))
@@ -136,7 +136,7 @@ export default function Models() {
   const nav = (
     <SubNav title="Pricing">
       {p && <span className="sub">{ago(p.generated_at)}</span>}
-      {p && (
+      {p && !state?.demo && (
         <button className="btn" onClick={generate} disabled={busy}>
           {busy ? <Spin /> : <RefreshCw size={14} strokeWidth={1.8} />}
           {busy ? 'Thinking' : 'Ask again'}
@@ -179,7 +179,7 @@ export default function Models() {
         {nav}
         <div className="page enter">
           <Empty title="Check margin first" action={<button className="btn primary big" onClick={() => go('/')}>Go to margin</button>}>
-            the models are built from your real unit costs and usage.
+            The models are built from your real unit costs and usage.
           </Empty>
         </div>
       </>
@@ -193,13 +193,19 @@ export default function Models() {
           <Empty
             title="Three ways to price this business"
             action={
-              <button className="btn primary big" onClick={generate} disabled={busy}>
-                {busy ? <Spin /> : null}
-                {busy ? 'Reading your numbers' : 'Suggest pricing models'}
-              </button>
+              state?.warming ? (
+                <span className="sub"><Spin /> Drafting the demo models</span>
+              ) : state?.demo ? (
+                <DemoLock what="draft pricing models" onConnect={connect} />
+              ) : (
+                <button className="btn primary big" onClick={generate} disabled={busy}>
+                  {busy ? <Spin /> : null}
+                  {busy ? 'Reading your numbers' : 'Suggest pricing models'}
+                </button>
+              )
             }
           >
-            seat plus overage, unified credits and pay per output. drafted from your unit costs, tuned and explained by ai. nothing changes in Stripe.
+            Seat plus overage, unified credits and pay per output. Drafted from your unit costs, tuned and explained by AI. Nothing changes in Stripe.
           </Empty>
         </div>
       </>
@@ -214,7 +220,7 @@ export default function Models() {
           <Logo kind="ai" />
           <div>
             <div className="sub">{p.source}</div>
-            <h2 style={{ margin: '4px 0 0', font: '600 28px/1.2 var(--display)', letterSpacing: '-0.025em' }}>Start with {recName.toLowerCase()}.</h2>
+            <h2 style={{ margin: '4px 0 0', font: '600 28px/1.2 var(--display)', letterSpacing: '-0.025em' }}>Start with {recName.charAt(0).toLowerCase() + recName.slice(1)}.</h2>
             <p className="muted" style={{ margin: '10px 0 0', fontSize: 16, maxWidth: 860 }}>
               {p.recommendation.split('. ').slice(0, 2).join('. ').replace(/\.?$/, '.')}
             </p>
@@ -230,13 +236,13 @@ export default function Models() {
           <div className="section-h">
             <div>
               <h2>Price lists</h2>
-              <p>what each plan becomes under each model. these go into Stripe when you switch.</p>
+              <p>What each plan becomes under each model. These go into Stripe when you switch.</p>
             </div>
           </div>
           <PriceTable models={p.models} meters={meters} rec={p.recommended} />
         </div>
         <p className="sub" style={{ marginTop: 32 }}>
-          drafted at about 3x your cost per unit, then tuned by ai inside guard rails. why credits and outputs beat token passthrough:{' '}
+          Drafted at about 3x your cost per unit, then tuned by AI inside guard rails. Why credits and outputs beat token passthrough:{' '}
           <a href="https://stripe.com/blog/where-pricing-is-headed" target="_blank" rel="noreferrer">
             Stripe, where pricing is headed
           </a>
