@@ -783,8 +783,13 @@ async fn metronome_ledger(W(ws): W) -> R<Value> {
     Ok(Json(json!({"enabled": true, "customer": customer, "metric": metric, "by_model": by_model, "from": to - 30 * 86_400, "to": to})))
 }
 
-async fn cost_events(W(ws): W, headers: HeaderMap, Json(events): Json<Vec<CostEvent>>) -> R<Value> {
-    if let Ok(token) = std::env::var("PRICELAB_INGEST_TOKEN") {
+async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(events): Json<Vec<CostEvent>>) -> R<Value> {
+    let token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
+    // without a token, the shared demo workspace stays look-only like every other write
+    if token.is_none() {
+        writable(&app, &ws)?;
+    }
+    if let Some(token) = token {
         let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
         let want = format!("Bearer {token}");
         let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
