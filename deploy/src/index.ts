@@ -7,6 +7,8 @@ interface Env {
   OPENAI_DEMO_KEY?: string;
   METRONOME_DEMO_KEY?: string;
   STRIPE_DEMO_WEBHOOK_SECRET?: string;
+  // set by the deploy workflow, so every deploy starts a fresh container on the new image
+  DEPLOY_ID?: string;
 }
 
 // The public demo: the server's own workspace shows the tutorly demo data, view only.
@@ -37,6 +39,6 @@ export class AppContainer extends Container<Env> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     // every visitor reaches the same instance, where their workspace lives
-    return getContainer(env.APP, 'main').fetch(request);
+    return getContainer(env.APP, `main-${env.DEPLOY_ID ?? 'local'}`).fetch(request);
   },
 };

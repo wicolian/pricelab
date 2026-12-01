@@ -1,5 +1,6 @@
 // pricelab on Cloudflare: one Worker in front of one container that runs the Docker image.
-// One instance only, because visitor workspaces live in that one process's memory.
+// One live instance per deploy, because visitor workspaces live in that process's memory.
+// max_instances is 2 so the new deploy can start while the old one winds down.
 {
   "name": "pricelab",
   "main": "src/index.ts",
@@ -10,7 +11,7 @@
     {
       "class_name": "AppContainer",
       "image": "../Dockerfile",
-      "max_instances": 1,
+      "max_instances": 2,
       "instance_type": "basic"
     }
   ],

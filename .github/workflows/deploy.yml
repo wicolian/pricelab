@@ -31,7 +31,7 @@ jobs:
           f="$RUNNER_TEMP/secrets.json"
           jq -n 'env | {STRIPE_DEMO_KEY, OPENAI_DEMO_KEY, METRONOME_DEMO_KEY, STRIPE_DEMO_WEBHOOK_SECRET} | with_entries(select(.value != null and .value != ""))' > "$f"
           trap 'rm -f "$f"' EXIT
-          npx wrangler deploy --secrets-file "$f"
+          npx wrangler deploy --secrets-file "$f" --var "DEPLOY_ID:${GITHUB_SHA::12}"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
