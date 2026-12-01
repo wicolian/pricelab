@@ -62,6 +62,9 @@ pub struct Customer {
     pub seats: i64,
     /// quantity on the current subscription item
     pub quantity: i64,
+    /// items on the live subscription; the switch only moves single-item ones
+    #[serde(default)]
+    pub items: usize,
     pub mrr_cents: i64,
     pub currency: String,
     pub subscription_id: Option<String>,
@@ -240,7 +243,7 @@ async fn load_customer(
     let st = &st.why(format!("margin check: {name}, last 90 days of subscription, invoices and meter usage"));
     let mut calls = 0u32;
     let subs = st
-        .list_all("/v1/subscriptions", &Form::new().set("customer", &id).set("status", "all"))
+        .list_all("/v1/subscriptions", &Form::new().set("customer", &id).set("status", "all").set("expand[0]", "data.discounts"))
         .await?;
     calls += 1;
     let sub = subs
@@ -250,6 +253,7 @@ async fn load_customer(
     let (mut plan, mut plan_name, mut price_id, mut seats, mut mrr, mut currency) =
         (String::new(), String::new(), String::new(), 1i64, 0i64, "usd".to_string());
     let mut quantity = 1i64;
+    let mut items = 0usize;
     let (mut sub_id, mut item_id, mut status, mut period_end, mut coupon, mut schedule) =
         (None, None, "none".to_string(), 0i64, None, None);
     if let Some(sub) = &sub {
@@ -261,6 +265,7 @@ async fn load_customer(
             .as_str()
             .or(sub["discounts"][0]["source"]["coupon"].as_str())
             .map(String::from);
+        items = sub["items"]["data"].as_array().map(|a| a.len()).unwrap_or(0);
         if let Some(item) = sub["items"]["data"].as_array().and_then(|a| a.first()) {
             item_id = Some(s(&item["id"]));
             let price = &item["price"];
@@ -353,6 +358,7 @@ async fn load_customer(
             price_id,
             seats,
             quantity,
+            items,
             mrr_cents: mrr,
             currency,
             subscription_id: sub_id,
