@@ -184,6 +184,9 @@ pub struct SourceView {
     pub cost_micros: i64,
     #[serde(default)]
     pub lines: usize,
+    /// the first day this source can report when that is later than the range asked for
+    #[serde(skip)]
+    pub covers_from: Option<i64>,
 }
 
 // ---------- the config file: plain, reviewable, no secrets ----------
@@ -473,6 +476,7 @@ pub fn apply(
     db: &Db,
     snap: &mut Snapshot,
     lines: &[CostLine],
+    views: &[SourceView],
     cfg: &MappingCfg,
     from: i64,
     to: i64,
@@ -487,7 +491,9 @@ pub fn apply(
         }
         let touched: std::collections::BTreeSet<Provider> = lines.iter().map(|l| l.provider).collect();
         for p in touched {
-            db.replace_source_costs(p.id(), from, to, by_provider.get(&p).map(|v| v.as_slice()).unwrap_or(&[]))?;
+            // replace only the days this source reported on, so a re-run never drops older rows it can not see
+            let start = views.iter().find(|v| v.id == p.id()).and_then(|v| v.covers_from).unwrap_or(from);
+            db.replace_source_costs(p.id(), start, to, by_provider.get(&p).map(|v| v.as_slice()).unwrap_or(&[]))?;
         }
         crate::sync::attach_costs(&mut snap.customers, &snap.windows, db)?;
         db.put("snapshot", &*snap)?;
@@ -558,6 +564,7 @@ pub fn make_report(
     every_hours: u32,
     config: Option<String>,
 ) -> Report {
+    let live_ids: Vec<String> = providers.iter().filter(|v| v.cost_micros > 0).map(|v| v.id.clone()).collect();
     Report {
         demo,
         generated_at: chrono::Utc::now().timestamp(),
@@ -574,7 +581,19 @@ pub fn make_report(
         tag_customers: att.tag_customers,
         unmatched: att.unmatched.iter().take(20).cloned().collect(),
         suggestions,
-        gaps: gaps(att),
+        gaps: {
+            let mut g = gaps(att);
+            // a litellm proxy in front of openai or anthropic reports the same spend the provider does
+            let live = |id: &str| live_ids.iter().any(|v| v == id);
+            if live("litellm") {
+                for (id, name) in [("openai", "OpenAI"), ("anthropic", "Anthropic")] {
+                    if live(id) {
+                        g.insert(0, format!("LiteLLM and {name} both report cost. If the proxy calls {name} on the same account, the same spend is counted twice: keep one of them in pricelab.config.json."));
+                    }
+                }
+            }
+            g
+        },
         snippets: code::snippets(),
         events: att.events.len(),
         schedule: if every_hours == 0 { "Off".into() } else { format!("Every {every_hours} hours while pricelab runs") },

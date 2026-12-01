@@ -73,8 +73,8 @@ impl Db {
 
     /// cost grouped by customer, feature and model inside [from, to).
     /// events the app reported itself win: provider cost collected by `pricelab init`
-    /// (ids start with "src:") counts only for customers with no app events in the
-    /// same window, so the same spend is never counted twice.
+    /// (ids start with "src:") counts only on days the customer has no app events,
+    /// so the same spend is never counted twice and other days are not lost.
     pub fn costs_between(&self, from: i64, to: i64) -> Result<Vec<CostRow>> {
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -82,7 +82,7 @@ impl Db {
              from cost_events e where ts >= ?1 and ts < ?2
                and (substr(e.id, 1, 4) != 'src:' or not exists (
                  select 1 from cost_events a where a.customer = e.customer and substr(a.id, 1, 4) != 'src:'
-                   and a.ts >= ?1 and a.ts < ?2))
+                   and a.ts >= ?1 and a.ts < ?2 and a.ts / 86400 = e.ts / 86400))
              group by customer, feature, model",
         )?;
         let rows = stmt
@@ -223,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn app_events_win_over_provider_cost_for_the_same_customer_and_window() {
+    fn app_events_win_over_provider_cost_for_the_same_customer_and_day() {
         let db = Db::open(":memory:").unwrap();
         db.insert_costs(&[ev("app-1", "cus_a", 500, 10)]).unwrap();
         db.replace_source_costs("openai", 0, 1000, &[ev("src:openai:1", "cus_a", 700, 20), ev("src:openai:2", "cus_b", 300, 20)])
@@ -232,6 +232,12 @@ mod tests {
         assert_eq!(total(&db, "cus_a"), 500);
         // cus_b has no app events: provider cost counts
         assert_eq!(total(&db, "cus_b"), 300);
+        // a day with no app events still counts its provider cost for cus_a
+        let db = Db::open(":memory:").unwrap();
+        db.insert_costs(&[ev("app-1", "cus_a", 500, 10)]).unwrap();
+        db.replace_source_costs("openai", 0, 200_000, &[ev("src:openai:1", "cus_a", 700, 20), ev("src:openai:3", "cus_a", 900, 90_000)])
+            .unwrap();
+        assert_eq!(db.costs_between(0, 200_000).unwrap().iter().filter(|r| r.customer == "cus_a").map(|r| r.cost_micros).sum::<i64>(), 1_400);
     }
 
     #[test]

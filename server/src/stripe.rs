@@ -59,7 +59,7 @@ impl std::error::Error for StripeError {}
 
 impl Stripe {
     pub fn new(key: String, account: Option<String>) -> Result<Self> {
-        if key.starts_with("sk_live") || key.starts_with("rk_live") {
+        if key.starts_with("sk_live") || key.starts_with("rk_live") || key.contains("_live_") {
             bail!("pricelab only runs on sandbox or test keys. Got a live key, refusing to start");
         }
         let http = reqwest::Client::builder()

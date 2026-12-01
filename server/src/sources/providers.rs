@@ -2,6 +2,7 @@
 //! `is_read_call` is checked before any request leaves, and each call lands in
 //! the activity log (and the audit file when `pricelab init` runs).
 
+use chrono::Datelike;
 use super::{day_of, CostLine, Dim, DimKind, Provider, SourceView, DAY};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -64,6 +65,8 @@ impl Http {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .user_agent("pricelab/0.1")
+            // a redirect could carry the key header to another host
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("http client");
         Self { http, owner: owner.into(), service: p.service(), base: base.trim_end_matches('/').into(), headers }
@@ -92,7 +95,7 @@ impl Http {
                     tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
                     continue;
                 }
-                Err(e) => return Err(CallError { status: 0, message: format!("could not reach {}: {e}", self.base) }),
+                Err(e) => return Err(CallError { status: 0, message: format!("could not reach {}: {}", self.base, e.without_url()) }),
             };
             let status = res.status().as_u16();
             let text = res.text().await.unwrap_or_default();
@@ -163,6 +166,12 @@ fn dim(kind: DimKind, id: &Value, names: &HashMap<String, String>) -> Option<Dim
 pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, Vec<CostLine>) {
     let p = c.provider;
     let mut view = SourceView { id: p.id().into(), name: p.name().into(), ..Default::default() };
+    if c.base_url.as_deref().is_some_and(crate::init::has_userinfo) {
+        view.state = "error".into();
+        view.detail = "The address has a user name or password in it.".into();
+        view.next = "Put the key in the key variable and use the address without it.".into();
+        return (view, vec![]);
+    }
     let res = match p {
         Provider::Openai => openai(owner, c, from, to).await,
         Provider::Anthropic => anthropic(owner, c, from, to).await,
@@ -177,6 +186,13 @@ pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, 
             view.cost_micros = lines.iter().map(|l| l.cost_micros).sum();
             view.lines = lines.len();
             view.attribution = attribution;
+            if p == Provider::Openrouter && note == OPENROUTER_MONTH_ONLY {
+                // the month total replaces only this month, never the days before it
+                let now = chrono::Utc::now();
+                view.covers_from = chrono::NaiveDate::from_ymd_opt(now.year(), now.month(), 1)
+                    .and_then(|d| d.and_hms_opt(0, 0, 0))
+                    .map(|d| d.and_utc().timestamp());
+            }
             let days = ((to - from) / DAY).max(1);
             view.detail = format!(
                 "${:.2} over {days} days in {} rows, key from {}{}",
@@ -190,7 +206,7 @@ pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, 
         Err(e) => {
             let denied = e.status == 401 || e.status == 403;
             view.state = if denied { "denied".into() } else { "error".into() };
-            view.detail = crate::init::redact(&format!("{} said: {e}", p.name()));
+            view.detail = crate::init::redact(&format!("{} said: {e}", p.name()).replace(c.key.as_str(), "[key hidden]"));
             view.next = if denied {
                 format!("Use {}.", p.key_hint())
             } else if e.status == 0 {
@@ -206,6 +222,27 @@ pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, 
 type Got = Result<(Vec<CostLine>, Vec<String>, String), CallError>;
 
 // ---------- openai: GET /v1/organization/costs (admin key, api.usage.read) ----------
+
+/// every page of an openai admin list (after = the last id, while has_more), for names only: a failure gives what was read
+async fn openai_list(h: &Http, path: &str, extra: &[(String, String)], why: &str) -> Vec<Value> {
+    let mut out = vec![];
+    let mut after: Option<String> = None;
+    for _ in 0..50 {
+        let mut query = vec![q("limit", 100)];
+        query.extend(extra.iter().cloned());
+        if let Some(a) = &after {
+            query.push(q("after", a));
+        }
+        let Ok(v) = h.get(path, &query, why).await else { break };
+        let data = v["data"].as_array().cloned().unwrap_or_default();
+        after = v["last_id"].as_str().map(String::from).or_else(|| data.last().and_then(|d| d["id"].as_str()).map(String::from));
+        out.extend(data);
+        if !v["has_more"].as_bool().unwrap_or(false) || after.is_none() {
+            break;
+        }
+    }
+    out
+}
 
 async fn openai(owner: &str, c: &Cred, from: i64, to: i64) -> Got {
     let h = Http::new(owner, Provider::Openai, "https://api.openai.com", vec![("authorization", format!("Bearer {}", c.key))]);
@@ -235,11 +272,7 @@ async fn openai(owner: &str, c: &Cred, from: i64, to: i64) -> Got {
     }
     // names for the projects and keys that have cost
     let mut names: HashMap<String, String> = HashMap::new();
-    let projects = h
-        .get("/v1/organization/projects", &[q("limit", 100), q("include_archived", "true")], "Connect your data: OpenAI project names")
-        .await
-        .map(|v| v["data"].as_array().cloned().unwrap_or_default())
-        .unwrap_or_default();
+    let projects = openai_list(&h, "/v1/organization/projects", &[q("include_archived", "true")], "Connect your data: OpenAI project names").await;
     for pr in &projects {
         if let (Some(id), Some(n)) = (pr["id"].as_str(), pr["name"].as_str()) {
             names.insert(id.into(), n.into());
@@ -251,15 +284,10 @@ async fn openai(owner: &str, c: &Cred, from: i64, to: i64) -> Got {
         .flat_map(|b| b["results"].as_array().cloned().unwrap_or_default())
         .filter_map(|r| r["project_id"].as_str().map(String::from))
         .collect();
-    for pid in with_cost.iter().take(50) {
-        if let Ok(v) = h
-            .get(&format!("/v1/organization/projects/{pid}/api_keys"), &[q("limit", 100)], "Connect your data: OpenAI API key names")
-            .await
-        {
-            for k in v["data"].as_array().cloned().unwrap_or_default() {
-                if let (Some(id), Some(n)) = (k["id"].as_str(), k["name"].as_str()) {
-                    names.insert(id.into(), n.into());
-                }
+    for pid in with_cost.iter().take(200) {
+        for k in openai_list(&h, &format!("/v1/organization/projects/{pid}/api_keys"), &[], "Connect your data: OpenAI API key names").await {
+            if let (Some(id), Some(n)) = (k["id"].as_str(), k["name"].as_str()) {
+                names.insert(id.into(), n.into());
             }
         }
     }
@@ -324,7 +352,7 @@ async fn anthropic(owner: &str, c: &Cred, from: i64, to: i64) -> Got {
             if let Some(pg) = &page {
                 query.push(q("page", pg));
             }
-            let v = h.get("/v1/organizations/analytics/cost", &query, "Connect your data: Claude cost per day, workspace, API key and model").await?;
+            let v = h.get("/v1/organizations/analytics/cost", &query, "Connect your data: Anthropic cost per day, workspace, API key and model").await?;
             page = v["next_page"].as_str().map(String::from);
             let more = v["has_more"].as_bool().unwrap_or(false);
             pages.push(v);
@@ -336,8 +364,8 @@ async fn anthropic(owner: &str, c: &Cred, from: i64, to: i64) -> Got {
     }
     let mut names = HashMap::new();
     for (path, why) in [
-        ("/v1/organizations/workspaces", "Connect your data: Claude workspace names"),
-        ("/v1/organizations/api_keys", "Connect your data: Claude API key names"),
+        ("/v1/organizations/workspaces", "Connect your data: Anthropic workspace names"),
+        ("/v1/organizations/api_keys", "Connect your data: Anthropic API key names"),
     ] {
         let mut after: Option<String> = None;
         for _ in 0..20 {
@@ -360,7 +388,7 @@ async fn anthropic(owner: &str, c: &Cred, from: i64, to: i64) -> Got {
             }
         }
     }
-    Ok((parse_anthropic_cost(&pages, &names), vec!["API key".into(), "workspace".into()], "Claude does not report the end user, so tags on requests are not visible here".into()))
+    Ok((parse_anthropic_cost(&pages, &names), vec!["API key".into(), "workspace".into()], "Anthropic does not report the end user, so tags on requests are not visible here".into()))
 }
 
 pub fn parse_anthropic_cost(pages: &[Value], names: &HashMap<String, String>) -> Vec<CostLine> {
@@ -395,6 +423,9 @@ pub fn parse_anthropic_cost(pages: &[Value], names: &HashMap<String, String>) ->
 
 // ---------- openrouter: analytics with a management key, or one key's own spend ----------
 
+/// an ordinary openrouter key reports one total for the current month, nothing older
+pub const OPENROUTER_MONTH_ONLY: &str = "An ordinary key reads only its own spend this month. A management key reads every key by day";
+
 async fn openrouter(owner: &str, c: &Cred, from: i64, to: i64) -> Got {
     let h = Http::new(owner, Provider::Openrouter, "https://openrouter.ai", vec![("authorization", format!("Bearer {}", c.key))]);
     let me = h.get("/api/v1/key", &[], "Connect your data: what this OpenRouter key can read").await?;
@@ -404,12 +435,12 @@ async fn openrouter(owner: &str, c: &Cred, from: i64, to: i64) -> Got {
         let label = d["label"].as_str().unwrap_or("this key").to_string();
         let lines = parse_openrouter_key(&me, chrono::Utc::now().timestamp());
         return Ok((
-            lines.into_iter().filter(|l| l.day >= day_of(from) && l.day < to).map(|mut l| {
+            lines.into_iter().filter(|l| l.day < to).map(|mut l| {
                 l.dims = vec![Dim { kind: DimKind::ApiKey, id: label.clone(), name: label.clone() }];
                 l
             }).collect(),
             vec!["API key".into()],
-            "An ordinary key reads only its own spend this month. A management key reads every key by day".into(),
+            OPENROUTER_MONTH_ONLY.into(),
         ));
     }
     // daily totals by key and model; the api_key_id dimension comes back as the key name
@@ -484,8 +515,6 @@ pub fn parse_openrouter_key(v: &Value, now: i64) -> Vec<CostLine> {
         .unwrap_or(day_of(now));
     vec![CostLine { provider: Provider::Openrouter, day: month_start, cost_micros: micros, model: String::new(), tokens: 0, requests: 0, dims: vec![] }]
 }
-
-use chrono::Datelike;
 
 // ---------- vercel ai gateway: GET /v1/report ----------
 

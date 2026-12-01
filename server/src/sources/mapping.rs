@@ -57,6 +57,9 @@ fn norm_name(s: &str) -> String {
     w.join(" ")
 }
 
+/// metadata keys whose value can stand for the customer on a request tag
+const TAG_KEYS: [&str; 6] = ["customer", "user", "account", "tenant", "org", "external_id"];
+
 struct Index<'a> {
     by_id: HashMap<&'a str, &'a Customer>,
     by_email: HashMap<String, Vec<&'a Customer>>,
@@ -84,7 +87,12 @@ impl<'a> Index<'a> {
                 ix.by_name.entry(n).or_default().push(c);
             }
             let mut seen = BTreeSet::new();
-            for v in c.metadata.values() {
+            // only values under keys that name a customer or account, so "true" or "enterprise" never match
+            for (k, v) in &c.metadata {
+                let k = k.to_lowercase();
+                if !TAG_KEYS.iter().any(|t| k.contains(t)) {
+                    continue;
+                }
                 let v = v.trim().to_lowercase();
                 if v.len() >= 4 && seen.insert(v.clone()) {
                     ix.by_meta.entry(v).or_default().push(c);
@@ -146,6 +154,16 @@ impl<'a> Index<'a> {
             return None;
         }
         unique(self.by_name.get(&norm_name(&d.name))).map(|c| (c, How::Name))
+    }
+}
+
+fn how_strength(h: &How) -> u8 {
+    match h {
+        How::Tag => 0,
+        How::Confirmed => 1,
+        How::OwnResource => 2,
+        How::Metadata => 3,
+        How::Name => 4,
     }
 }
 
@@ -257,27 +275,30 @@ pub fn attribute(lines: &[CostLine], cfg: &MappingCfg, snap: &Snapshot, to: i64)
         let recent = l.day >= day_of(recent_from) && l.day < to;
         let mut dims: Vec<&Dim> = l.dims.iter().collect();
         dims.sort_by_key(|d| dim_rank(d.kind));
-        let mut hit: Option<(&Customer, How, Option<&Dim>)> = None;
-        for d in &dims {
-            if d.kind == DimKind::User {
-                if let Some(c) = ix.tag(&d.id) {
-                    hit = Some((c, How::Tag, None));
+        // 1. a tag on the request, 2. a rule the person set on any of the line's resources,
+        // 3. an automatic match, strongest signal first (own resource, metadata, then a name)
+        let mut hit: Option<(&Customer, How, Option<&Dim>)> = dims
+            .iter()
+            .filter(|d| d.kind == DimKind::User)
+            .find_map(|d| ix.tag(&d.id).map(|c| (c, How::Tag, None)));
+        if hit.is_none() {
+            for d in dims.iter().filter(|d| d.kind != DimKind::User) {
+                if let Some(r) = rules.get(&(l.provider, d.kind, d.id.as_str())) {
+                    // a rule for a customer that is not in stripe any more matches nothing
+                    if let Some(c) = ix.by_id.get(r.customer.as_str()) {
+                        hit = Some((c, r.how.clone(), Some(*d)));
+                    }
                     break;
                 }
-                continue;
             }
-            if let Some(r) = rules.get(&(l.provider, d.kind, d.id.as_str())) {
-                // a rule for a customer that is not in stripe any more matches nothing
-                if let Some(c) = ix.by_id.get(r.customer.as_str()) {
-                    hit = Some((c, r.how.clone(), Some(d)));
-                    break;
-                }
-                continue;
-            }
-            if let Some((c, how)) = ix.resource(d) {
-                hit = Some((c, how, Some(d)));
-                break;
-            }
+        }
+        let ruled = dims.iter().any(|d| d.kind != DimKind::User && rules.contains_key(&(l.provider, d.kind, d.id.as_str())));
+        if hit.is_none() && !ruled {
+            hit = dims
+                .iter()
+                .filter(|d| d.kind != DimKind::User)
+                .filter_map(|d| ix.resource(d).map(|(c, how)| (c, how, Some(*d))))
+                .min_by_key(|(_, how, d)| (how_strength(how), d.map(|d| dim_rank(d.kind)).unwrap_or(9)));
         }
         match hit {
             Some((c, how, res)) => {
@@ -603,6 +624,29 @@ mod tests {
         };
         let a = attribute(&[line(100, vec![d(DimKind::Project, "proj_old", "")])], &cfg, &s, 30 * DAY);
         assert!(a.events.iter().all(|e| e.customer != "cus_gone"));
+    }
+
+    #[test]
+    fn a_rule_on_the_project_beats_a_name_guess_on_its_key() {
+        let s = snap(vec![
+            cust("cus_A0000001", "Northwind", "a@nw.test", &[], 1.0),
+            cust("cus_B0000002", "Contoso", "b@co.test", &[], 1.0),
+        ]);
+        let cfg = MappingCfg {
+            rules: vec![Rule {
+                provider: Provider::Openai,
+                kind: DimKind::Project,
+                id: "proj_shared".into(),
+                name: "".into(),
+                customer: "cus_B0000002".into(),
+                customer_name: "".into(),
+                how: How::Confirmed,
+            }],
+            ..Default::default()
+        };
+        // the key is named like Northwind, but the person said this project is Contoso's
+        let a = attribute(&[line(100, vec![d(DimKind::ApiKey, "key_1", "Northwind"), d(DimKind::Project, "proj_shared", "")])], &cfg, &s, 30 * DAY);
+        assert_eq!(a.events.iter().filter(|e| e.customer == "cus_B0000002").map(|e| e.cost_micros).sum::<i64>(), 100);
     }
 
     #[test]

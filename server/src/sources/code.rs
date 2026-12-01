@@ -125,7 +125,8 @@ const CALLS: [(&str, &str); 12] = [
     ("openai", "ChatCompletion.create("),
 ];
 
-const TAGS: [&str; 7] = ["user:", "user=", "safety_identifier", "user_id", "gateway:", "end_user", "\"user\""];
+// a bare "user" string is left out: role: "user" is in nearly every call and says nothing about the customer
+const TAGS: [&str; 6] = ["user:", "user=", "safety_identifier", "user_id", "gateway:", "end_user"];
 
 /// walk the folder (read only), at most `max_files` source files
 pub fn scan(dir: &Path, max_files: usize) -> Vec<Finding> {
@@ -164,7 +165,7 @@ pub fn scan(dir: &Path, max_files: usize) -> Vec<Finding> {
                     let window = lines[i..(i + 15).min(lines.len())].join("\n");
                     let tagged = TAGS.iter().any(|t| window.contains(t));
                     let rel = p.strip_prefix(dir).unwrap_or(&p).display().to_string();
-                    out.push(Finding { file: rel, line: i + 1, sdk: sdk.to_string(), tagged, text: l.trim().chars().take(120).collect() });
+                    out.push(Finding { file: rel, line: i + 1, sdk: sdk.to_string(), tagged, text: crate::init::redact(&l.trim().chars().take(120).collect::<String>()) });
                 }
             }
         }

@@ -171,18 +171,47 @@ fn usd(m: i64) -> String {
 
 /// hide anything that looks like a key in text that came back from a service
 pub fn redact(s: &str) -> String {
-    s.split(' ')
-        .map(|w| {
-            let bare = w.trim_matches(|c: char| "'\"(),.:;".contains(c));
-            let looks = bare.len() >= 12 && (bare.contains("_test_") || bare.contains("_live_") || bare.starts_with("sk-") || bare.starts_with("sk_") || bare.starts_with("rk_"));
-            if looks {
-                w.replace(bare, "[key hidden]")
-            } else {
-                w.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    // split into runs of key-like characters, so a key after "=", a quote or a new line is caught too
+    let is_tok = |c: char| c.is_ascii_alphanumeric() || "_-*".contains(c);
+    let mut out = String::with_capacity(s.len());
+    let mut tok = String::new();
+    let flush = |tok: &mut String, out: &mut String| {
+        if looks_like_key(tok) {
+            out.push_str("[key hidden]");
+        } else {
+            out.push_str(tok);
+        }
+        tok.clear();
+    };
+    for c in s.chars() {
+        if is_tok(c) {
+            tok.push(c);
+        } else {
+            flush(&mut tok, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut tok, &mut out);
+    out
+}
+
+fn looks_like_key(t: &str) -> bool {
+    const PREFIXES: [&str; 9] = ["sk-", "sk_", "rk_", "rkcs_", "vck_", "pk_", "whsec_", "sess-", "key-"];
+    if t.len() < 12 {
+        return false;
+    }
+    if t.contains("_test_") || t.contains("_live_") || PREFIXES.iter().any(|p| t.starts_with(p)) {
+        return true;
+    }
+    // a long random-looking token (hex or base64-ish keys with no known prefix)
+    let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
+    let letters = t.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    t.len() >= 32 && digits >= 4 && letters >= 4
+}
+
+/// a proxy address with a user name or password in it would put that secret in the config and in messages
+pub fn has_userinfo(url: &str) -> bool {
+    url.split("//").nth(1).unwrap_or(url).split('/').next().unwrap_or("").contains('@')
 }
 
 // ---------- the run ----------
@@ -378,7 +407,7 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
         if t.ask(&format!("Write {} and store {} days of AI cost?", o.config.display(), o.days), true) {
             std::fs::write(&o.config, json + "\n").with_context(|| format!("could not write {}", o.config.display()))?;
             t.status("ok", "Config", &format!("{} ({} sources, {} rules, no keys)", o.config.display(), file.sources.len(), file.mapping.rules.len()));
-            let att2 = sources::apply(&db, &mut snap, &lines, &file.mapping, from, to, true)?;
+            let att2 = sources::apply(&db, &mut snap, &lines, &views, &file.mapping, from, to, true)?;
             t.status("ok", "Backfill", &format!("{} cost events from {} days. A re-run replaces them, it never adds twice.", att2.events.len(), o.days));
             if db.app_cost_count()? > 0 {
                 t.note("Your app also sends cost events. Where both exist for a customer and month, the app's events count.");
@@ -473,14 +502,14 @@ fn merge_sources(existing: Option<&FileConfig>, creds: &[Cred]) -> Vec<SourceCfg
             continue;
         }
         let key_env = if c.from == "pasted" { c.provider.key_envs().first().copied().unwrap_or("").to_string() } else { c.from.clone() };
-        out.push(SourceCfg { provider: c.provider, key_env, base_url: c.base_url.clone() });
+        out.push(SourceCfg { provider: c.provider, key_env, base_url: c.base_url.clone().filter(|u| !has_userinfo(u)) });
     }
     out
 }
 
 /// the server's polling step: read the last week again from every configured
 /// provider and replace those rows. providers revise recent days, so a week back
-pub async fn poll_once(ws_id: &str, db: &Db, file: &FileConfig) -> Result<String> {
+pub async fn poll_once(ws_id: &str, db: &Db, syncing: &tokio::sync::Mutex<()>, file: &FileConfig) -> Result<String> {
     let creds: Vec<Cred> = file
         .sources
         .iter()
@@ -491,13 +520,18 @@ pub async fn poll_once(ws_id: &str, db: &Db, file: &FileConfig) -> Result<String
     if creds.is_empty() {
         return Ok("no provider keys set".into());
     }
-    let Some(mut snap) = db.get::<sync::Snapshot>("snapshot")? else {
+    if db.get::<serde_json::Value>("snapshot")?.is_none() {
         return Ok("no margin check yet".into());
-    };
+    }
     let to = chrono::Utc::now().timestamp();
     let from = sources::day_of(to - 7 * DAY);
     let (views, lines) = sources::collect_all(ws_id, &creds, from, to).await;
-    let att = sources::apply(db, &mut snap, &lines, &file.mapping, from, to, true)?;
+    // the reads can take minutes: take the sync lock and the newest snapshot only now
+    let _guard = syncing.lock().await;
+    let Some(mut snap) = db.get::<sync::Snapshot>("snapshot")? else {
+        return Ok("no margin check yet".into());
+    };
+    let att = sources::apply(db, &mut snap, &lines, &views, &file.mapping, from, to, true)?;
     if let Some(mut r) = db.get::<sources::Report>("sources_report")? {
         r.providers = views;
         r.generated_at = to;
@@ -514,5 +548,9 @@ mod tests {
         let r = super::redact(e);
         assert!(!r.contains("rkcs_test") && !r.contains("sk-proj"), "{r}");
         assert!(r.contains("does not have access"));
+        // built at run time so the leak scanner does not read the made-up keys as real ones
+        let fake = |p: &str| format!("{p}{}", "0123456789abcdef");
+        let r = super::redact(&format!("key={}\nAuthorization: Bearer {}", fake("sk-or-v1-"), fake("vck_")));
+        assert!(!r.contains("sk-or") && !r.contains("vck_"), "{r}");
     }
 }

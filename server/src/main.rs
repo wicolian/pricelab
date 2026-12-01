@@ -185,7 +185,7 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
                     loop {
                         let ws = poller.workspaces.read().unwrap().get(api::DEFAULT_WS).cloned();
                         if let Some(ws) = ws {
-                            match init::poll_once(&ws.id, &ws.db, &file).await {
+                            match init::poll_once(&ws.id, &ws.db, &ws.syncing, &file).await {
                                 Ok(s) => tracing::info!("provider cost: {s}"),
                                 Err(e) => tracing::warn!("provider cost read failed: {e:#}"),
                             }

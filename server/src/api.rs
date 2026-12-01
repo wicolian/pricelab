@@ -913,8 +913,9 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     let file = crate::sources::load_config(&crate::sources::config_path()).ok().flatten();
     let mut creds = vec![];
     for p in crate::sources::Provider::ALL {
-        let base_url = if p == crate::sources::Provider::Litellm { body.litellm_base_url.clone() } else { None };
+        // a base url from the request goes only with a key from the same request: a server key never leaves for a url someone typed
         if let Some(k) = body.keys.get(p.id()).map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+            let base_url = if p == crate::sources::Provider::Litellm { body.litellm_base_url.clone() } else { None };
             creds.push(crate::sources::providers::Cred { provider: p, key: k, from: "this screen".into(), base_url });
             continue;
         }
@@ -926,7 +927,7 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
             None => p.key_envs().to_vec(),
         };
         if let Some((from, key)) = crate::sources::env_key(&names) {
-            let base_url = base_url.or_else(|| file.as_ref().and_then(|f| f.sources.iter().find(|s| s.provider == p)).and_then(|s| s.base_url.clone()));
+            let base_url = file.as_ref().and_then(|f| f.sources.iter().find(|s| s.provider == p)).and_then(|s| s.base_url.clone());
             creds.push(crate::sources::providers::Cred { provider: p, key, from, base_url });
         }
     }
@@ -937,13 +938,13 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     let _guard = ws.syncing.lock().await;
     let mut snap: Snapshot = match ws.db.get("snapshot")? {
         Some(s) => s,
-        None => sync::run(&ws.st, &ws.cfg, &ws.db).await?,
+        None => sync::run(&ws.st.clone().read_only(), &ws.cfg, &ws.db).await?,
     };
     let to = chrono::Utc::now().timestamp();
     let from = crate::sources::day_of(to - days as i64 * 86_400);
     let (views, lines) = crate::sources::collect_all(&ws.id, &creds, from, to).await;
     let mapping = file.as_ref().map(|f| f.mapping.clone()).unwrap_or_default();
-    let att = crate::sources::apply(&ws.db, &mut snap, &lines, &mapping, from, to, true)?;
+    let att = crate::sources::apply(&ws.db, &mut snap, &lines, &views, &mapping, from, to, true)?;
     let mv = crate::sources::metronome_view(ws.metronome.as_ref(), &snap).await;
     let every = file.as_ref().map(|f| f.sync.every_hours).unwrap_or(0);
     let mut r = crate::sources::make_report(false, crate::sources::stripe_view(&snap), mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
