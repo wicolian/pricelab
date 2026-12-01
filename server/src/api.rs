@@ -29,6 +29,10 @@ use std::sync::{Arc, Mutex, RwLock};
 
 pub const DEFAULT_WS: &str = "default";
 const COOKIE: &str = "pl_ws";
+/// at most this many visitor workspaces at once, so a flood cannot fill memory
+pub const MAX_VISITOR_WS: usize = 100;
+/// a visitor workspace with no request for this long is dropped, keys and all
+pub const VISITOR_IDLE_SECS: i64 = 6 * 3600;
 
 #[derive(Default, Clone, Serialize)]
 pub struct SeedState {
@@ -50,6 +54,8 @@ pub struct Ws {
     pub account: Value,
     /// keys came from the connect sheet, not from .env
     pub visitor: bool,
+    /// unix time of the last request, for dropping idle visitor workspaces
+    pub last_seen: std::sync::atomic::AtomicI64,
 }
 
 #[derive(Clone)]
@@ -95,6 +101,7 @@ pub async fn make_ws(
         seeding: Default::default(),
         account,
         visitor,
+        last_seen: std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp()),
     })
 }
 
@@ -132,7 +139,11 @@ impl FromRequestParts<App> for W {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
         if let Some(id) = cookie_ws(&parts.headers) {
-            return app.get(&id).map(W).ok_or_else(|| {
+            let ws = app.get(&id);
+            if let Some(ws) = &ws {
+                ws.last_seen.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
+            }
+            return ws.map(W).ok_or_else(|| {
                 bad(StatusCode::PRECONDITION_REQUIRED, "your session ended (the server restarted). connect your sandbox again")
             });
         }
@@ -246,6 +257,13 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
         cfg.llm_model = m;
     }
     cfg.scope = if req.demo_scope.unwrap_or(false) { Some(("app".into(), seed::APP.into())) } else { None };
+    drop_idle(&app);
+    // this browser's old workspace is replaced below, so it does not count
+    let old = cookie_ws(&headers);
+    let visitors = app.workspaces.read().unwrap().values().filter(|w| w.visitor && Some(&w.id) != old.as_ref()).count();
+    if visitors >= MAX_VISITOR_WS {
+        return Err(bad(StatusCode::SERVICE_UNAVAILABLE, "pricelab is full right now. try again in a few minutes"));
+    }
     // check the key with stripe before touching this browser's current workspace
     let id = uuid::Uuid::new_v4().to_string();
     let path = format!("{}/ws/{id}.db", data_dir(&app.base));
@@ -259,19 +277,36 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
             return Err(bad(StatusCode::BAD_REQUEST, format!("stripe did not accept that key: {e:#}")));
         }
     };
-    if let Some(old) = cookie_ws(&headers) {
+    if let Some(old) = old {
         drop_ws(&app, &old);
     }
     let name = account_name(&ws.account);
     app.workspaces.write().unwrap().insert(id.clone(), Arc::new(ws));
     let mut res = Json(json!({"ok": true, "account": name})).into_response();
-    let cookie = format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400");
+    let secure = if app.base.public_url.starts_with("https://") { "; Secure" } else { "" };
+    let cookie = format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400{secure}");
     res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
     Ok(res)
 }
 
 fn data_dir(cfg: &Config) -> String {
     std::path::Path::new(&cfg.db_path).parent().map(|p| p.display().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| ".".into())
+}
+
+/// drop visitor workspaces nobody has used for VISITOR_IDLE_SECS
+pub fn drop_idle(app: &App) {
+    let cutoff = chrono::Utc::now().timestamp() - VISITOR_IDLE_SECS;
+    let idle: Vec<String> = app
+        .workspaces
+        .read()
+        .unwrap()
+        .values()
+        .filter(|w| w.visitor && w.last_seen.load(std::sync::atomic::Ordering::Relaxed) < cutoff)
+        .map(|w| w.id.clone())
+        .collect();
+    for id in idle {
+        drop_ws(app, &id);
+    }
 }
 
 fn drop_ws(app: &App, id: &str) {

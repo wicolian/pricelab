@@ -109,6 +109,14 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
         workspaces: std::sync::Arc::new(std::sync::RwLock::new(workspaces)),
         billing,
     };
+    // drop idle visitor workspaces, so their keys do not sit in memory
+    let reaper = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            api::drop_idle(&reaper);
+        }
+    });
     // weekly margin check
     let weekly = app.clone();
     tokio::spawn(async move {

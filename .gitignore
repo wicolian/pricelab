@@ -9,3 +9,5 @@ web/dist/
 *.db-*
 .DS_Store
 *.log
+deploy/node_modules/
+deploy/.wrangler/
