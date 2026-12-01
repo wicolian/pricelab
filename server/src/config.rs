@@ -21,6 +21,8 @@ pub struct Config {
     pub self_billing: bool,
     /// let workspaces without their own llm key use the server's
     pub shared_llm: bool,
+    /// a public demo: the server's own workspace is look-only, visitors run things on their own keys
+    pub default_readonly: bool,
 }
 
 fn env(k: &str) -> Option<String> {
@@ -50,6 +52,7 @@ impl Config {
             webhook_secret: env("STRIPE_WEBHOOK_SECRET"),
             self_billing: env("PRICELAB_SELF_BILLING").map(|v| v != "off").unwrap_or(true),
             shared_llm: env("PRICELAB_SHARED_LLM").map(|v| v == "on").unwrap_or(false),
+            default_readonly: env("PRICELAB_DEFAULT_READONLY").map(|v| v == "on").unwrap_or(false),
         })
     }
 
