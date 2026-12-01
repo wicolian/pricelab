@@ -1,0 +1,284 @@
+import { Database, KeyRound } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { api, type WorkspaceInfo } from '../api'
+import { useApp } from '../App'
+import { ago, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, useLoad, usePoll } from '../ui'
+
+type Seed = { status: string; lines: string[]; started_at: number }
+
+function priceText(p: WorkspaceInfo['catalogue'][number]['prices'][number], meters: WorkspaceInfo['meters']) {
+  const cur = (p.currency || 'usd').toUpperCase()
+  const amt = p.unit_amount != null ? (p.unit_amount / 100).toLocaleString('en-US', { style: 'currency', currency: cur }) : p.unit_amount_decimal ? `${(+p.unit_amount_decimal).toFixed(2)}c` : 'tiered'
+  const per = p.interval ? ` / ${p.interval}` : ' once'
+  if (p.usage_type === 'metered') {
+    const m = meters.find((x) => x.id === p.meter)
+    return `${p.billing_scheme === 'tiered' ? 'tiered' : amt} per unit, metered${m ? ` by ${m.name}` : ''}`
+  }
+  return `${amt}${per}`
+}
+
+export default function Workspace() {
+  const { state, go, toast, connect, refresh } = useApp()
+  const { data, setData, error, loading, reload } = useLoad(() => api<WorkspaceInfo>('/api/workspace'), [state?.account?.id])
+  const [costs, setCosts] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [seed, setSeed] = useState<Seed | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (data) setCosts(Object.fromEntries(Object.entries(data.unit_costs).map(([k, v]) => [k, String(v)])))
+  }, [data])
+  useEffect(() => {
+    api<Seed>('/api/seed').then(setSeed).catch(() => {})
+  }, [state?.account?.id])
+  usePoll(
+    () => api<Seed>('/api/seed'),
+    (v) => {
+      setSeed(v)
+      if (v.status === 'done') {
+        toast('demo business ready. margin is checked.')
+        refresh()
+        reload()
+      }
+    },
+    seed?.status === 'running',
+    1500,
+  )
+
+  if (!state?.connected)
+    return (
+      <>
+        <SubNav title="Workspace" />
+        <div className="page enter">
+          <Empty title="Connect a Stripe sandbox to start" action={<button className="btn primary big" onClick={connect}>Connect Stripe</button>}>
+            paste a sandbox secret key. pricelab imports your products, prices, meters, customers and invoices. add Metronome and an OpenAI key if you have them.
+          </Empty>
+        </div>
+      </>
+    )
+
+  const startSeed = async () => {
+    setErr(null)
+    try {
+      setSeed(await api<Seed>('/api/seed', { method: 'POST' }))
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+  }
+  const saveCosts = async () => {
+    if (!data) return
+    setSaving(true)
+    try {
+      const body = Object.fromEntries(Object.entries(costs).filter(([, v]) => v !== '').map(([k, v]) => [k, Number(v)]))
+      await api('/api/unit-costs', { method: 'POST', body })
+      setData({ ...data, unit_costs: body })
+      toast('saved. months without cost events now use these.')
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const empty = data && data.catalogue.length === 0 && !data.customers
+  return (
+    <>
+      <SubNav title="Workspace">
+        {data?.synced_at ? (
+          <button className="btn primary" onClick={() => go('/')}>
+            See margin
+          </button>
+        ) : (
+          !empty && (
+            <button className="btn primary" onClick={() => go('/')}>
+              Check margin
+            </button>
+          )
+        )}
+      </SubNav>
+      <div className="page enter">
+        {loading && <Skeleton rows={8} />}
+        {error && <ErrorBox error={error} retry={reload} />}
+        {err && <ErrorBox error={err} />}
+        {data && (
+          <>
+            <div>
+              <h2 className="lead">{data.account.name}</h2>
+              <p className="lead-sub">
+                {n(data.catalogue.length)} products, {n(data.meters.length)} meters
+                {data.customers != null ? `, ${n(data.customers)} customers` : ''} imported from Stripe
+                {data.synced_at ? `, checked ${ago(data.synced_at)}` : ''}.
+              </p>
+            </div>
+
+            <div className="section">
+              <div className="section-h">
+                <div>
+                  <h2>Connected</h2>
+                  <p>what pricelab reads and writes, and where.</p>
+                </div>
+                <button className="btn" onClick={connect}>
+                  <KeyRound size={14} strokeWidth={1.8} />
+                  Change keys
+                </button>
+              </div>
+              <div className="card">
+                <div className="conn">
+                  <Logo kind="stripe" />
+                  <div>
+                    <h4>Stripe</h4>
+                    <p>
+                      reads products, prices, customers, subscriptions, invoices and meter usage. changes prices and subscriptions only when you switch: products,
+                      prices, meters, subscription schedules, credit grants, one test clock.
+                    </p>
+                  </div>
+                  <span className="status on">{data.account.id}</span>
+                </div>
+                <div className="conn">
+                  <Logo kind="metronome" />
+                  <div>
+                    <h4>Metronome</h4>
+                    <p>keeps token-level ai cost in a cost ledger, reads cost by model back, and holds rate cards for contract deals.</p>
+                  </div>
+                  <span className={'status' + (data.metronome ? ' on' : '')}>{data.metronome ? 'connected' : 'not connected'}</span>
+                </div>
+                <div className="conn">
+                  <Logo kind="ai" />
+                  <div>
+                    <h4>AI</h4>
+                    <p>reads your unit costs and usage, tunes three pricing models inside guard rails, explains each in plain words.</p>
+                  </div>
+                  <span className={'status' + (data.llm ? ' on' : '')}>{data.llm ? data.llm.model : 'drafts without ai'}</span>
+                </div>
+              </div>
+            </div>
+
+            {empty ? (
+              <div className="section">
+                <Empty
+                  title="This sandbox is empty"
+                  action={
+                    seed?.status === 'running' ? null : (
+                      <button className="btn primary big" onClick={startSeed}>
+                        <Database size={16} strokeWidth={1.8} />
+                        Build the demo business here
+                      </button>
+                    )
+                  }
+                >
+                  pricelab can build tutorly, a fictional ai tutoring app: 45 customers on 15 test clocks, 90 days of real invoices and meter usage,
+                  a few customers losing money, three failed payments. takes about six minutes.
+                </Empty>
+              </div>
+            ) : null}
+            {seed && seed.status && seed.status !== '' && (
+              <div className="section">
+                <div className="section-h">
+                  <div>
+                    <h2>{seed.status === 'running' ? 'Building the demo business' : seed.status === 'done' ? 'Demo business ready' : 'Demo build stopped'}</h2>
+                    <p>test clocks walk forward a month at a time while usage lands on billing meters.</p>
+                  </div>
+                  {seed.status === 'running' && <Spin />}
+                </div>
+                <div className="card">
+                  <div className="progress" style={{ margin: '20px 28px 4px' }}>
+                    <div style={{ width: `${Math.min(100, (seed.lines.filter((l) => l.includes('month')).length / 45) * 100)}%` }} />
+                  </div>
+                  <div className="log">
+                    {seed.lines.slice(-6).reverse().map((l, i) => (
+                      <div className="row" key={l + i}>
+                        <Logo kind="stripe" sm />
+                        <span>{l.replace(/^seed: /, '')}</span>
+                        <span />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {data.catalogue.length > 0 && (
+              <div className="section">
+                <div className="section-h">
+                  <div>
+                    <h2>Your catalogue</h2>
+                    <p>products and prices, straight from Stripe.</p>
+                  </div>
+                </div>
+                <div className="card table-wrap">
+                  <table className="ledger">
+                    <thead>
+                      <tr>
+                        <th>Product</th>
+                        <th>Prices</th>
+                        <th className="r">Source</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.catalogue.map((p) => (
+                        <tr key={p.id}>
+                          <td className="name">
+                            {p.name}
+                            {p.description && <span className="meta">{p.description}</span>}
+                          </td>
+                          <td className="muted">
+                            {p.prices.length === 0 ? 'no active prices' : p.prices.map((x) => priceText(x, data.meters)).join(', ')}
+                          </td>
+                          <td className="r">{p.by_pricelab ? <span className="tag blue">made by pricelab</span> : <span className="tag">yours</span>}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {data.meters.length > 0 && (
+              <div className="section">
+                <div className="section-h">
+                  <div>
+                    <h2>AI cost per unit</h2>
+                    <p>
+                      {data.cost_events > 0
+                        ? `${n(data.cost_events)} cost events reported. set a cost here only for meters your app does not report.`
+                        : 'no cost events yet. tell pricelab what one unit of each meter costs you, or send cost events from your app.'}
+                    </p>
+                  </div>
+                  <button className="btn" onClick={saveCosts} disabled={saving}>
+                    {saving ? <Spin /> : null}
+                    Save costs
+                  </button>
+                </div>
+                <div className="card">
+                  {data.meters.map((m) => (
+                    <div className="row-item" key={m.id}>
+                      <div>
+                        <div style={{ fontWeight: 600 }}>{m.name}</div>
+                        <div className="sub mono">{m.event_name}</div>
+                      </div>
+                      <label className="sub" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        cents per unit
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.1}
+                          placeholder="0"
+                          value={costs[m.event_name] ?? ''}
+                          onChange={(e) => setCosts({ ...costs, [m.event_name]: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                  ))}
+                </div>
+                <pre className="code" style={{ marginTop: 16 }}>{`# send real ai cost from your app (one row per call or per batch)
+curl -X POST ${location.origin}/api/cost-events \\
+  -H 'content-type: application/json'${data.ingest_token ? " \\\n  -H 'authorization: Bearer $PRICELAB_INGEST_TOKEN'" : ''} \\
+  -d '[{"id":"call_123","customer":"cus_...","feature":"${data.meters[0]?.event_name ?? 'your_meter'}","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":${Math.floor(Date.now() / 1000)}}]'`}</pre>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  )
+}

@@ -1,0 +1,382 @@
+import { useEffect, useMemo, useState } from 'react'
+import { api, ApiError, type AnalysisResponse, type Proposals, type Replay, type SwitchRun } from '../api'
+import { useApp } from '../App'
+import { ArrowRightLeft, ExternalLink, Info } from 'lucide-react'
+import { Count, day, Empty, ErrorBox, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
+
+type PlanRow = { id: string; name: string; plan_name: string; old: number; next: number; capped: number | null; margin_after: number; movable: boolean; scheduled: boolean }
+type Plan = { rows: PlanRow[]; stale: boolean }
+
+export default function Switch() {
+  const { go, refresh, toast, state } = useApp()
+  const { data, setData, error, loading, reload } = useLoad(async () => {
+    const [p, r, a, run] = await Promise.all([
+      api<Proposals>('/api/proposals').catch((e) => {
+        if (e instanceof ApiError && (e.status === 404 || e.status === 428)) return null
+        throw e
+      }),
+      api<Replay>('/api/replay').catch(() => null),
+      api<AnalysisResponse>('/api/analysis').catch(() => null),
+      api<SwitchRun>('/api/switch').catch(() => null),
+    ])
+    return { p, r, a, run }
+  }, [state?.account?.id])
+  const [model, setModel] = useState<string>(() => new URLSearchParams(location.search).get('model') ?? '')
+  const [chosen, setChosen] = useState<Set<string> | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [planning, setPlanning] = useState(false)
+  const run = data?.run
+  const p = data?.p
+  const r = data?.r
+  const a = data?.a?.analysis
+  const m = model || p?.recommended || ''
+
+  useEffect(() => {
+    if (a && chosen === null) setChosen(new Set(a.customers.filter((c) => c.loss).map((c) => c.id)))
+  }, [a, chosen])
+
+  usePoll(
+    () => api<SwitchRun>('/api/switch'),
+    (v) => {
+      setData((d) => (d ? { ...d, run: v } : d))
+      if (v.status === 'done') {
+        refresh()
+        toast(`live in Stripe. ${v.schedules.length} customers move at renewal.`)
+      }
+    },
+    run?.status === 'running',
+  )
+
+  // every bill on this page comes from the server, which reads the replay's stripe previews
+  const plan = useLoad(() => (m && r?.status === 'done' ? api<Plan>(`/api/switch/plan?model=${m}`) : Promise.resolve(null)), [m, r?.status, state?.account?.id])
+  const losing = useMemo(() => new Set((a?.customers ?? []).filter((c) => c.loss).map((c) => c.id)), [a])
+  const rows = useMemo(
+    () => (plan.data?.rows ?? []).map((row) => ({ ...row, loss: losing.has(row.id) })),
+    [plan.data, losing],
+  )
+
+  const start = async () => {
+    setErr(null)
+    setConfirming(false)
+    try {
+      const v = await api<SwitchRun>('/api/switch', { method: 'POST', body: { model: m, customers: [...(chosen ?? [])] } })
+      setPlanning(false)
+      setData((d) => (d ? { ...d, run: v } : d))
+      window.scrollTo({ top: 0 })
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+  }
+
+  const showRun = run && !planning && (run.status === 'running' || run.status === 'done' || run.status === 'error')
+  const nav = (
+    <SubNav title="Switch">
+      {showRun && run?.status !== 'running' && (
+        <button className="btn" onClick={() => setPlanning(true)}>
+          Plan another switch
+        </button>
+      )}
+    </SubNav>
+  )
+
+  if (loading)
+    return (
+      <>
+        {nav}
+        <div className="page">
+          <Skeleton rows={10} />
+        </div>
+      </>
+    )
+  if (error)
+    return (
+      <>
+        {nav}
+        <div className="page">
+          <ErrorBox error={error} retry={reload} />
+        </div>
+      </>
+    )
+  if (plan.data?.stale && !showRun)
+    return (
+      <>
+        {nav}
+        <div className="page enter">
+          <Empty title="The models changed after the last replay" action={<button className="btn primary big" onClick={() => go('/replay')}>Replay again</button>}>
+            the switch prices every customer from the replay, so it needs one on the current models.
+          </Empty>
+        </div>
+      </>
+    )
+  if (!p || !r || r.status !== 'done' || !a)
+    return (
+      <>
+        {nav}
+        <div className="page enter">
+          <Empty title="Replay before you switch" action={<button className="btn primary big" onClick={() => go('/replay')}>Go to replay</button>}>
+            the switch uses the replay to show each new bill and to cap the first one.
+          </Empty>
+        </div>
+      </>
+    )
+
+  if (showRun && run) {
+    const fb = run.first_bill
+    return (
+      <>
+        {nav}
+        <div className="page enter">
+          {run.status === 'error' && <ErrorBox error={run.error ?? 'the switch stopped'} retry={start} />}
+          {run.status === 'done' && run.projection && run.baseline ? (
+            <div className="tile">
+              <p style={{ margin: 0 }}>live in Stripe. {run.schedules.length} customers move to {run.model_name.toLowerCase()} at renewal.</p>
+              <div className="grid-2" style={{ marginTop: 16, alignItems: 'end' }}>
+                <div className="big-delta">
+                  <span className="loss-t">{pct(run.baseline[2])}</span>
+                  <span className="arrow" style={{ color: 'var(--tile-ink-2)' }}>to</span>
+                  <span className="gain-t">
+                    <Count value={run.projection[2]} format={(v) => pct(v)} ms={900} />
+                  </span>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <p style={{ margin: 0 }}>gross margin on the same 90 days</p>
+                  <p style={{ margin: '4px 0 0' }}>
+                    losing money: {run.baseline[3]} to <span className="gain-t">{run.projection[3]}</span>
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : run.status === 'running' ? (
+            <div className="card pad" style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+              <Spin />
+              <div style={{ font: '600 24px var(--display)', letterSpacing: '-0.02em' }}>Writing to Stripe</div>
+            </div>
+          ) : null}
+
+          <div className="grid-2 section" style={{ marginTop: 32 }}>
+            <div>
+              <div className="section-h">
+                <div>
+                  <h2>What changed</h2>
+                  <p>every object, with its id. open any of them in Stripe.</p>
+                </div>
+              </div>
+              <div className="card log" aria-live="polite">
+                {run.steps.map((s, i) => (
+                  <div className="row" key={i}>
+                    <Logo kind={s.label === 'metronome' ? 'metronome' : 'stripe'} sm />
+                    <span>{s.detail}</span>
+                    <span className="obj">{s.url ? <a href={s.url} target="_blank" rel="noreferrer">{(s.object ?? 'open').slice(0, 22)}</a> : (s.object ?? '').slice(0, 22)}</span>
+                  </div>
+                ))}
+                {run.status === 'running' && (
+                  <div className="row">
+                    <Spin />
+                    <span className="muted">{run.steps.at(-1)?.label === 'usage' ? 'test clock jumping one month ahead, about a minute' : 'working'}</span>
+                    <span />
+                  </div>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="section-h">
+                <div>
+                  <h2>The first bill, before anyone gets it</h2>
+                  <p>a twin with last month's real usage, one month ahead on a test clock.</p>
+                </div>
+              </div>
+              {fb ? (
+                <div className="card receipt">
+                  <div className="rl" style={{ fontFamily: 'var(--sans)', fontWeight: 600, fontSize: 15 }}>
+                    <span>{fb.source_name}</span>
+                    <span>{fb.status === 'paid' ? 'paid' : fb.status}</span>
+                  </div>
+                  <div className="rl muted" style={{ animationDelay: '40ms' }}>
+                    <span>
+                      {day(fb.period_start)} to {day(fb.period_end)}
+                    </span>
+                    <span>{fb.invoice_id.slice(0, 16)}</span>
+                  </div>
+                  <div className="rule" />
+                  {fb.lines.map(([d, amt], i) => (
+                    <div className="rl" key={i} style={{ animationDelay: `${120 + i * 70}ms` }}>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d}>
+                        {d}
+                      </span>
+                      <span>{usd(amt)}</span>
+                    </div>
+                  ))}
+                  {fb.ramp_credit_cents > 0 && (
+                    <div className="rl gain-t" style={{ animationDelay: `${120 + fb.lines.length * 70}ms` }}>
+                      <span>credit grant applied by stripe</span>
+                      <span>-{usd(fb.ramp_credit_cents)}</span>
+                    </div>
+                  )}
+                  <div className="rule" />
+                  <div className="rl tot" style={{ animationDelay: `${200 + fb.lines.length * 70}ms` }}>
+                    <span>total</span>
+                    <span>{usd(fb.total_cents)}</span>
+                  </div>
+                  <div className="rule" />
+                  <div className="rl muted" style={{ animationDelay: `${260 + fb.lines.length * 70}ms` }}>
+                    <span>old bill, same usage</span>
+                    <span>{usd(fb.old_bill_cents)}</span>
+                  </div>
+                  <div className="rl muted" style={{ animationDelay: `${300 + fb.lines.length * 70}ms` }}>
+                    <span>ai cost of that usage</span>
+                    <span>{usd(fb.cost_cents)}</span>
+                  </div>
+                  {fb.hosted_invoice_url && (
+                    <div style={{ marginTop: 16, fontFamily: 'var(--sans)' }}>
+                      <a className="btn" href={fb.hosted_invoice_url} target="_blank" rel="noreferrer">
+                        <ExternalLink size={14} strokeWidth={1.8} />
+                        Open the Stripe invoice
+                      </a>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="card pad muted">{run.status === 'running' ? 'coming up once the test clock has run.' : 'no first bill on this run.'}</div>
+              )}
+              {run.status === 'done' && run.meters.length > 0 && (
+                <div className="card pad" style={{ marginTop: 24 }}>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 12 }}>
+                    <Info size={16} strokeWidth={1.7} />
+                    <b>One thing for your app</b>
+                  </div>
+                  <p className="muted" style={{ margin: '0 0 12px' }}>from renewal, report credits to the new meter at the model's rates, or the credits price bills nothing.</p>
+                  <pre className="code">{`await stripe.billing.meterEvents.create({
+  event_name: '${run.steps.find((s) => s.label === 'meter')?.detail.split(' ').pop() ?? 'credits'}',
+  payload: { stripe_customer_id, value: credits },
+})`}</pre>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </>
+    )
+  }
+
+  const sel = chosen ?? new Set<string>()
+  const toggle = (id: string) => {
+    const next = new Set(sel)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setChosen(next)
+  }
+  const picked = rows.filter((x) => sel.has(x.id) && x.movable)
+  const ramps = picked.filter((x) => x.capped !== null).length
+  const modelObj = p.models.find((x) => x.id === m)
+  const pickedPlans = new Set(a.customers.filter((c) => picked.some((x) => x.id === c.id)).map((c) => c.plan))
+  const tiers = modelObj ? modelObj.tiers.filter((t) => pickedPlans.has(t.plan)) : []
+  const prices = tiers.reduce((s, t) => s + t.components.length, 0)
+
+  return (
+    <>
+      {nav}
+      <div className="page enter" style={{ paddingBottom: 160 }}>
+        <div>
+          <h2 className="lead">Move the customers who cost you money.</h2>
+          <p className="lead-sub">they finish the month they paid for. the new price starts at renewal, and the first new bill is capped.</p>
+        </div>
+        {err && <ErrorBox error={err} />}
+        <div style={{ display: 'flex', gap: 16, alignItems: 'center', margin: '32px 0 20px', flexWrap: 'wrap' }}>
+          <div className="seg" role="group" aria-label="model">
+            {p.models.map((x) => (
+              <button key={x.id} className={x.id === m ? 'on' : ''} onClick={() => setModel(x.id)}>
+                {x.name}
+              </button>
+            ))}
+          </div>
+          <div className="chips">
+            <button className="chip" onClick={() => setChosen(new Set(a.customers.filter((c) => c.loss).map((c) => c.id)))}>
+              Losing money
+            </button>
+            <button className="chip" onClick={() => setChosen(new Set(rows.filter((x) => x.movable).map((x) => x.id)))}>
+              Everyone
+            </button>
+            <button className="chip" onClick={() => setChosen(new Set())}>
+              Nobody
+            </button>
+          </div>
+        </div>
+
+        <div className="card table-wrap">
+          <table className="ledger">
+            <thead>
+              <tr>
+                <th style={{ width: 40 }} />
+                <th>Customer</th>
+                <th className="r">Last bill</th>
+                <th className="r">New bill</th>
+                <th className="r">First bill</th>
+                <th className="r">Margin after</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plan.loading && (
+                <tr>
+                  <td colSpan={6} className="muted" style={{ padding: 28 }}>
+                    <Spin /> reading the replay
+                  </td>
+                </tr>
+              )}
+              {rows.map((x) => (
+                <tr key={x.id} className={'click' + (sel.has(x.id) && x.movable ? ' sel' : '')} onClick={() => x.movable && toggle(x.id)}>
+                  <td>
+                    <input type="checkbox" disabled={!x.movable} checked={sel.has(x.id) && x.movable} onChange={() => toggle(x.id)} onClick={(e) => e.stopPropagation()} aria-label={`move ${x.name}`} />
+                  </td>
+                  <td className="name">
+                    {x.name}
+                    <span className="meta">
+                      {x.plan_name}
+                      {x.loss ? ', losing money' : ''}
+                      {x.scheduled ? ', already scheduled' : ''}
+                      {!x.movable ? ', several items, move by hand' : ''}
+                    </span>
+                  </td>
+                  <td className="r num">{usd(x.old, 0)}</td>
+                  <td className="r num">{usd(x.next, 0)}</td>
+                  <td className="r num">{x.capped !== null ? <span className="gain-t">{usd(x.capped, 0)}</span> : <span className="faint">same</span>}</td>
+                  <td className={'r num ' + (x.margin_after < 0 ? 'loss-t' : '')}>{x.margin_after ? pct(x.margin_after) : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="subnav" style={{ position: 'fixed', top: 'auto', bottom: 0, left: 0, right: 0, borderBottom: 0, borderTop: '1px solid var(--hairline)' }}>
+        <div className="subnav-in" style={{ height: 76 }}>
+          <div>
+            <div style={{ fontWeight: 600 }}>
+              {picked.length ? `${picked.length} customers to ${modelObj?.name.toLowerCase()}` : 'pick at least one customer'}
+            </div>
+            <div className="sub">
+              Stripe gets {tiers.length} products, {prices} prices{m === 'credits' ? ', 1 meter' : ''}, {picked.length} schedules
+              {ramps ? `, ${ramps} credit grants` : ''}, 1 test clock{state?.metronome ? '. Metronome gets a rate card.' : '.'}
+            </div>
+          </div>
+          {confirming ? (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {m === 'credits' && <span className="sub" style={{ maxWidth: 300 }}>after renewal your app reports credits to the new meter. the code is on the next screen.</span>}
+              <button className="btn plain" onClick={() => setConfirming(false)}>
+                Cancel
+              </button>
+              <button className="btn primary big" onClick={start}>
+                Go live in Stripe
+              </button>
+            </div>
+          ) : (
+            <button className="btn primary big" disabled={!picked.length} onClick={() => setConfirming(true)}>
+              <ArrowRightLeft size={17} strokeWidth={1.8} />
+              Switch {picked.length} {picked.length === 1 ? 'customer' : 'customers'}
+            </button>
+          )}
+        </div>
+      </div>
+    </>
+  )
+}

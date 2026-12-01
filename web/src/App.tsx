@@ -1,0 +1,189 @@
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { api, type AppState } from './api'
+import { Activity, ArrowRightLeft, Building2, Coins, History, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Logo, Toast } from './ui'
+import Hood from './Hood'
+import Connect from './Connect'
+import Workspace from './pages/Workspace'
+import Margin from './pages/Margin'
+import Models from './pages/Models'
+import Replay from './pages/Replay'
+import Switch from './pages/Switch'
+import Billing from './pages/Billing'
+
+type Ctx = {
+  state: AppState | null
+  refresh: () => void
+  go: (path: string) => void
+  toast: (t: string) => void
+  connect: () => void
+}
+const AppCtx = createContext<Ctx>({ state: null, refresh: () => {}, go: () => {}, toast: () => {}, connect: () => {} })
+export const useApp = () => useContext(AppCtx)
+
+const steps: { path: string; label: string; icon: LucideIcon; done: (s: AppState) => boolean }[] = [
+  { path: '/workspace', label: 'Workspace', icon: Building2, done: (s) => !!s.connected && !!s.synced_at },
+  { path: '/', label: 'Margin', icon: TrendingDown, done: (s) => !!s.synced_at },
+  { path: '/models', label: 'Pricing', icon: Tags, done: (s) => !!s.has_proposals },
+  { path: '/replay', label: 'Replay', icon: History, done: (s) => s.replay_status === 'done' },
+  { path: '/switch', label: 'Switch', icon: ArrowRightLeft, done: (s) => s.switch_status === 'done' },
+]
+
+function Mark() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden>
+      <rect width="32" height="32" rx="8" fill="#fff" />
+      <path d="M8 22h16" stroke="#000" strokeWidth="2.2" strokeLinecap="round" />
+      <path d="M9.5 18l4.5-5.5 3.5 3.5 5-6.5" fill="none" stroke="#000" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+type Theme = 'auto' | 'light' | 'dark'
+function readTheme(): Theme {
+  try {
+    const t = localStorage.getItem('pricelab-theme')
+    return t === 'light' || t === 'dark' ? t : 'auto'
+  } catch {
+    return 'auto'
+  }
+}
+function readHood(): boolean {
+  try {
+    return localStorage.getItem('pricelab-hood') === 'open'
+  } catch {
+    return false
+  }
+}
+
+export default function App() {
+  const [path, setPath] = useState(location.pathname)
+  const [state, setState] = useState<AppState | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+  const [theme, setTheme] = useState<Theme>(readTheme)
+  const [hood, setHood] = useState(readHood)
+  const [connectOpen, setConnectOpen] = useState(false)
+  const stepsRef = useRef<HTMLDivElement>(null)
+  const [bar, setBar] = useState<{ x: number; w: number } | null>(null)
+
+  const refresh = useCallback(() => {
+    api<AppState>('/api/state')
+      .then(setState)
+      .catch(() => setState({ connected: false } as AppState))
+  }, [])
+  useEffect(refresh, [refresh])
+  useEffect(() => {
+    const on = () => setPath(location.pathname)
+    window.addEventListener('popstate', on)
+    return () => window.removeEventListener('popstate', on)
+  }, [])
+  useEffect(() => {
+    const root = document.documentElement
+    if (theme === 'auto') delete root.dataset.theme
+    else root.dataset.theme = theme
+    try {
+      if (theme === 'auto') localStorage.removeItem('pricelab-theme')
+      else localStorage.setItem('pricelab-theme', theme)
+    } catch {
+      /* private mode */
+    }
+  }, [theme])
+  useEffect(() => {
+    try {
+      localStorage.setItem('pricelab-hood', hood ? 'open' : 'closed')
+    } catch {
+      /* private mode */
+    }
+  }, [hood])
+  // first visit with nothing connected: open the connect sheet
+  useEffect(() => {
+    if (state && !state.connected) setConnectOpen(true)
+  }, [state])
+
+  // the active-step underline slides between items
+  useLayoutEffect(() => {
+    const el = stepsRef.current?.querySelector<HTMLAnchorElement>('a.on')
+    const host = stepsRef.current
+    if (!el || !host) return setBar(null)
+    setBar({ x: el.offsetLeft, w: el.offsetWidth })
+  }, [path, state])
+
+  const go = useCallback((p: string) => {
+    history.pushState(null, '', p)
+    setPath(p.split('?')[0])
+    window.scrollTo({ top: 0 })
+  }, [])
+
+  const page =
+    path === '/workspace' ? <Workspace /> :
+    path === '/models' ? <Models /> :
+    path === '/replay' ? <Replay /> :
+    path === '/switch' ? <Switch /> :
+    path === '/billing' ? <Billing /> : <Margin />
+
+  const nav = (to: string, label: string, Icon: LucideIcon, done?: boolean) => (
+    <a
+      key={to}
+      href={to}
+      className={(path === to ? 'on ' : '') + (done ? 'done' : '')}
+      aria-current={path === to ? 'page' : undefined}
+      onClick={(e) => {
+        e.preventDefault()
+        go(to)
+      }}
+    >
+      <Icon size={15} strokeWidth={1.6} aria-hidden />
+      <span className="t">{label}</span>
+      {done && path !== to && <span className="dot" aria-label="done" />}
+    </a>
+  )
+
+  return (
+    <AppCtx.Provider value={{ state, refresh, go, toast: setToast, connect: () => setConnectOpen(true) }}>
+      <header className="gnav">
+        <div className="gnav-in">
+          <a className="brand" href="/" onClick={(e) => { e.preventDefault(); go('/') }}>
+            <Mark />
+            pricelab
+          </a>
+          <nav className="steps" ref={stepsRef} aria-label="steps">
+            {steps.map((s) => nav(s.path, s.label, s.icon, state ? s.done(state) : false))}
+            <span className="sep" aria-hidden />
+            {nav('/billing', 'Credits', Coins)}
+            {bar && <span className="bar" style={{ width: bar.w, transform: `translateX(${bar.x}px)` }} />}
+          </nav>
+          <div className="gnav-right">
+            <button className={'hood-toggle' + (hood ? ' on' : '')} onClick={() => setHood((h) => !h)} aria-pressed={hood}>
+              <Activity size={14} strokeWidth={1.8} aria-hidden />
+              <span className="hood-label">Under the hood</span>
+            </button>
+            {state?.connected ? (
+              <button className="acct-chip" onClick={() => setConnectOpen(true)} title="change the stripe sandbox">
+                <Logo kind="stripe" sm />
+                <span className="hood-label">{state.account?.name}</span>
+                <span className="mode">{state.mode === 'test' ? 'test' : 'sandbox'}</span>
+              </button>
+            ) : (
+              <button className="acct-chip connect" onClick={() => setConnectOpen(true)}>
+                Connect Stripe
+              </button>
+            )}
+            <div className="theme" role="group" aria-label="theme">
+              {(['auto', 'light', 'dark'] as Theme[]).map((t) => (
+                <button key={t} className={theme === t ? 'on' : ''} onClick={() => setTheme(t)}>
+                  {t}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </header>
+      <main className={'main' + (hood ? ' shift' : '')}>
+        {page}
+      </main>
+      <Hood open={hood} onClose={() => setHood(false)} />
+      {connectOpen && <Connect onClose={() => setConnectOpen(false)} />}
+      {toast && <Toast text={toast} onDone={() => setToast(null)} />}
+    </AppCtx.Provider>
+  )
+}
