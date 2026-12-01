@@ -1,14 +1,21 @@
 mod activity;
+mod api;
 mod config;
 mod db;
 mod margin;
 mod metronome;
+mod pricing;
+mod replay;
 mod rng;
 mod seed;
+mod selfbill;
 mod stripe;
+mod switch;
 mod sync;
 
 use anyhow::Result;
+use std::time::Duration;
+use tower_http::services::{ServeDir, ServeFile};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -16,41 +23,122 @@ async fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "pricelab=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "pricelab=info,tower_http=warn".into()),
         )
         .init();
     let cfg = config::Config::from_env()?;
     let db = db::Db::open(&cfg.db_path)?;
     let metronome = cfg.metronome_key.clone().map(metronome::Metronome::new);
+    let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
+    if cmd == "serve" {
+        return serve(cfg, db).await;
+    }
     let key = cfg
         .stripe_key
         .clone()
         .ok_or_else(|| anyhow::anyhow!("STRIPE_SECRET_KEY is missing. copy .env.example to .env and add a sandbox secret key"))?;
     let st = stripe::Stripe::new(key, cfg.stripe_account.clone())?;
-    match std::env::args().nth(1).as_deref().unwrap_or("sync") {
+    match cmd.as_str() {
         "seed" => {
             let say: seed::Progress = std::sync::Arc::new(|line: String| println!("{line}"));
             seed::run(st.clone(), db.clone(), metronome, say).await?;
-            report(&st, &cfg, &db).await
+            println!("seed: reading it back the way the app will");
+            let snap = sync::run(&st, &cfg, &db).await?;
+            let a = margin::analyse(&snap, &db)?;
+            db.put("analysis", &a)?;
+            println!(
+                "seed: {} customers, ${:.0} billed, ${:.0} ai cost, {}% gross margin, {} losing money",
+                a.totals.customers,
+                a.totals.billed_cents as f64 / 100.0,
+                a.totals.cost_cents as f64 / 100.0,
+                a.totals.margin_pct,
+                a.totals.loss_customers
+            );
+            Ok(())
         }
-        "sync" => report(&st, &cfg, &db).await,
-        other => anyhow::bail!("unknown command {other}. use: seed | sync"),
+        "sync" => {
+            let snap = sync::run(&st, &cfg, &db).await?;
+            let a = margin::analyse(&snap, &db)?;
+            db.put("analysis", &a)?;
+            println!("{}", serde_json::to_string_pretty(&a.totals)?);
+            Ok(())
+        }
+        "mirror" => {
+            let m = metronome.ok_or_else(|| anyhow::anyhow!("set METRONOME_API_KEY first"))?;
+            let costs = db.costs_raw(chrono::Utc::now().timestamp() - 30 * 86_400)?;
+            let n = seed::mirror_to_metronome(&m, &costs, chrono::Utc::now().timestamp()).await?;
+            println!("mirrored {n} cost events into the metronome cost ledger");
+            Ok(())
+        }
+        other => anyhow::bail!("unknown command {other}. use: serve | seed | sync | mirror"),
     }
 }
 
-/// read stripe back and print the margin picture
-async fn report(st: &stripe::Stripe, cfg: &config::Config, db: &db::Db) -> Result<()> {
-    let snap = sync::run(st, cfg, db).await?;
-    let a = margin::analyse(&snap, db)?;
-    db.put("analysis", &a)?;
-    println!(
-        "{} customers, ${:.0} billed, ${:.0} ai cost, {}% gross margin, {} losing money. {}",
-        a.totals.customers,
-        a.totals.billed_cents as f64 / 100.0,
-        a.totals.cost_cents as f64 / 100.0,
-        a.totals.margin_pct,
-        a.totals.loss_customers,
-        a.alarm.headline
-    );
+async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
+    let mut workspaces = std::collections::HashMap::new();
+    let mut billing = None;
+    // visitor workspaces do not survive a restart: their keys were only in memory
+    let ws_dir = std::path::Path::new(&cfg.db_path).parent().map(|p| p.join("ws"));
+    if let Some(dir) = ws_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let default_ws = match &cfg.stripe_key {
+        Some(_) => match api::make_ws(api::DEFAULT_WS, cfg.clone(), db.clone(), false).await {
+            Ok(ws) => Some(ws),
+            Err(e) => {
+                tracing::error!("STRIPE_SECRET_KEY did not work ({e:#}). starting empty, connect from the ui");
+                None
+            }
+        },
+        None => None,
+    };
+    if let Some(ws) = default_ws {
+        billing = Some((ws.st.clone(), db.clone()));
+        if cfg.self_billing {
+            let name = ws.account["settings"]["dashboard"]["display_name"].as_str().unwrap_or("default").to_string();
+            if let Err(e) = selfbill::ensure(&ws.st, &cfg, &db, api::DEFAULT_WS, &name).await {
+                tracing::warn!("pricelab self billing not ready: {e:#}");
+            }
+        }
+        workspaces.insert(api::DEFAULT_WS.to_string(), std::sync::Arc::new(ws));
+    } else {
+        tracing::info!("no default workspace: people connect their own sandbox from the ui");
+    }
+    let app = api::App {
+        base: cfg.clone(),
+        workspaces: std::sync::Arc::new(std::sync::RwLock::new(workspaces)),
+        billing,
+    };
+    // weekly margin check
+    let weekly = app.clone();
+    tokio::spawn(async move {
+        loop {
+            let all: Vec<_> = weekly.workspaces.read().unwrap().values().cloned().collect();
+            for ws in all {
+                let stale = ws
+                    .db
+                    .get::<sync::Snapshot>("snapshot")
+                    .ok()
+                    .flatten()
+                    .map(|s| chrono::Utc::now().timestamp() - s.synced_at > 7 * 86_400)
+                    .unwrap_or(false);
+                if stale {
+                    match api::do_sync(&weekly, &ws).await {
+                        Ok(a) => tracing::info!("weekly margin check for {}: {}", ws.id, a.alarm.headline),
+                        Err(e) => tracing::warn!("weekly margin check failed for {}: {e:#}", ws.id),
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+        }
+    });
+    let index = format!("{}/index.html", cfg.web_dir);
+    let router = api::router(app)
+        .fallback_service(ServeDir::new(&cfg.web_dir).fallback(ServeFile::new(index)));
+    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let addr = format!("{host}:{}", cfg.port);
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    tracing::info!("pricelab on http://{addr}");
+    axum::serve(listener, router).await?;
     Ok(())
 }
