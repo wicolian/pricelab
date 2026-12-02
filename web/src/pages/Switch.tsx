@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, ApiError, type AnalysisResponse, type Proposals, type Replay, type SwitchRun } from '../api'
+import { api, ApiError, type AnalysisResponse, type AuthStatus, type Proposals, type Replay, type SwitchRun } from '../api'
 import { useApp } from '../App'
-import { ArrowRightLeft, ExternalLink, Info } from 'lucide-react'
+import { ArrowRightLeft, Check, ExternalLink, Info, ShieldCheck } from 'lucide-react'
 import { Count, day, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
 
-type PlanRow = { id: string; name: string; plan_name: string; old: number; next: number; capped: number | null; margin_after: number; movable: boolean; scheduled: boolean }
+const count = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
+
+type Hold = { summary: string; until: string | null; channel: string; link: string | null; fictional: boolean; kind: string }
+type PlanRow = { id: string; name: string; plan_name: string; old: number; next: number; capped: number | null; margin_after: number; movable: boolean; scheduled: boolean; hold: Hold | null }
 type Plan = { rows: PlanRow[]; stale: boolean }
 
 export default function Switch() {
@@ -26,6 +29,9 @@ export default function Switch() {
   const [err, setErr] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [planning, setPlanning] = useState(false)
+  // write access: a read-only stripe sign-in asks once, with the exact list of what the switch creates
+  const [consent, setConsent] = useState<AuthStatus['consent'] | null>(null)
+  const [needsCard, setNeedsCard] = useState(false)
   const run = data?.run
   const p = data?.p
   const r = data?.r
@@ -52,7 +58,7 @@ export default function Switch() {
   const plan = useLoad(() => (m && r?.status === 'done' ? api<Plan>(`/api/switch/plan?model=${m}`) : Promise.resolve(null)), [m, r?.status, state?.account?.id])
   const losing = useMemo(() => new Set((a?.customers ?? []).filter((c) => c.loss).map((c) => c.id)), [a])
   const rows = useMemo(
-    () => (plan.data?.rows ?? []).map((row) => ({ ...row, loss: losing.has(row.id) })),
+    () => (plan.data?.rows ?? []).map((row) => ({ ...row, loss: losing.has(row.id), movable: row.movable && !row.hold })),
     [plan.data, losing],
   )
 
@@ -65,6 +71,15 @@ export default function Switch() {
       setData((d) => (d ? { ...d, run: v } : d))
       window.scrollTo({ top: 0 })
     } catch (e) {
+      if (e instanceof ApiError && e.code === 'needs_write') {
+        const a = await api<AuthStatus>('/api/auth').catch(() => null)
+        setConsent(a?.consent ?? [])
+        return
+      }
+      if (e instanceof ApiError && e.code === 'needs_card') {
+        setNeedsCard(true)
+        return
+      }
       setErr((e as Error).message)
     }
   }
@@ -334,8 +349,25 @@ export default function Switch() {
                       {x.plan_name}
                       {x.loss ? ', losing money' : ''}
                       {x.scheduled ? ', already scheduled' : ''}
-                      {!x.movable ? ', several items, move by hand' : ''}
+                      {!x.movable && !x.hold ? ', several items, move by hand' : ''}
                     </span>
+                    {x.hold && (
+                      <span className="hold">
+                        <span className="tag warn">Held</span>
+                        <span>
+                          {x.hold.summary}
+                          {x.hold.until ? ` Until ${x.hold.until}.` : ''} Per{' '}
+                          {x.hold.link ? (
+                            <a className="link" href={x.hold.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+                              #{x.hold.channel}
+                            </a>
+                          ) : (
+                            `#${x.hold.channel}`
+                          )}
+                          {x.hold.fictional ? ' (fictional example)' : ''}.
+                        </span>
+                      </span>
+                    )}
                   </td>
                   <td className="r num">{usd(x.old, 0)}</td>
                   <td className="r num">{usd(x.next, 0)}</td>
@@ -352,11 +384,11 @@ export default function Switch() {
         <div className="action-bar-in">
           <div className="action-bar-text">
             <div style={{ fontWeight: 600 }}>
-              {picked.length ? `${picked.length} customers to ${modelObj ? modelObj.name.charAt(0).toLowerCase() + modelObj.name.slice(1) : ''}` : 'Pick at least one customer'}
+              {picked.length ? `${count(picked.length, 'customer')} to ${modelObj ? modelObj.name.charAt(0).toLowerCase() + modelObj.name.slice(1) : ''}` : 'Pick at least one customer'}
             </div>
             <div className="sub">
-              Stripe gets {tiers.length} products, {prices} prices{m === 'credits' ? ', 1 meter' : ''}, {picked.length} schedules
-              {ramps ? `, ${ramps} credit grants` : ''}, 1 test clock{state?.metronome ? '. Metronome gets a rate card.' : '.'}
+              Stripe gets {count(tiers.length, 'product')}, {count(prices, 'price')}{m === 'credits' ? ', 1 meter' : ''}, {count(picked.length, 'schedule')}
+              {ramps ? `, ${count(ramps, 'credit grant')}` : ''}, 1 test clock{state?.metronome ? '. Metronome gets a rate card.' : '.'}
             </div>
           </div>
           {state?.demo ? (
@@ -379,6 +411,58 @@ export default function Switch() {
           )}
         </div>
       </div>
+      {needsCard && (
+        <div className="scrim" onClick={() => setNeedsCard(false)}>
+          <div className="sheet-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-labelledby="card-h">
+            <h2 id="card-h">Add a card first</h2>
+            <p>
+              On a live account, pricelab charges 5% of the extra revenue the switch brings in, measured from your real invoices, for 12 months. Nothing is charged
+              if revenue does not go up. Add a card, then come back and press Switch.
+            </p>
+            <div className="sheet-actions">
+              <button className="btn plain" onClick={() => setNeedsCard(false)}>
+                Not now
+              </button>
+              <button className="btn primary big" onClick={() => go('/bill')}>
+                Add a card
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {consent && (
+        <div className="scrim" onClick={() => setConsent(null)}>
+          <div className="sheet-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-labelledby="consent-h">
+            <div className="consent-mark" aria-hidden>
+              <ShieldCheck size={22} strokeWidth={1.6} />
+            </div>
+            <h2 id="consent-h">Allow pricelab to change your Stripe account</h2>
+            <p>You signed in read only. To move {picked.length} {picked.length === 1 ? 'customer' : 'customers'}, Stripe asks you once to give pricelab write access. This is all it does with it:</p>
+            <ul className="consent-list">
+              {consent.map((c) => (
+                <li key={c.title}>
+                  <Check size={16} strokeWidth={1.8} aria-hidden />
+                  <div>
+                    <b>{c.title}</b>
+                    <span>{c.detail}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <div className="sheet-actions">
+              <span className="sub">You can remove access any time in Stripe under Installed apps.</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn plain" onClick={() => setConsent(null)}>
+                  Cancel
+                </button>
+                <a className="btn primary big" href={`/auth/stripe/start?app=switch`}>
+                  Continue to Stripe
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }

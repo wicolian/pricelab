@@ -598,7 +598,10 @@ async fn ask_llm(
         add 1 to 2 risks. the headline is a one-line pitch of the idea in under 12 words, never just the model name. \
         then recommend one model for this business in 2 sentences. judge it like a founder: it must stop the loss-making accounts \
         while changing as few normal customers' bills as possible. a model that raises most bills is a churn risk, \
-        say so and do not recommend it just because its margin is highest.",
+        say so and do not recommend it just because its margin is highest. \
+        finance notes from slack (sources s1, s2 and so on) can say a customer has a price lock, a custom deal, a discount, \
+        an exception or a renewal date. when a model would change the bill of such a customer before that date, say so in one \
+        claim with that source, for example 'skip acme for now: they have a price lock until march, per #finance'.",
         ids = ids.join(", "),
         context = if with_context {
             "explain against the business's own words: what the pricing page promises for the plan that loses most \

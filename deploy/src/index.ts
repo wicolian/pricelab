@@ -7,6 +7,13 @@ interface Env {
   OPENAI_DEMO_KEY?: string;
   METRONOME_DEMO_KEY?: string;
   STRIPE_DEMO_WEBHOOK_SECRET?: string;
+  // continue with stripe, slack and the licence check. optional: without them those features say they are not set up
+  PRICELAB_TOKEN_KEY?: string;
+  PRICELAB_LICENCE?: string;
+  PRICELAB_STRIPE_READER_APP_URL?: string;
+  PRICELAB_STRIPE_SWITCH_APP_URL?: string;
+  PRICELAB_SLACK_CLIENT_ID?: string;
+  PRICELAB_SLACK_CLIENT_SECRET?: string;
   // set by the deploy workflow, so every deploy starts a fresh container on the new image
   DEPLOY_ID?: string;
 }
@@ -32,6 +39,12 @@ export class AppContainer extends Container<Env> {
       ...secret('OPENAI_API_KEY', env.OPENAI_DEMO_KEY),
       ...secret('METRONOME_API_KEY', env.METRONOME_DEMO_KEY),
       ...secret('STRIPE_WEBHOOK_SECRET', env.STRIPE_DEMO_WEBHOOK_SECRET),
+      ...secret('PRICELAB_TOKEN_KEY', env.PRICELAB_TOKEN_KEY),
+      ...secret('PRICELAB_LICENCE', env.PRICELAB_LICENCE),
+      ...secret('PRICELAB_STRIPE_READER_APP_URL', env.PRICELAB_STRIPE_READER_APP_URL),
+      ...secret('PRICELAB_STRIPE_SWITCH_APP_URL', env.PRICELAB_STRIPE_SWITCH_APP_URL),
+      ...secret('PRICELAB_SLACK_CLIENT_ID', env.PRICELAB_SLACK_CLIENT_ID),
+      ...secret('PRICELAB_SLACK_CLIENT_SECRET', env.PRICELAB_SLACK_CLIENT_SECRET),
     };
   }
 }

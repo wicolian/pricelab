@@ -23,6 +23,11 @@ pub struct Config {
     pub shared_llm: bool,
     /// a public demo: the server's own workspace is look-only, visitors run things on their own keys
     pub default_readonly: bool,
+    /// signed in with Stripe: "reader" (read permissions) or "switch" (can also write)
+    pub oauth_app: Option<String>,
+    /// a live Stripe account and the licence that covers it. never set from env
+    pub live_account: Option<String>,
+    pub licence: Option<crate::licence::Licence>,
 }
 
 fn env(k: &str) -> Option<String> {
@@ -53,6 +58,9 @@ impl Config {
             self_billing: env("PRICELAB_SELF_BILLING").map(|v| v != "off").unwrap_or(true),
             shared_llm: env("PRICELAB_SHARED_LLM").map(|v| v == "on").unwrap_or(false),
             default_readonly: env("PRICELAB_DEFAULT_READONLY").map(|v| v == "on").unwrap_or(false),
+            oauth_app: None,
+            live_account: None,
+            licence: None,
         })
     }
 

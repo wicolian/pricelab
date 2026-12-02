@@ -234,20 +234,95 @@ export type SwitchRun = {
   error: string | null
 }
 
-export type Billing = {
-  enabled: boolean
+/** one stripe invoice behind a recovered-revenue number */
+export type BillInvoice = { id: string; url: string; cents: number }
+export type BillLine = {
   customer: string
-  granted: number
-  used_this_period: number
-  available: number
+  name: string
+  baseline_cents: number
+  new_cents: number
+  recovered_cents: number
+  invoices: BillInvoice[]
+  simulated: boolean
+}
+export type BillMonth = { month: string; lines: BillLine[]; recovered_cents: number; counted_cents: number; fee_cents: number; capped: boolean; reported: boolean }
+export type Moved = { customer: string; name: string; baseline_cents: number; currency: string; moved_at: number; run_id: string; simulated: boolean }
+export type OwnInvoice = {
+  id: string
+  number: string | null
+  status: string
+  total: number
+  currency: string
   period_start: number
   period_end: number
-  auto: { enabled: boolean; threshold: number; pack: number }
-  has_card: boolean
-  alert: string | null
-  ledger: { at: number; kind: string; credits: number; label: string; object: string }[]
-  recent_usage: [number, number, string][]
-  price_per_credit_cents: number
+  url: string | null
+  pdf: string | null
+  tax: number | null
+  lines: { description: string; amount: number; quantity: number | null }[] | null
+}
+export type Bill = {
+  demo: boolean
+  live: boolean
+  sandbox: boolean
+  billed_by: string
+  fee_pct: number
+  cap_cents: number
+  months_covered: number
+  moved: Moved[]
+  months: BillMonth[]
+  state: {
+    has_card: boolean
+    card: string | null
+    currency: string | null
+    status: string | null
+    test_clock: boolean
+    reported: [string, number, string, number][]
+    customer_url: string
+    subscription_url: string | null
+    meter_url: string
+  } | null
+  invoices: OwnInvoice[]
+  next: { total: number; currency: string; period_end: number } | null
+  local: { currency: string; per_usd: number; label: string }[]
+  tax: boolean
+}
+
+export type AuthStatus = {
+  stripe_sign_in: boolean
+  switch_app: boolean
+  signed_in: { account: string; email: string | null; name: string | null; livemode: boolean; app: string } | null
+  consent: { title: string; detail: string }[]
+  licence: { ok: boolean; licensee?: string; expires_at?: number; error?: string } | null
+}
+
+export type PublicPricing = {
+  fee_pct: number
+  cap_cents: number
+  months: number
+  enterprise: { monthly_cents: number; annual_cents: number; monthly?: string; annual?: string } | null
+  stripe_sign_in: boolean
+}
+
+export type FinanceNote = {
+  id: string
+  kind: string
+  customer_id: string | null
+  customer: string
+  summary: string
+  until: string | null
+  channel: string
+  link: string | null
+  fictional: boolean
+  edited: boolean
+}
+export type FinanceData = {
+  demo: boolean
+  live: boolean
+  slack_ready: boolean
+  connected: { team: string; channels: [string, string][]; read_at: number | null } | null
+  notes: FinanceNote[]
+  has_ai: boolean
+  scopes: string
 }
 
 export type AppState = {
@@ -320,9 +395,12 @@ export type WorkspaceInfo = {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  /** not_connected, needs_write (ask for write access), needs_card (add a card on your bill), error */
+  code: string
+  constructor(status: number, message: string, code = 'error') {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
@@ -340,8 +418,8 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
     throw new ApiError(res.status, 'The pricelab server sent something that is not JSON. Is it running?')
   }
   if (!res.ok) {
-    const msg = (data as { error?: string } | null)?.error ?? `request failed (${res.status})`
-    throw new ApiError(res.status, msg)
+    const body = data as { error?: string; code?: string } | null
+    throw new ApiError(res.status, body?.error ?? `request failed (${res.status})`, body?.code)
   }
   return data as T
 }

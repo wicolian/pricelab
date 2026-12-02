@@ -11,7 +11,9 @@ const BASE: &str = "https://api.stripe.com";
 #[derive(Clone)]
 pub struct Stripe {
     http: reqwest::Client,
-    key: String,
+    /// shared by every clone, so a refreshed oauth token reaches them all
+    key: std::sync::Arc<std::sync::RwLock<String>>,
+    live: bool,
     /// optional connected account (a platform reading a merchant account)
     account: Option<String>,
     /// why the next calls happen, shown in the under the hood panel
@@ -59,16 +61,30 @@ impl std::error::Error for StripeError {}
 
 impl Stripe {
     pub fn new(key: String, account: Option<String>) -> Result<Self> {
-        if key.starts_with("sk_live") || key.starts_with("rk_live") || key.contains("_live_") {
+        if is_live_key(&key) {
             bail!("pricelab only runs on sandbox or test keys. Got a live key, refusing to start");
         }
+        Self::build(key, account, false)
+    }
+
+    /// a client for a live account. it needs a verified licence that covers the account,
+    /// so no code path can read live data without going through the licence check
+    pub fn live(key: String, account: &str, licence: &crate::licence::Licence) -> Result<Self> {
+        if !licence.covers(account) {
+            bail!("{}", crate::licence::LicenceError::OtherAccount(account.to_string()));
+        }
+        Self::build(key, None, true)
+    }
+
+    fn build(key: String, account: Option<String>, live: bool) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .user_agent("pricelab/0.1")
             .build()?;
         Ok(Self {
             http,
-            key,
+            key: std::sync::Arc::new(std::sync::RwLock::new(key)),
+            live,
             account,
             purpose: std::sync::Arc::from(""),
             owner: std::sync::Arc::from(""),
@@ -100,8 +116,19 @@ impl Stripe {
         self
     }
 
+    /// swap in a refreshed oauth access token; every clone of this client uses it from now on
+    pub fn set_key(&self, key: String) {
+        *self.key.write().unwrap() = key;
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
     pub fn key_mode(&self) -> &'static str {
-        if self.key.contains("_test_") {
+        if self.live {
+            "live"
+        } else if self.key.read().unwrap().contains("_test_") {
             "test"
         } else {
             "unknown"
@@ -138,7 +165,7 @@ impl Stripe {
             let mut req = self
                 .http
                 .request(method.clone(), &url)
-                .basic_auth(&self.key, Some(""))
+                .bearer_auth(self.key.read().unwrap().as_str())
                 .header("Stripe-Version", API_VERSION);
             if let Some(acct) = &self.account {
                 req = req.header("Stripe-Account", acct);
@@ -224,11 +251,15 @@ impl Stripe {
     pub fn dashboard_url(&self, path: &str) -> String {
         let p = path.trim_start_matches('/');
         if self.acct.is_empty() {
-            format!("https://dashboard.stripe.com/test/{p}")
+            format!("https://dashboard.stripe.com/{}{p}", if self.live { "" } else { "test/" })
         } else {
-            format!("https://dashboard.stripe.com/{}/test/{p}", self.acct)
+            format!("https://dashboard.stripe.com/{}/{}{p}", self.acct, if self.live { "" } else { "test/" })
         }
     }
+}
+
+pub fn is_live_key(key: &str) -> bool {
+    key.starts_with("sk_live") || key.starts_with("rk_live") || key.contains("_live_")
 }
 
 /// read an i64 from a json field that may be missing

@@ -203,6 +203,13 @@ pub fn build(snap: &Snapshot, a: &Analysis, stats: &[PlanStats], ctx: Option<&Co
             }
         }
     }
+    // finance notes from slack: deals and price locks the pricing must respect
+    if let Some(ctx) = ctx {
+        for (i, n) in ctx.finance.iter().enumerate() {
+            let until = n.until.as_deref().map(|u| format!(" until {u}")).unwrap_or_default();
+            add(&format!("s{}", i + 1), format!("{} ({}{}): {}", n.customer, n.kind.replace('_', " "), until, n.summary));
+        }
+    }
     // the proposal itself
     for m in models {
         for tier in &m.tiers {
@@ -241,6 +248,9 @@ pub fn build(snap: &Snapshot, a: &Analysis, stats: &[PlanStats], ctx: Option<&Co
     if let Some(ctx) = ctx {
         for c in &ctx.competitors {
             src(&c.id, "competitor", c.name.clone(), Some(c.url.clone()), c.fictional);
+        }
+        for (i, n) in ctx.finance.iter().enumerate() {
+            src(&format!("s{}", i + 1), "slack", format!("#{}", n.channel), n.link.clone(), n.fictional);
         }
     }
     f

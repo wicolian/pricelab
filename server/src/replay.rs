@@ -142,7 +142,10 @@ async fn ensure_shadow_prices(st: &Stripe, p: &Proposals) -> Result<BTreeMap<Str
 
 pub type Shared = Arc<Mutex<Replay>>;
 
-pub async fn run(st: Stripe, snap: Snapshot, p: Proposals, state: Shared) -> Result<Replay> {
+/// `detached`: the previews run in pricelab's own sandbox, not in the account being replayed
+/// (a live or read-only connection). stripe then prices each month for a customer described by
+/// country and currency instead of the real customer id, and account-specific coupons are left out
+pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state: Shared) -> Result<Replay> {
     let t0 = std::time::Instant::now();
     let shadow = ensure_shadow_prices(&st.why("Replay: licensed twin prices so Stripe can price past months"), &p).await?;
     let nw = snap.windows.len();
@@ -175,7 +178,15 @@ pub async fn run(st: Stripe, snap: Snapshot, p: Proposals, state: Shared) -> Res
                 let st = st.why(format!("Replay: {} in {}, priced as {}", c.name, snap_ref.windows[wi].label, m.name.to_lowercase()));
                 let tier = m.tier_for(&c.plan).context("Model has no tiers")?;
                 let usage = &c.months[wi].usage;
-                let mut f = Form::new().set("customer", &c.id).set("currency", &c.currency);
+                let mut f = if detached {
+                    let mut f = Form::new().set("currency", &c.currency).set("customer_details[tax_exempt]", "none");
+                    if !c.country.is_empty() {
+                        f.push("customer_details[address][country]", &c.country);
+                    }
+                    f
+                } else {
+                    Form::new().set("customer", &c.id).set("currency", &c.currency)
+                };
                 let mut n = 0;
                 for comp in &tier.components {
                     let q = m.quantity(comp, c.seats, usage);
@@ -187,7 +198,7 @@ pub async fn run(st: Stripe, snap: Snapshot, p: Proposals, state: Shared) -> Res
                     f.push(format!("subscription_details[items][{n}][quantity]"), q as i64);
                     n += 1;
                 }
-                if let Some(coupon) = &c.discount_coupon {
+                if let Some(coupon) = c.discount_coupon.as_ref().filter(|_| !detached) {
                     f.push("discounts[0][coupon]", coupon);
                 }
                 let (total, id) = if n == 0 {

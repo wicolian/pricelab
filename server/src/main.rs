@@ -6,6 +6,7 @@ mod db;
 mod explain;
 mod fetch;
 mod init;
+mod licence;
 mod llm;
 mod margin;
 mod metronome;
@@ -14,7 +15,12 @@ mod pricing;
 mod replay;
 mod rng;
 mod seed;
-mod selfbill;
+mod enterprise;
+mod finance;
+mod oauth;
+mod outcome;
+mod vault;
+mod webhook;
 mod sources;
 mod stripe;
 mod switch;
@@ -54,6 +60,30 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if cmd == "licence" {
+        // pricelab licence [acct_id]: what this server's licence allows, checked the same way the server does
+        let account = std::env::args().nth(2).unwrap_or_default();
+        let now = chrono::Utc::now().timestamp();
+        let res = match licence::configured() {
+            None => Err(licence::LicenceError::Missing),
+            Some(t) => licence::verify(&t, now).and_then(|l| if account.is_empty() || l.covers(&account) { Ok(l) } else { Err(licence::LicenceError::OtherAccount(account.clone())) }),
+        };
+        match res {
+            Ok(l) => println!(
+                "licence {} for {}: plan {}, accounts {}, valid until {}",
+                l.id,
+                l.licensee,
+                l.plan,
+                l.accounts.join(", "),
+                chrono::DateTime::from_timestamp(l.expires_at, 0).map(|d| d.format("%-d %b %Y").to_string()).unwrap_or_default()
+            ),
+            Err(e) => {
+                eprintln!("{e}.");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     let db = db::Db::open(&cfg.db_path)?;
     let metronome = cfg.metronome_key.clone().map(metronome::Metronome::new);
     if cmd == "serve" {
@@ -89,6 +119,16 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&a.totals)?);
             Ok(())
         }
+        "enterprise" => {
+            // the enterprise payment links in stripe, and its contract terms in metronome
+            let links = enterprise::links(&st, &db).await?;
+            println!("payment links: monthly {} annual {}", links["monthly"].as_str().unwrap_or(""), links["annual"].as_str().unwrap_or(""));
+            if let Some(m) = metronome {
+                let v = enterprise::metronome_setup(&m).await?;
+                println!("metronome: rate card {} contract {} for {}", v["rate_card"]["rate_card_id"].as_str().unwrap_or(""), v["contract_id"].as_str().unwrap_or(""), v["customer_id"].as_str().unwrap_or(""));
+            }
+            Ok(())
+        }
         "mirror" => {
             let m = metronome.ok_or_else(|| anyhow::anyhow!("set METRONOME_API_KEY first"))?;
             let costs = db.costs_raw(chrono::Utc::now().timestamp() - 30 * 86_400)?;
@@ -96,7 +136,7 @@ async fn main() -> Result<()> {
             println!("mirrored {n} cost events into the metronome cost ledger");
             Ok(())
         }
-        other => anyhow::bail!("unknown command {other}. use: serve | init | seed | sync | mirror"),
+        other => anyhow::bail!("unknown command {other}. use: serve | init | licence | seed | sync | mirror | enterprise"),
     }
 }
 
@@ -127,22 +167,35 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
     if let Some(ws) = default_ws {
         if !cfg.default_readonly {
             billing = Some((ws.st.clone(), db.clone()));
-            if cfg.self_billing {
-                let name = ws.account["settings"]["dashboard"]["display_name"].as_str().unwrap_or("default").to_string();
-                if let Err(e) = selfbill::ensure(&ws.st, &cfg, &db, api::DEFAULT_WS, &name).await {
-                    tracing::warn!("pricelab self billing not ready: {e:#}");
-                }
-            }
         }
         workspaces.insert(api::DEFAULT_WS.to_string(), std::sync::Arc::new(ws));
     } else {
         tracing::info!("no default workspace: people connect their own sandbox from the ui");
     }
+    let data = std::path::Path::new(&cfg.db_path).parent().map(|p| p.display().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| ".".into());
+    let vault = vault::Vault::from_env().map(std::sync::Arc::new);
+    let oauth = oauth::Setup::from_env();
+    if !oauth.ready(vault.is_some()) {
+        tracing::info!("Continue with Stripe is off: set PRICELAB_TOKEN_KEY and PRICELAB_STRIPE_READER_APP_URL to turn it on");
+    }
+    // on the public demo the server's own account is look-only, so it is never where visitors are billed
     let app = api::App {
         base: cfg.clone(),
         workspaces: std::sync::Arc::new(std::sync::RwLock::new(workspaces)),
         billing,
+        accounts: db::Db::open(&format!("{data}/accounts.db"))?,
+        vault,
+        oauth,
+        slack: finance::Setup::from_env(),
     };
+    // keep signed-in Stripe connections fresh (access tokens last an hour)
+    let refresher = app.clone();
+    tokio::spawn(async move {
+        loop {
+            api::refresh_tokens(&refresher).await;
+            tokio::time::sleep(Duration::from_secs(300)).await;
+        }
+    });
     // the public demo builds its results once at start, so visitors never wait or spend
     if cfg.default_readonly {
         if let Some(ws) = app.workspaces.read().unwrap().get(api::DEFAULT_WS).cloned() {

@@ -436,7 +436,7 @@ table.ledger { width: 100%; border-collapse: collapse; font-size: 14px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }
-@media (max-width: 1480px) { .hood-toggle .hood-label { display: none; } .hood-toggle { padding: 0 8px; } }
+@media (max-width: 1480px) { .hood-toggle .hood-label, .acct-chip .hood-label { display: none; } .hood-toggle { padding: 0 8px; } }
 @media (max-width: 1024px) {
   .grid-3, .grid-2 { grid-template-columns: 1fr; }
   .figures { grid-template-columns: repeat(2, 1fr); }
@@ -636,3 +636,62 @@ tr.appear { animation: print var(--std) var(--ease-out) both; }
   .bench th:nth-child(3), .bench td:nth-child(3), .bench th:nth-child(5), .bench td:nth-child(5) { display: none; }
   .bench .per { display: block; font-size: 12px; color: var(--ink-3); font-weight: 400; }
 }
+
+/* continue with stripe: the first choice in the connect sheet */
+.oauth-box { display: flex; flex-direction: column; gap: 10px; }
+.oauth-box .hint { font-size: 12px; color: var(--ink-3); }
+.btn.stripe-btn { width: 100%; background: var(--ink); border-color: var(--ink); color: var(--canvas); text-decoration: none; }
+.btn.stripe-btn:hover { background: var(--ink-2); }
+.btn.stripe-btn .logo-mark { background: transparent; }
+.btn.disabled, a.btn[aria-disabled='true'] { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
+.or { display: flex; align-items: center; gap: 12px; margin: 24px 0 20px; color: var(--ink-3); font-size: 13px; }
+.or::before, .or::after { content: ''; flex: 1; border-top: 1px solid var(--hairline); }
+
+/* pricing: three plans, the middle one is the default path */
+.plan-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 40px; align-items: stretch; }
+.plan-card { padding: 28px; display: flex; flex-direction: column; }
+.plan-card.on { box-shadow: inset 0 0 0 1.5px var(--blue); }
+.plan-name { font-weight: 600; font-size: 15px; }
+.plan-price { font: 600 40px/1.1 var(--display); letter-spacing: -0.035em; margin-top: 14px; font-variant-numeric: tabular-nums; }
+.plan-price .unit { font: 400 15px var(--sans); letter-spacing: 0; color: var(--ink-3); }
+.plan-blurb { margin: 10px 0 20px; font-size: 14px; min-height: 40px; }
+.plan-action { margin-bottom: 24px; }
+.plan-action > .btn { width: 100%; }
+.plan-items { list-style: none; margin: 0; padding: 20px 0 0; border-top: 1px solid var(--hairline-2); display: flex; flex-direction: column; gap: 12px; font-size: 14px; color: var(--ink-2); }
+.plan-items li { display: flex; gap: 10px; align-items: flex-start; }
+.plan-items svg { flex: none; margin-top: 2px; color: var(--gain); }
+
+/* consent: exactly what write access is used for */
+.consent-mark { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--blue-wash); color: var(--blue); margin-bottom: 16px; }
+.consent-list { list-style: none; margin: 0 0 28px; padding: 0; border: 1px solid var(--hairline); border-radius: 14px; }
+.consent-list li { display: flex; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--hairline-2); }
+.consent-list li:last-child { border-bottom: 0; }
+.consent-list svg { flex: none; margin-top: 2px; color: var(--gain); }
+.consent-list b { display: block; font-size: 14px; }
+.consent-list span { display: block; font-size: 13px; color: var(--ink-3); margin-top: 2px; line-height: 1.45; }
+
+/* a customer the switch leaves alone, with the finance note that says why */
+.ledger .hold { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; font-weight: 400; font-size: 13px; color: var(--ink-2); max-width: 520px; }
+.ledger .hold .tag { flex: none; }
+
+/* finance notes: editable cells */
+.ledger.notes td { vertical-align: top; }
+.ledger.notes select, .ledger.notes input[type='text'], .ledger.notes input[type='date'] { height: 36px; border-radius: 10px; border: 1px solid var(--field); background: var(--sheet); color: var(--ink); padding: 0 10px; font: 14px var(--sans); width: 100%; min-width: 0; }
+.ledger.notes select:focus, .ledger.notes input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 4px var(--blue-wash); }
+.ledger.notes .tag { display: inline-flex; }
+
+@media (max-width: 1024px) {
+  .plan-grid { grid-template-columns: 1fr; }
+  .plan-blurb { min-height: 0; }
+}
+@media (max-width: 760px) {
+  .plan-price { font-size: 32px; }
+  .sheet-modal { padding: 24px 20px; }
+  .sheet-actions { flex-wrap: wrap; }
+}
+
+.steps a .t { white-space: nowrap; }
+
+/* the closed under-the-hood panel sits off screen to the right: never let it widen the page */
+body { overflow-x: clip; }
+.fee-note { display: block; margin-top: 14px; font-size: 13px; color: var(--ink-2); }
