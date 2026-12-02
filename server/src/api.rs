@@ -3,7 +3,7 @@
 //! sheet. visitor keys live only in this process's memory, never on disk.
 
 use crate::{
-    alert, emails, local,
+    alert, emails, local, reset,
     config::Config,
     context::{self, Context},
     db::{CostEvent, Db},
@@ -201,6 +201,8 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/api/state", get(state))
         .route("/api/local-prices", get(local_prices))
+        .route("/api/owner/demo", get(owner_demo))
+        .route("/api/owner/demo/reset", post(owner_reset))
         .route("/api/alert", get(alert_status).post(alert_save).delete(alert_remove))
         .route("/api/alert/test", post(alert_test))
         .route("/api/mcp", get(mcp_status))
@@ -2011,6 +2013,97 @@ fn mcp_ws(app: &App, token: &str) -> Option<Arc<Ws>> {
 
 fn mcp_url(app: &App, token: &str) -> String {
     format!("{}/mcp/{token}", app.base.public_url.trim_end_matches('/'))
+}
+
+/// the owner's token, from `Authorization: Bearer`. with no token on the server the owner
+/// routes do not exist (404); a wrong token gets 401
+fn owner(headers: &HeaderMap) -> Result<(), ApiError> {
+    if !reset::enabled() {
+        return Err(bad(StatusCode::NOT_FOUND, "Not found"));
+    }
+    let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    if !reset::check(given) {
+        return Err(bad(StatusCode::UNAUTHORIZED, "That owner token is not right. Check PRICELAB_OWNER_TOKEN on the server."));
+    }
+    Ok(())
+}
+
+fn owner_view(app: &App) -> anyhow::Result<Value> {
+    let Some(ws) = app.get(DEFAULT_WS).filter(|ws| is_demo(app, ws)) else {
+        return Ok(json!({"demo": false}));
+    };
+    let last: Option<reset::Last> = ws.db.get("demo_reset")?;
+    let snap: Option<Snapshot> = ws.db.get("snapshot")?;
+    Ok(json!({
+        "demo": true,
+        "business": ws.cfg.scope.as_ref().map(|(_, v)| v.clone()),
+        "warming": ws.warm.lock().unwrap().clone(),
+        "synced_at": snap.map(|s| s.synced_at),
+        "last": last,
+    }))
+}
+
+async fn owner_demo(State(app): State<App>, headers: HeaderMap) -> R<Value> {
+    owner(&headers)?;
+    Ok(Json(owner_view(&app)?))
+}
+
+/// put the demo back to its seeded state and build the startup cache again
+async fn owner_reset(State(app): State<App>, headers: HeaderMap) -> R<Value> {
+    owner(&headers)?;
+    let ws = app
+        .get(DEFAULT_WS)
+        .filter(|ws| is_demo(&app, ws))
+        .ok_or_else(|| bad(StatusCode::NOT_FOUND, "This server has no public demo to reset"))?;
+    {
+        let mut warm = ws.warm.lock().unwrap();
+        if !warm.is_empty() && *warm != "error" {
+            return Err(bad(StatusCode::CONFLICT, "The demo is still building. Wait until it is ready, then reset."));
+        }
+        *warm = "sandbox".into();
+    }
+    let last = reset::Last { started_at: chrono::Utc::now().timestamp(), status: "running".into(), ..Default::default() };
+    ws.db.put("demo_reset", &last)?;
+    tokio::spawn(run_reset(ws, last));
+    Ok(Json(owner_view(&app)?))
+}
+
+async fn run_reset(ws: Arc<Ws>, mut last: reset::Last) {
+    let undo = async {
+        let _guard = ws.syncing.lock().await;
+        let undone = reset::undo_sandbox(&ws.st, &ws.cfg.meter_prefix()).await?;
+        for k in reset::CACHE {
+            ws.db.del(k)?;
+        }
+        ws.db.clear_costs()?;
+        *ws.replay.lock().unwrap() = Replay::default();
+        *ws.switch.lock().unwrap() = switch::Run::default();
+        anyhow::Ok(undone)
+    }
+    .await;
+    match undo {
+        Ok(undone) => {
+            last.undone = undone;
+            let _ = ws.db.put("demo_reset", &last);
+            warm_up(ws.clone()).await;
+            if *ws.warm.lock().unwrap() == "error" {
+                last.status = "error".into();
+                last.error = Some("The sandbox was reset, but the demo did not build again. The server log has the cause.".into());
+            } else {
+                last.status = "done".into();
+            }
+        }
+        Err(e) => {
+            tracing::error!("reset demo failed: {e:#}");
+            // the cache was not touched, so the demo keeps working as it was
+            *ws.warm.lock().unwrap() = String::new();
+            last.status = "error".into();
+            last.error = Some(format!("Stopped before the cache was cleared: {e:#}"));
+        }
+    }
+    last.finished_at = Some(chrono::Utc::now().timestamp());
+    let _ = ws.db.put("demo_reset", &last);
+    tracing::info!("reset demo: {}", last.status);
 }
 
 async fn mcp_status(State(app): State<App>, W(ws): W) -> R<Value> {

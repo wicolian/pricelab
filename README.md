@@ -139,6 +139,8 @@ On the demo business, Stripe ran 405 invoice previews in 25 seconds. Unified cre
 
 Set `PRICELAB_DEFAULT_READONLY=on` so the server's own workspace is a view-only demo: at start it builds the margin check, the pricing models and one replay, shows only the business in `PRICELAB_SCOPE`, and refuses every write. Visitors run things on their own keys, billed in their own sandbox. `PRICELAB_SHARED_LLM=on` lets visitors without an LLM key use the server's. Set `PRICELAB_INGEST_TOKEN` before you accept cost events from apps.
 
+**Reset demo.** Set `PRICELAB_OWNER_TOKEN` (24 characters or more) and open `/owner`, which no page links to. After the token, **Reset demo** puts the public demo back to its seeded state: it releases switch schedules, voids transition credits, deletes first-bill twins, archives switch products and turns off the credits meter in the sandbox, then builds the margin check, pricing models and replay again. Seeded customers, subscriptions and usage stay. The token goes in an `Authorization: Bearer` header only. Without it set, the owner routes answer 404; a wrong token gets 401.
+
 ## Hosting on Cloudflare
 
 `deploy/` runs the same Docker image on Cloudflare Containers behind a Worker. A push to `main` deploys it (`.github/workflows/deploy.yml`, needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). The demo keys are Actions secrets (`STRIPE_DEMO_KEY`, `OPENAI_DEMO_KEY`, `METRONOME_DEMO_KEY`, `STRIPE_DEMO_WEBHOOK_SECRET`); the workflow passes them to the Worker as secrets and the Worker hands them to the container env. Visitors can connect their own sandbox, at most 100 at a time.

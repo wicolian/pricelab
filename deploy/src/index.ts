@@ -14,6 +14,8 @@ interface Env {
   PRICELAB_STRIPE_SWITCH_APP_URL?: string;
   PRICELAB_SLACK_CLIENT_ID?: string;
   PRICELAB_SLACK_CLIENT_SECRET?: string;
+  // the owner's token for /owner: reset the demo. without it the owner routes answer 404
+  PRICELAB_OWNER_TOKEN?: string;
   // set by the deploy workflow, so every deploy starts a fresh container on the new image
   DEPLOY_ID?: string;
 }
@@ -45,6 +47,7 @@ export class AppContainer extends Container<Env> {
       ...secret('PRICELAB_STRIPE_SWITCH_APP_URL', env.PRICELAB_STRIPE_SWITCH_APP_URL),
       ...secret('PRICELAB_SLACK_CLIENT_ID', env.PRICELAB_SLACK_CLIENT_ID),
       ...secret('PRICELAB_SLACK_CLIENT_SECRET', env.PRICELAB_SLACK_CLIENT_SECRET),
+      ...secret('PRICELAB_OWNER_TOKEN', env.PRICELAB_OWNER_TOKEN),
     };
   }
 }
