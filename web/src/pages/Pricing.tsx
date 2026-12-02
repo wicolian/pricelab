@@ -109,7 +109,7 @@ export default function Pricing() {
               'Priority support. SSO later',
             ],
             e?.monthly ? (
-              <div className="chips">
+              <div className="chips" style={{ alignItems: 'center' }}>
                 <a className="btn" href={e.monthly} target="_blank" rel="noreferrer">
                   Monthly
                 </a>
@@ -118,6 +118,7 @@ export default function Pricing() {
                     Annual
                   </a>
                 )}
+                {p.test_mode && <span className="sub">Test mode: use card 4242 4242 4242 4242</span>}
               </div>
             ) : (
               <span className="sub">Payment links are not set up on this server.</span>

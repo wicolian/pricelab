@@ -887,7 +887,10 @@ async fn bill_portal(State(app): State<App>, W(ws): W) -> R<Value> {
 
 /// the public pricing page: plans, the enterprise payment links, and the licence terms in short
 async fn public_pricing(State(app): State<App>) -> R<Value> {
-    let enterprise = match &app.billing {
+    // the public demo bills nobody, so its enterprise links come from the demo sandbox and open a test checkout
+    let demo = app.get(DEFAULT_WS).filter(|ws| is_demo(&app, ws) && !ws.st.is_live());
+    let source = app.billing.clone().or_else(|| demo.as_ref().map(|ws| (ws.st.clone(), ws.db.clone())));
+    let enterprise = match &source {
         Some((st, db)) => crate::enterprise::links(st, db).await.unwrap_or_else(|e| {
             tracing::warn!("enterprise links not ready: {e:#}");
             json!(null)
@@ -899,6 +902,7 @@ async fn public_pricing(State(app): State<App>) -> R<Value> {
         "cap_cents": outcome::CAP_CENTS,
         "months": outcome::MONTHS,
         "enterprise": enterprise,
+        "test_mode": source.as_ref().is_some_and(|(st, _)| !st.is_live()),
         "stripe_sign_in": app.oauth.ready(app.vault.is_some()),
     })))
 }
