@@ -1,7 +1,8 @@
-import { ArrowRight, Cpu, Percent, Plug, Receipt, RefreshCw, UserX } from 'lucide-react'
+import { ArrowRight, Bell, Cpu, Percent, Plug, Receipt, RefreshCw, UserX } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
+import AlertSheet from '../Alert'
 import McpSheet from '../Mcp'
 import { ago, Count, DemoLock, Empty, ErrorBox, flag, Logo, MarginBar, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
 
@@ -26,6 +27,7 @@ export default function Margin() {
   const [syncErr, setSyncErr] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [mcp, setMcp] = useState(false)
+  const [alertOpen, setAlertOpen] = useState(false)
 
   const check = async () => {
     setSyncing(true)
@@ -55,6 +57,12 @@ export default function Margin() {
     <SubNav title="Margin">
       {data && <span className="sub">Checked {ago(data.synced_at)}</span>}
       {state?.connected && (
+        <button className="btn" onClick={() => setAlertOpen(true)}>
+          <Bell size={14} strokeWidth={1.8} />
+          Weekly alert
+        </button>
+      )}
+      {state?.connected && (
         <button className="btn mcp-open" onClick={() => setMcp(true)} aria-label="Connect to Claude or ChatGPT">
           <Plug size={14} strokeWidth={1.8} />
           <span className="long">Connect to Claude or ChatGPT</span>
@@ -68,6 +76,16 @@ export default function Margin() {
         </button>
       )}
       {mcp && <McpSheet onClose={() => setMcp(false)} toast={toast} />}
+      {alertOpen && (
+        <AlertSheet
+          onClose={() => setAlertOpen(false)}
+          toast={toast}
+          onConnect={() => {
+            setAlertOpen(false)
+            connect()
+          }}
+        />
+      )}
     </SubNav>
   )
 

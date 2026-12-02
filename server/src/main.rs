@@ -1,4 +1,5 @@
 mod activity;
+mod alert;
 mod api;
 mod config;
 mod context;
@@ -231,6 +232,7 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
                         Err(e) => tracing::warn!("weekly margin check failed for {}: {e:#}", ws.id),
                     }
                 }
+                api::weekly_alert(&weekly, &ws).await;
             }
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
         }
