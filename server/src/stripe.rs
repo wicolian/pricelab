@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::time::Duration;
 
 pub const API_VERSION: &str = "2026-10-28.endive";
+/// the fx quotes api is a preview api and needs the preview version of the same date
+const PREVIEW_VERSION: &str = "2026-10-28.preview";
 const BASE: &str = "https://api.stripe.com";
 
 #[derive(Clone)]
@@ -24,6 +26,7 @@ pub struct Stripe {
     acct: std::sync::Arc<str>,
     /// refuse every call that is not a GET (pricelab init and source sync)
     read_only: bool,
+    version: &'static str,
 }
 
 /// stripe form params: ordered key/value pairs with bracket nesting.
@@ -90,6 +93,7 @@ impl Stripe {
             owner: std::sync::Arc::from(""),
             acct: std::sync::Arc::from(""),
             read_only: false,
+            version: API_VERSION,
         })
     }
 
@@ -166,7 +170,7 @@ impl Stripe {
                 .http
                 .request(method.clone(), &url)
                 .bearer_auth(self.key.read().unwrap().as_str())
-                .header("Stripe-Version", API_VERSION);
+                .header("Stripe-Version", self.version);
             if let Some(acct) = &self.account {
                 req = req.header("Stripe-Account", acct);
             }
@@ -225,6 +229,20 @@ impl Stripe {
             }
             .into());
         }
+    }
+
+    /// stripe's live exchange rates from each currency in `from` to `to`, with no lock.
+    /// the fx quotes api only quotes a rate and changes nothing in the account, so a read
+    /// only client may ask for one too
+    pub async fn fx_rates(&self, to: &str, from: &[&str]) -> Result<Value> {
+        let mut s = self.clone();
+        s.read_only = false;
+        s.version = PREVIEW_VERSION;
+        let mut f = Form::new().set("to_currency", to).set("lock_duration", "none");
+        for c in from {
+            f.push("from_currencies[]", c);
+        }
+        s.post("/v1/fx_quotes", &f).await
     }
 
     /// walk a list endpoint with starting_after until has_more is false

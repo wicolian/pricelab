@@ -794,3 +794,37 @@ body { overflow-x: clip; }
   .al-row .btn { flex: 1; justify-content: center; }
 }
 .al-fields dd.loss-t { color: var(--loss); }
+
+/* local prices */
+.lp-sheet { width: min(920px, 100%); }
+.lp-items { display: flex; gap: 8px; flex-wrap: wrap; }
+.lp-items button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--hairline); background: var(--sheet); color: var(--ink-3); font-size: 13px; cursor: pointer; text-align: left; transition: border-color var(--quick) var(--ease), background var(--quick) var(--ease); }
+.lp-items button b { color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+.lp-items button b .faint { font-size: 12px; font-weight: 400; }
+.lp-items button.on { border-color: var(--blue); background: var(--blue-wash); }
+.lp-items button:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--blue-wash); border-color: var(--blue); }
+.lp-key { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.lp-key p { margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-3); }
+.lp-table-wrap { border: 1px solid var(--hairline); border-radius: 14px; overflow: auto; max-height: 420px; }
+.lp-table td, .lp-table th { padding: 10px 16px; font-variant-numeric: tabular-nums; }
+.lp-table td .meta { display: block; font-weight: 400; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+.lp-table .lp-sug { font-weight: 600; color: var(--gain); }
+.lp-src a { color: var(--blue); }
+@media (max-width: 640px) {
+  .lp-key { grid-template-columns: 1fr; }
+  .lp-items button { flex: 1 1 140px; }
+  .lp-table td, .lp-table th { padding: 10px 10px; }
+  .lp-table th:nth-child(4), .lp-table td:nth-child(4), .lp-table th:nth-child(5), .lp-table td:nth-child(5) { display: none; }
+  .lp-table td, .lp-table th { padding: 10px 8px; font-size: 13px; }
+  .lp-table td .meta { font-size: 11px; }
+  .lp-sheet .sheet-actions { flex-direction: column; align-items: stretch; }
+}
+.lp-sheet .sheet-actions .sub { flex: 1; min-width: 220px; }
+.lp-sheet .sheet-actions .al-row { flex-wrap: nowrap; }
+@media (max-width: 640px) { .lp-sheet .sheet-actions .al-row { flex-wrap: wrap; } }
+@media (max-width: 640px) {
+  .lp-sheet { padding: 20px 14px; }
+  .lp-table td:first-child, .lp-table th:first-child { padding-left: 10px; }
+  .lp-table td:nth-child(3), .lp-table th:nth-child(3) { padding-right: 10px; }
+}
+@media (max-width: 640px) { .lp-table th { white-space: normal; } }
