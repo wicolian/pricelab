@@ -10,6 +10,7 @@ mod fetch;
 mod init;
 mod licence;
 mod llm;
+mod local;
 mod margin;
 mod mcp;
 mod metronome;

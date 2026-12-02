@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react'
 import { api, ApiError, type AiSource, type AnalysisResponse, type Claim, type Component, type PricingModel, type Proposals } from '../api'
 import { useApp } from '../App'
-import { ArrowRight, Coins, RefreshCw, Tags, Target, TriangleAlert, Users, type LucideIcon } from 'lucide-react'
+import { ArrowRight, Coins, Globe2, RefreshCw, Tags, Target, TriangleAlert, Users, type LucideIcon } from 'lucide-react'
 import { ago, DemoLock, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, unitPrice, usd, useLoad } from '../ui'
 import { aborted, AiClaims, AiFoot, revealAll, streamPost, Thinking, useReplay, Workings, type AiStatus } from '../ai'
 import PricingContextPanel from './PricingContext'
+import LocalPricesSheet from '../LocalPrices'
 
 function line(c: Component, meters: Record<string, string>) {
   if (c.kind === 'flat') return ['Platform fee', `${usd(c.amount_cents)} / mo`]
@@ -129,7 +130,7 @@ function partialTexts(v: any): { recommended: string; recommendation: string; mo
 }
 
 export default function Models() {
-  const { go, refresh, state, connect } = useApp()
+  const { go, refresh, state, connect, toast } = useApp()
   const { data, setData, error, loading, reload } = useLoad(async () => {
     const [p, a] = await Promise.all([
       api<Proposals>('/api/proposals').catch((e) => {
@@ -142,6 +143,7 @@ export default function Models() {
   }, [state?.account?.id, state?.has_proposals])
   const [run, setRun] = useState<Run | null>(null)
   const [stale, setStale] = useState(false)
+  const [local, setLocal] = useState(false)
   const ctrl = useRef<AbortController | null>(null)
   const meters: Record<string, string> = Object.fromEntries((data?.a?.meters ?? []).map((m) => [m.event_name, m.display_name]))
   const demo = !!state?.demo
@@ -194,11 +196,18 @@ export default function Models() {
         </button>
       )}
       {p && (
+        <button className="btn" onClick={() => setLocal(true)}>
+          <Globe2 size={14} strokeWidth={1.8} />
+          Local prices
+        </button>
+      )}
+      {p && (
         <button className="btn primary" onClick={() => go('/replay')}>
           Replay on real customers
           <ArrowRight size={15} strokeWidth={1.8} />
         </button>
       )}
+      {local && <LocalPricesSheet onClose={() => setLocal(false)} toast={toast} onDraft={() => setLocal(false)} />}
     </SubNav>
   )
   const context = <PricingContextPanel demo={demo} onConnect={connect} onChanged={() => setStale(true)} />

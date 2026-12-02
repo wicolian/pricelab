@@ -41,6 +41,8 @@ Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --re
 
 **Weekly alert** posts the weekly margin check to a Slack channel: the headline, gross margin, who loses money and the leak a month, with a link back. Open **Margin**, then **Weekly alert**, paste a Slack incoming webhook and press **Send a test now**. The webhook is sealed with the server key and pricelab posts only to `hooks.slack.com`. The public demo shows the preview only.
 
+**Local prices** shows what a customer abroad pays for each price of the recommended model, in 12 currencies. Open **Models**, then **Local prices**. Two numbers sit side by side and are labelled: what **Stripe converts** (Adaptive Pricing at checkout, at Stripe's live rate read from the FX Quotes API, plus the 2 to 4% the customer pays on top) and what **pricelab suggests** as a manual currency price (the US price scaled by the local price level from the World Bank PPP conversion factor, never under half the US price because AI cost is billed in dollars). **Copy currency_options** gives the suggested prices ready for a Stripe price; **Download CSV** gives the table.
+
 **Claude, ChatGPT and other MCP clients** can ask pricelab about your margin. Open **Margin**, then **Connect to Claude or ChatGPT**, make a key and paste the address into your AI app. The MCP server at `/mcp` speaks streamable HTTP and has five read-only tools: `margin_summary`, `losing_customers`, `replay_results`, `pricing_models` and `data_sources_coverage`. A key opens one workspace and can change nothing; pricelab keeps only its hash, so it is shown once. Send it as `Authorization: Bearer plm_...` or as part of the address (`/mcp/plm_...`) for apps that take only a URL. The public demo answers at `/mcp/demo` with demo data only:
 
 ```
@@ -64,6 +66,7 @@ claude mcp add --transport http pricelab https://pricelab.kelashik.workers.dev/m
 | `checkout/sessions` (setup mode), `billing_portal/sessions` | pricelab's own bill: save a card, manage it in the Customer Portal |
 | Billing Meters, `billing/meter_events`, metered prices with `currency_options` | The outcome fee: 5% of recovered revenue, invoiced monthly in USD, INR or GBP |
 | `payment_links` | Enterprise, monthly or annual |
+| `fx_quotes` (preview) | Live rates for Local prices: what Adaptive Pricing would charge in each currency |
 | Webhooks | `checkout.session.completed`, `invoice.paid`, `customer.subscription.*`, with signature checks |
 
 | Metronome | Used for |

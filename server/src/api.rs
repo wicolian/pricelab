@@ -3,7 +3,7 @@
 //! sheet. visitor keys live only in this process's memory, never on disk.
 
 use crate::{
-    alert, emails,
+    alert, emails, local,
     config::Config,
     context::{self, Context},
     db::{CostEvent, Db},
@@ -200,6 +200,7 @@ impl FromRequestParts<App> for W {
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/api/state", get(state))
+        .route("/api/local-prices", get(local_prices))
         .route("/api/alert", get(alert_status).post(alert_save).delete(alert_remove))
         .route("/api/alert/test", post(alert_test))
         .route("/api/mcp", get(mcp_status))
@@ -1842,6 +1843,49 @@ async fn stream_emails(State(app): State<App>, W(ws): W, Json(req): Json<EmailsR
             }
         }
     }))
+}
+
+// ---------- local prices ----------
+
+/// stripe's live rates to usd for every currency on the list, kept for an hour
+async fn fx_rates(ws: &Ws) -> Result<(i64, Value), ApiError> {
+    let now = chrono::Utc::now().timestamp();
+    if let Some((at, rates)) = ws.db.get::<(i64, Value)>("fx_rates")? {
+        if now - at < 3600 {
+            return Ok((at, rates));
+        }
+    }
+    let from: Vec<&str> = local::PLACES.iter().map(|p| p.currency).collect();
+    let q = ws.st.why("Live exchange rates for local prices").fx_rates("usd", &from).await.map_err(|e| bad(StatusCode::BAD_GATEWAY, &format!("Stripe did not give exchange rates: {e:#}")))?;
+    let rates = q["rates"].clone();
+    ws.db.put("fx_rates", &(now, rates.clone()))?;
+    Ok((now, rates))
+}
+
+#[derive(Deserialize)]
+struct LocalQuery {
+    item: Option<String>,
+}
+
+async fn local_prices(State(_app): State<App>, W(ws): W, Query(q): Query<LocalQuery>) -> R<Value> {
+    let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Draft pricing models first. Local prices start from the recommended one."))?;
+    let (model, items) = local::items(&p);
+    if items.is_empty() {
+        return Err(bad(StatusCode::CONFLICT, "The recommended model has no monthly or seat price to localize"));
+    }
+    let item = q.item.as_deref().and_then(|id| items.iter().find(|i| i.id == id)).unwrap_or(&items[0]).clone();
+    let (at, rates) = fx_rates(&ws).await?;
+    Ok(Json(json!({
+        "model": model,
+        "items": items,
+        "item": item,
+        "rows": local::rows(item.usd_cents, &rates),
+        "rates_at": at,
+        "rate_source": "Stripe FX Quotes API, mid-market rate",
+        "dataset": {"name": local::DATASET, "url": local::DATASET_URL, "updated": local::DATASET_UPDATED},
+        "floor": local::FLOOR,
+        "fee": [local::FEE_LOW, local::FEE_HIGH],
+    })))
 }
 
 // ---------- weekly alert to slack ----------
