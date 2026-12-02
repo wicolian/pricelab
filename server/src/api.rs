@@ -11,7 +11,7 @@ use crate::{
     metronome::Metronome,
     pricing::{self, Proposals},
     replay::{self, Replay},
-    finance, oauth, outcome, seed,
+    finance, mcp, oauth, outcome, seed,
     stripe::{Form, Stripe},
     vault::Vault,
     switch,
@@ -200,6 +200,10 @@ impl FromRequestParts<App> for W {
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/api/state", get(state))
+        .route("/api/mcp", get(mcp_status))
+        .route("/api/mcp/token", post(mcp_new_token))
+        .route("/mcp", post(mcp_post).get(mcp_no_stream).delete(mcp_no_stream))
+        .route("/mcp/{token}", post(mcp_post_path).get(mcp_no_stream).delete(mcp_no_stream))
         .route("/api/connect", post(connect))
         .route("/api/disconnect", post(disconnect))
         .route("/api/workspace", get(workspace))
@@ -1836,6 +1840,118 @@ async fn stream_emails(State(app): State<App>, W(ws): W, Json(req): Json<EmailsR
             }
         }
     }))
+}
+
+// ---------- mcp: pricelab from claude, chatgpt or any mcp client ----------
+
+/// the workspace a token opens: "demo" for the public demo, else the workspace whose token hash matches
+fn mcp_ws(app: &App, token: &str) -> Option<Arc<Ws>> {
+    let token = token.trim();
+    if token == mcp::DEMO {
+        return app.get(DEFAULT_WS).filter(|ws| is_demo(app, ws));
+    }
+    if !token.starts_with("plm_") {
+        return None;
+    }
+    let h = mcp::hash(token);
+    let all: Vec<Arc<Ws>> = app.workspaces.read().unwrap().values().cloned().collect();
+    all.into_iter().find(|ws| ws.db.get::<String>("mcp_token_hash").ok().flatten().as_deref() == Some(h.as_str()))
+}
+
+fn mcp_url(app: &App, token: &str) -> String {
+    format!("{}/mcp/{token}", app.base.public_url.trim_end_matches('/'))
+}
+
+async fn mcp_status(State(app): State<App>, W(ws): W) -> R<Value> {
+    let demo = is_demo(&app, &ws);
+    Ok(Json(json!({
+        "demo": demo,
+        "endpoint": format!("{}/mcp", app.base.public_url.trim_end_matches('/')),
+        "demo_url": demo.then(|| mcp_url(&app, mcp::DEMO)),
+        "has_token": ws.db.get::<String>("mcp_token_hash")?.is_some(),
+        "created_at": ws.db.get::<i64>("mcp_token_at")?,
+        "tools": mcp::TOOLS.iter().map(|t| json!({"name": t.name, "title": t.title, "description": t.description})).collect::<Vec<_>>(),
+    })))
+}
+
+/// a new token for this workspace. only its hash is kept, so it is shown once; a new one replaces the old
+async fn mcp_new_token(State(app): State<App>, W(ws): W) -> R<Value> {
+    if is_demo(&app, &ws) {
+        return Err(bad(StatusCode::FORBIDDEN, "The demo needs no token. Use the demo address."));
+    }
+    let token = mcp::new_token();
+    ws.db.put("mcp_token_hash", &mcp::hash(&token))?;
+    ws.db.put("mcp_token_at", &chrono::Utc::now().timestamp())?;
+    Ok(Json(json!({"token": token, "url": mcp_url(&app, &token), "endpoint": format!("{}/mcp", app.base.public_url.trim_end_matches('/'))})))
+}
+
+async fn mcp_no_stream() -> Response {
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")], "pricelab's MCP server answers POST requests only").into_response()
+}
+
+async fn mcp_post(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
+    mcp_answer(&app, &token, &body).await
+}
+
+async fn mcp_post_path(State(app): State<App>, Path(token): Path<String>, body: Bytes) -> Response {
+    mcp_answer(&app, &token, &body).await
+}
+
+fn rpc_err(id: &Value, code: i64, msg: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}})
+}
+
+async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
+    let Some(ws) = mcp_ws(app, token) else {
+        let msg = if token.is_empty() { "Add your pricelab token: Authorization: Bearer plm_..., or use the address with the token in it" } else { "That pricelab token does not open a workspace. Make a new one in pricelab under Connect to Claude or ChatGPT" };
+        return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], Json(json!({"error": msg}))).into_response();
+    };
+    ws.last_seen.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
+    let Ok(req) = serde_json::from_slice::<Value>(body) else {
+        return (StatusCode::BAD_REQUEST, Json(rpc_err(&Value::Null, -32700, "Parse error"))).into_response();
+    };
+    let id = req["id"].clone();
+    let method = req["method"].as_str().unwrap_or("");
+    // a notification has no id and gets no answer
+    if req.get("id").is_none() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    let demo = is_demo(app, &ws);
+    let result = match method {
+        "initialize" => {
+            let asked = req["params"]["protocolVersion"].as_str().unwrap_or("");
+            let version = if mcp::VERSIONS.contains(&asked) { asked } else { mcp::VERSIONS[0] };
+            json!({
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "pricelab", "title": "pricelab", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": mcp::instructions(demo),
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => mcp::tools_list(),
+        "tools/call" => {
+            let name = req["params"]["name"].as_str().unwrap_or("");
+            let data = mcp::Data {
+                demo,
+                business: if demo { ws.cfg.scope.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(|| "demo".into()) } else { ws.db.get::<Snapshot>("snapshot").ok().flatten().map(|s| s.account_name).unwrap_or_default() },
+                analysis: ws.db.get("analysis").ok().flatten(),
+                replay: ws.db.get("replay").ok().flatten(),
+                proposals: ws.db.get("proposals").ok().flatten(),
+                sources: ws.db.get("sources_report").ok().flatten(),
+            };
+            crate::activity::record(&ws.id, "mcp", "POST", &format!("/mcp {name}"), "An MCP client asked pricelab a question", 200, 0, None);
+            match mcp::call(&data, name, &req["params"]["arguments"]) {
+                Some(v) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}], "structuredContent": v, "isError": false}),
+                None => return Json(rpc_err(&id, -32602, &format!("Unknown tool: {name}"))).into_response(),
+            }
+        }
+        "resources/list" => json!({"resources": []}),
+        "prompts/list" => json!({"prompts": []}),
+        _ => return Json(rpc_err(&id, -32601, &format!("Method not found: {method}"))).into_response(),
+    };
+    Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
 }
 
 /// the demo's fictional pricing pages
