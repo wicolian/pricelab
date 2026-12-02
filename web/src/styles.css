@@ -694,3 +694,4 @@ tr.appear { animation: print var(--std) var(--ease-out) both; }
 
 /* the closed under-the-hood panel sits off screen to the right: never let it widen the page */
 body { overflow-x: clip; }
+.fee-note { display: block; margin-top: 14px; font-size: 13px; color: var(--ink-2); }

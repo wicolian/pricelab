@@ -76,7 +76,7 @@ export default function Connect({ onClose }: { onClose: () => void }) {
                   : 'Checking'}
           </span>
         </div>
-        <span className="hint">
+        <span className="hint fee-note">
           Free to check your margin. After a switch, pricelab charges 5% of the extra revenue it brings in.{' '}
           <a className="link" href="/pricing">
             See plans
