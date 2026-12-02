@@ -4,7 +4,7 @@ A pricing guard for AI products. It finds the customers who cost more in AI than
 
 ![pricelab margin page](docs/img/margin.png)
 
-**Live demo:** https://pricelab.kelashik.workers.dev. Open the link and the demo data loads, view only. Bring your own Stripe sandbox key to run the switch (it stays in server memory only, never on disk, and is dropped after 6 idle hours).
+**Live demo:** https://pricelab.kelashik.workers.dev. Open the link and the demo data loads, view only. Bring your own Stripe sandbox key to run the switch (it stays in server memory only, never on disk, and is dropped after 6 idle hours), or sign in with **Continue with Stripe**. Pricing: free to find the leak, then 5% of the revenue pricelab recovers ([details](#pricing)).
 
 ## Try it
 
@@ -14,7 +14,7 @@ On your own machine, with Node 20 or later and a Stripe sandbox key:
 npx github:wicolian/pricelab            # downloads the server for your OS, opens http://localhost:8080
 ```
 
-It fetches the build for your platform from the matching GitHub release, checks it against `SHA256SUMS`, and keeps its data in `~/.pricelab`. Paste your sandbox key in the app, or put `STRIPE_SECRET_KEY` in a `.env` file in the folder you run it from. `npx github:wicolian/pricelab seed` builds the demo business in your sandbox. Live keys are refused.
+It fetches the build for your platform from the matching GitHub release, checks it against `SHA256SUMS`, and keeps its data in `~/.pricelab`. Paste your sandbox key in the app, or put `STRIPE_SECRET_KEY` in a `.env` file in the folder you run it from. `npx github:wicolian/pricelab seed` builds the demo business in your sandbox. Live keys are refused unless the server has a licence (see [Licence](#licence)).
 
 Or with Docker:
 
@@ -24,7 +24,7 @@ docker compose up --build                # http://localhost:8080
 docker compose run --rm pricelab seed    # optional: a fictional AI tutoring app, 45 customers, 90 days
 ```
 
-No keys in a file? Leave `STRIPE_SECRET_KEY` empty and paste your keys in the app with **Connect Stripe**. Each browser gets its own workspace, keys stay in server memory, and live keys are refused.
+No keys in a file? Leave `STRIPE_SECRET_KEY` empty and paste your keys in the app with **Connect Stripe**. Each browser gets its own workspace, keys stay in server memory, and pasted live keys are refused: live accounts connect through Continue with Stripe.
 
 Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --release -- serve` in `server/`. For development, `pnpm dev` serves the UI on :5180 with the server on :8080.
 
@@ -51,15 +51,18 @@ Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --re
 | `billing/credit_grants`, `credit_balance_summary`, `credit_balance_transactions` | The first-bill guard rail, and pricelab's own credits |
 | `test_helpers/test_clocks` | The seed's 90 days of history, and the first bill after a switch |
 | Coupons | Kept through previews and schedules |
-| `checkout/sessions`, `payment_intents` (off session) | Credit top-ups (Adaptive Pricing shows local currency) and auto top-up |
-| `billing/alerts` | A usage alert before pricelab credits run out |
-| Webhooks | `checkout.session.completed`, with signature checks |
+| `oauth/token` (Stripe Apps) | Continue with Stripe: read-only sign-in, and write access only for a switch |
+| `checkout/sessions` (setup mode), `billing_portal/sessions` | pricelab's own bill: save a card, manage it in the Customer Portal |
+| Billing Meters, `billing/meter_events`, metered prices with `currency_options` | The outcome fee: 5% of recovered revenue, invoiced monthly in USD, INR or GBP |
+| `payment_links` | Enterprise, monthly or annual |
+| Webhooks | `checkout.session.completed`, `invoice.paid`, `customer.subscription.*`, with signature checks |
 
 | Metronome | Used for |
 |---|---|
 | `billable-metrics`, `customers`, `ingest` | A cost ledger with token-level AI cost by model and feature |
 | `usage/groups` | Cost by model, read back on the margin page |
 | `contract-pricing/products`, `rate-cards` | A rate card for contract deals when you switch |
+| `contracts/create` | Enterprise contract terms: a monthly platform commit on an annual contract |
 
 Stripe API version `2026-10-28.endive`, called over plain HTTP from Rust so new Billing APIs are not held back by an SDK.
 
@@ -104,6 +107,22 @@ Or set a cost per unit for each meter on the workspace page.
 
 On the demo business, Stripe ran 405 invoice previews in 25 seconds. Unified credits takes it from 46.6% to 65.2% gross margin with no customer losing money, and the switch goes live with a paid first invoice on a test clock.
 
+## Pricing
+
+| Plan | Price | What you get |
+|---|---|---|
+| Free | $0 | Unlimited margin checks and replays. Sandboxes and test keys need no account. Live accounts connect read only with Continue with Stripe. |
+| Pay when it works | 5% of recovered revenue | For 12 months after each customer moves, at most $1,500 a month. |
+| Enterprise | from $499 a month, or $4,990 a year | Slack finance context, several Stripe accounts, Metronome contracts, priority support. SSO later. |
+
+**How the fee is counted.** When a switch moves a customer on a live account, pricelab records their last monthly bill as the baseline. Each month it reads that customer's paid Stripe invoices and counts the new bill minus the baseline, never below zero. That total, counted up to $30,000 a month, is reported once a month to a Stripe Billing Meter (`pricelab_recovered_revenue`, value in cents recovered). A metered price of 0.05 cents per recovered cent bills it at the end of the month in USD, INR or GBP, by the country of the card. The **Your bill** page shows each month's recovered revenue and fee, and every number links to the invoice it came from. In a sandbox, pricelab's own billing customer sits on a test clock, and **Close the month** moves it forward so you can see the fee invoice. Stripe Tax is added when it is active on the billing account.
+
+**Continue with Stripe.** Sign-in uses Stripe Apps OAuth with read permissions only. Tokens are stored server side, encrypted with ChaCha20-Poly1305 (`PRICELAB_TOKEN_KEY`, 32 bytes, base64), refreshed every 5 minutes, and never sent to the browser. A switch asks once for write access, through a second app, after a consent screen that lists what it creates. Set `PRICELAB_STRIPE_READER_APP_URL` and `PRICELAB_STRIPE_SWITCH_APP_URL` to each app's install link, and `PRICELAB_STRIPE_APP_OWNER_KEY` to the secret key of the account that owns the apps.
+
+**Slack finance context** (Enterprise on live accounts, free in a sandbox). Connect a Slack workspace with the smallest read scopes (`channels:read`, `channels:history`, `groups:read`, `groups:history`) and pick channels. An LLM reads the last 90 days and lists price locks, custom deals, discounts, plan exceptions, renewal dates and cost notes, each tied to a customer and linked to its message. You can edit every note. The switch skips customers under a running price lock or custom deal, and explanations cite the note. Nothing is posted to Slack, and no message text is stored beyond the notes. The demo shows a labelled fictional example. Set `PRICELAB_SLACK_CLIENT_ID` and `PRICELAB_SLACK_CLIENT_SECRET` to turn it on.
+
+`pricelab enterprise` creates the Enterprise prices and payment links in Stripe, and, with a Metronome key, the rate card and an example contract.
+
 ## Running it in public
 
 Set `PRICELAB_DEFAULT_READONLY=on` so the server's own workspace is a view-only demo: at start it builds the margin check, the pricing models and one replay, shows only the business in `PRICELAB_SCOPE`, and refuses every write. Visitors run things on their own keys, billed in their own sandbox. `PRICELAB_SHARED_LLM=on` lets visitors without an LLM key use the server's. Set `PRICELAB_INGEST_TOKEN` before you accept cost events from apps.
@@ -118,6 +137,18 @@ To move the demo to another sandbox: run `pricelab seed` against it, update the 
 
 - [One-page write-up](docs/writeup.md)
 
+## Licence
+
+From version 0.3.0, pricelab is source available under the [pricelab License](LICENSE). It is free for Stripe sandboxes and test mode, for evaluation (30 days), for companies under $100k revenue, and for personal use. Production use on live Stripe data needs a paid licence. Version 0.2.0 and earlier, and every commit before the licence change, stay under the [MIT License](LICENSE-MIT) they were released with.
+
+The server refuses live keys and live Stripe sign-ins unless it holds a valid licence key: an Ed25519-signed key that names the Stripe accounts it covers and when it expires. It is checked offline against a public key compiled into the binary, the same way on the hosted service and on a self-hosted build. There is no switch or environment variable that turns the check off. Put the key in `PRICELAB_LICENCE`, or its path in `PRICELAB_LICENCE_FILE`, and check it with:
+
+```
+pricelab licence acct_123     # which accounts and plan this licence covers, and until when
+```
+
+Forged, expired, missing and other-account licences are all refused. To buy one, use the Enterprise links on the pricing page.
+
 ## Stack
 
-Rust (axum, tokio, reqwest, rusqlite) for the API, replay and seed. React 19, Vite 8 and TypeScript 7 for the UI. One binary serves both. MIT licensed.
+Rust (axum, tokio, reqwest, rusqlite) for the API, replay and seed. React 19, Vite 8 and TypeScript 7 for the UI. One binary serves both.
