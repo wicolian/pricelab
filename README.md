@@ -35,6 +35,7 @@ Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --re
 3. **Pricing** drafts seat plus overage, unified credits and pay per output from your unit costs. An LLM then tunes and explains them.
 4. **Replay** asks Stripe to price every customer, month and model with an invoice preview.
 5. **Switch** creates the prices in Stripe, moves customers at renewal with subscription schedules, caps the first new bill with a credit grant, and shows that first bill on a test clock.
+6. **Customer emails** drafts one price change email per customer you move, from their own bills. Every money amount is checked against the customer's numbers; a draft that quotes any other amount falls back to a plain template. pricelab never sends them: download each as an .eml draft or all of them as a CSV.
 
 **Playground** puts any business in three SQL tables (customers, bills, usage) in your browser. Pick a business (the live demo, an AI call logger billed per event, an agent platform on seats, an AI writer that moved to a bigger model, exam prep with a busy season, an image generator on discounted deals), change it with SQL, upload your own CSV, or press **Copy for agent** to have any AI agent write one. Each change runs the same margin check and pricing drafts, without touching Stripe.
 

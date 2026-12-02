@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse, type AuthStatus, type Proposals, type Replay, type SwitchRun } from '../api'
 import { useApp } from '../App'
-import { ArrowRightLeft, Check, ExternalLink, Info, ShieldCheck } from 'lucide-react'
+import { ArrowRightLeft, Check, ExternalLink, Info, Mail, ShieldCheck } from 'lucide-react'
+import EmailsSheet from '../Emails'
 import { Count, day, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
 
 const count = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
@@ -32,6 +33,8 @@ export default function Switch() {
   // write access: a read-only stripe sign-in asks once, with the exact list of what the switch creates
   const [consent, setConsent] = useState<AuthStatus['consent'] | null>(null)
   const [needsCard, setNeedsCard] = useState(false)
+  // the price change emails: for the picked customers before a switch, or the moved ones after
+  const [mail, setMail] = useState<{ model: string; customers: string[] } | null>(null)
   const run = data?.run
   const p = data?.p
   const r = data?.r
@@ -141,11 +144,18 @@ export default function Switch() {
     return (
       <>
         {nav}
+        {mail && <EmailsSheet model={mail.model} customers={mail.customers} onClose={() => setMail(null)} toast={toast} />}
         <div className="page enter">
           {run.status === 'error' && <ErrorBox error={run.error ?? 'The switch stopped'} retry={start} />}
           {run.status === 'done' && run.projection && run.baseline ? (
             <div className="tile">
-              <p style={{ margin: 0 }}>Live in Stripe. {run.schedules.length} customers move to {run.model_name.charAt(0).toLowerCase() + run.model_name.slice(1)} at renewal.</p>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+                <p style={{ margin: 0 }}>Live in Stripe. {count(run.schedules.length, 'customer')} {run.schedules.length === 1 ? 'moves' : 'move'} to {run.model_name.charAt(0).toLowerCase() + run.model_name.slice(1)} at renewal.</p>
+                <button className="btn on-tile" onClick={() => setMail({ model: run.model_id, customers: run.schedules.map((s) => s[0]) })}>
+                  <Mail size={16} strokeWidth={1.7} />
+                  Tell them: draft emails
+                </button>
+              </div>
               <div className="grid-2" style={{ marginTop: 16, alignItems: 'end' }}>
                 <div className="big-delta">
                   <span className="loss-t">{pct(run.baseline[2])}</span>
@@ -391,6 +401,11 @@ export default function Switch() {
               {ramps ? `, ${count(ramps, 'credit grant')}` : ''}, 1 test clock{state?.metronome ? '. Metronome gets a rate card.' : '.'}
             </div>
           </div>
+          <div className="action-bar-btns">
+          <button className="btn" disabled={!picked.length} onClick={() => setMail({ model: m, customers: picked.map((x) => x.id) })}>
+            <Mail size={16} strokeWidth={1.7} />
+            Draft customer emails
+          </button>
           {state?.demo ? (
             <DemoLock what="run the switch" onConnect={connect} />
           ) : confirming ? (
@@ -409,8 +424,10 @@ export default function Switch() {
               Switch {picked.length} {picked.length === 1 ? 'customer' : 'customers'}
             </button>
           )}
+          </div>
         </div>
       </div>
+      {mail && <EmailsSheet model={mail.model} customers={mail.customers} onClose={() => setMail(null)} toast={toast} />}
       {needsCard && (
         <div className="scrim" onClick={() => setNeedsCard(false)}>
           <div className="sheet-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-labelledby="card-h">

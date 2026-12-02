@@ -3,6 +3,7 @@
 //! sheet. visitor keys live only in this process's memory, never on disk.
 
 use crate::{
+    emails,
     config::Config,
     context::{self, Context},
     db::{CostEvent, Db},
@@ -208,6 +209,7 @@ pub fn router(app: App) -> Router {
         .route("/api/analysis", get(analysis))
         .route("/api/proposals", get(get_proposals).post(make_proposals))
         .route("/api/proposals/stream", post(stream_proposals))
+        .route("/api/emails/stream", post(stream_emails))
         .route("/api/context", get(get_context).put(save_context))
         .route("/api/context/read", post(read_context))
         .route("/demo/{slug}/pricing", get(demo_page))
@@ -1764,6 +1766,73 @@ async fn stream_proposals(State(app): State<App>, W(ws): W) -> Result<Response, 
             },
             Err(e) => {
                 let _ = tx.send(ev("error", json!({"message": format!("{e:#}")}))).await;
+            }
+        }
+    }))
+}
+
+#[derive(Deserialize)]
+struct EmailsReq {
+    model: String,
+    customers: Vec<String>,
+}
+
+/// one price change email per customer, streamed as the model writes them. nothing is sent:
+/// the page offers the drafts as .eml files and a csv. without an AI key, or once the shared
+/// demo has used its hourly share, the plain template is used instead
+async fn stream_emails(State(app): State<App>, W(ws): W, Json(req): Json<EmailsReq>) -> Result<Response, ApiError> {
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let replay: Replay = ws.db.get("replay")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Replay first, so each email has the new bill"))?;
+    let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?;
+    let model = p.models.iter().find(|m| m.id == req.model).cloned().ok_or_else(|| bad(StatusCode::BAD_REQUEST, "Unknown pricing model"))?;
+    if req.customers.is_empty() {
+        return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer"));
+    }
+    if req.customers.len() > emails::MAX {
+        return Err(bad(StatusCode::BAD_REQUEST, format!("Pick at most {} customers at a time", emails::MAX)));
+    }
+    let facts = emails::facts(&snap, &replay, &model, &req.customers);
+    if facts.is_empty() {
+        return Err(bad(StatusCode::CONFLICT, "None of these customers is in the replay. Replay again, then draft"));
+    }
+    let demo = is_demo(&app, &ws);
+    let company = if demo { ws.cfg.scope.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(|| "Your company".into()) } else { snap.account_name.clone() };
+    let key = ws.cfg.llm_key.clone().filter(|_| !demo || emails::demo_budget());
+    Ok(spawn_stream(move |tx| async move {
+        let Some(key) = key else {
+            let drafts: Vec<emails::Draft> = facts.iter().map(|f| emails::template(f, &company)).collect();
+            let why = if demo { "The demo has used its AI drafts for this hour, so these use the plain template." } else { "No AI key on this workspace, so these use the plain template. Add a key on the workspace page for written drafts." };
+            let _ = tx.send(ev("done", json!({"emails": drafts, "note": why}))).await;
+            return;
+        };
+        let _ = tx.send(ev("stage", json!({"label": format!("Writing {} emails from each customer's bills", facts.len())}))).await;
+        let t = tx.clone();
+        let names: Vec<(String, String, String)> = facts.iter().map(|f| (f.customer_id.clone(), f.name.clone(), f.email.clone())).collect();
+        let res = emails::write(&ws.id, &ws.cfg, &key, &company, &model, &facts, move |v| {
+            let rows: Vec<Value> = v["emails"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    // the model writes in the order it was given, so a draft whose id is not written yet is the i-th customer
+                    let id = e["customer_id"].as_str().filter(|s| names.iter().any(|n| n.0 == *s)).map(String::from).or_else(|| names.get(i).map(|n| n.0.clone())).unwrap_or_default();
+                    let who = names.iter().find(|n| n.0 == id);
+                    json!({"customer_id": id, "name": who.map(|n| n.1.clone()).unwrap_or_default(), "email": who.map(|n| n.2.clone()).unwrap_or_default(), "subject": e["subject"], "body": e["body"], "source": "ai"})
+                })
+                .collect();
+            let _ = t.try_send(ev("partial", json!({"emails": rows})));
+        })
+        .await;
+        match res {
+            Ok(drafts) => {
+                let swapped = drafts.iter().filter(|d| d.source == "template").count();
+                let note = (swapped > 0).then(|| format!("{swapped} quoted a number that is not in that customer's bills, so they use the plain template."));
+                let _ = tx.send(ev("done", json!({"emails": drafts, "note": note}))).await;
+            }
+            Err(e) => {
+                let _ = tx.send(ev("error", json!({"message": format!("{e:#}"), "emails": facts.iter().map(|f| emails::template(f, &company)).collect::<Vec<_>>()}))).await;
             }
         }
     }))

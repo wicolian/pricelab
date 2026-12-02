@@ -3,6 +3,7 @@ mod api;
 mod config;
 mod context;
 mod db;
+mod emails;
 mod explain;
 mod fetch;
 mod init;
