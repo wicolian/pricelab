@@ -18,6 +18,7 @@ mod playground;
 mod pricing;
 mod replay;
 mod rng;
+mod reset;
 mod seed;
 mod enterprise;
 mod finance;

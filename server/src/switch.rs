@@ -116,6 +116,10 @@ pub async fn run(
         let all = st.list_all("/v1/billing/meters", &Form::new()).await?;
         let id = match all.iter().find(|m| m["event_name"].as_str() == Some(credits_event.as_str())) {
             Some(m) => {
+                // a demo reset turns this meter off; a new switch turns it back on
+                if m["status"].as_str() == Some("inactive") {
+                    st.post(&format!("/v1/billing/meters/{}/reactivate", s(&m["id"])), &Form::new()).await?;
+                }
                 log(&state, "meter", format!("Reusing meter {credits_event}"), Some(s(&m["id"])), None);
                 s(&m["id"])
             }

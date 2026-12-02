@@ -14,6 +14,7 @@ import Pricing from './pages/Pricing'
 import Finance from './pages/Finance'
 import Playground from './pages/Playground'
 import Sources from './pages/Sources'
+import Owner from './pages/Owner'
 
 type Ctx = {
   state: AppState | null
@@ -147,7 +148,8 @@ export default function App() {
     path === '/bill' || path === '/billing' ? <Bill /> :
     path === '/pricing' ? <Pricing /> :
     path === '/finance' ? <Finance /> :
-    path === '/playground' ? <Playground /> : <Margin />
+    path === '/playground' ? <Playground /> :
+    path === '/owner' ? <Owner /> : <Margin />
 
   const nav = (to: string, label: string, Icon: LucideIcon, done?: boolean) => (
     <a
