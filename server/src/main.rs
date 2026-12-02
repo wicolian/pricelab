@@ -10,6 +10,7 @@ mod init;
 mod licence;
 mod llm;
 mod margin;
+mod mcp;
 mod metronome;
 mod playground;
 mod pricing;

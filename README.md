@@ -39,6 +39,12 @@ Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --re
 
 **Playground** puts any business in three SQL tables (customers, bills, usage) in your browser. Pick a business (the live demo, an AI call logger billed per event, an agent platform on seats, an AI writer that moved to a bigger model, exam prep with a busy season, an image generator on discounted deals), change it with SQL, upload your own CSV, or press **Copy for agent** to have any AI agent write one. Each change runs the same margin check and pricing drafts, without touching Stripe.
 
+**Claude, ChatGPT and other MCP clients** can ask pricelab about your margin. Open **Margin**, then **Connect to Claude or ChatGPT**, make a key and paste the address into your AI app. The MCP server at `/mcp` speaks streamable HTTP and has five read-only tools: `margin_summary`, `losing_customers`, `replay_results`, `pricing_models` and `data_sources_coverage`. A key opens one workspace and can change nothing; pricelab keeps only its hash, so it is shown once. Send it as `Authorization: Bearer plm_...` or as part of the address (`/mcp/plm_...`) for apps that take only a URL. The public demo answers at `/mcp/demo` with demo data only:
+
+```
+claude mcp add --transport http pricelab https://pricelab.kelashik.workers.dev/mcp/demo
+```
+
 **Under the hood** (top right) shows every Stripe, Metronome and LLM call live, with the reason for it.
 
 ## Stripe and Metronome APIs used
