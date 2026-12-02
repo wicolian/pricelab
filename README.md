@@ -69,16 +69,21 @@ Stripe API version `2026-10-28.endive`, called over plain HTTP from Rust so new 
 npx github:wicolian/pricelab init        # in your app's folder; --dry-run to write nothing, --yes for CI
 ```
 
-`init` ties your real AI cost to Stripe customers in six steps, read only:
+`init` ties your real AI cost to Stripe customers in seven steps, read only:
 
 1. **Keys.** It finds keys in the environment and `.env`, and asks for the rest with a hidden prompt. For Stripe it asks for a restricted key with read access to customers, subscriptions, invoices, products, prices, billing meters and test clocks. Keys are never printed or written to a file.
 2. **Sources.** Stripe and Metronome for billing; the OpenAI and Anthropic admin cost APIs, OpenRouter, the Vercel AI Gateway and a LiteLLM proxy for AI cost. Bedrock and Vertex have no read path yet and say so. Every call is a GET, except two read-only query endpoints (OpenRouter analytics, Metronome usage); the HTTP client refuses anything else.
 3. **Match.** Each dollar goes to one customer by the best signal it has: a tag on the request (the Stripe id as `user`), then a key, project or workspace of its own, then Stripe metadata. A match on a name is shown as one to check. Cost nobody can be matched with is split by each customer's share of metered usage and labelled as an estimate. With an LLM key it can suggest matches for the rest; you confirm each one.
 4. **Collection.** It writes `pricelab.config.json` (no keys in it), backfills 90 days and polls every 6 hours while pricelab runs. Re-runs replace the same days, so nothing is counted twice.
 5. **Your code.** A read-only scan lists AI calls with no customer tag, with the snippet that fixes each one for your SDK.
-6. **Report.** Coverage in dollars and percent, and the gaps, biggest first.
+6. **Pricing page.** Give it your public pricing page (`--pricing-url`) and up to three competitor pages (`--competitor`, repeatable). It reads them and stores the plans it finds, so the pricing step can explain itself against them.
+7. **Report.** Coverage in dollars and percent, and the gaps, biggest first.
 
 Every call goes to your own providers only, and lands in a local audit log (`.pricelab/audit.log` in that folder) with no keys or bodies. The **Data** page shows the same report in the app; on the demo the AI provider side is labelled example data.
+
+## Pricing context
+
+The pricing step reads your public pricing page and up to three competitor pages, and turns each into plans: price, currency, billing period, unit, what is included, limits, overage, free tier, and who the page sells to. Any price that is not in the page text is marked "Check this", and you can correct every field. The three models are then explained against that context, and each sentence carries chips for its sources (pricing page, Stripe, AI cost, the proposal, a competitor). pricelab checks every sentence after the model writes it and drops any that quotes a number found in no source; "How this was worked out" lists every fact it could use. Pages are fetched over https only, on port 443, with a 12 second timeout and a 2 MB cap, and any address that resolves to a private, loopback or link-local network is refused at every redirect. With no LLM key, a plain parser reads the plans and the explanations are written from the same facts. The demo reads a fictional tutorly page and two fictional competitors served by the app itself (`/demo/tutorly/pricing`), all prepared at startup.
 
 ## AI cost
 

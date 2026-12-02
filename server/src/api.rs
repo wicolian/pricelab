@@ -4,6 +4,7 @@
 
 use crate::{
     config::Config,
+    context::{self, Context},
     db::{CostEvent, Db},
     margin::{self, Analysis},
     metronome::Metronome,
@@ -18,7 +19,11 @@ use axum::{
     body::Bytes,
     extract::{FromRequestParts, Query, State},
     http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
+    extract::Path,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse, Response,
+    },
     routing::{get, post},
     Json, Router,
 };
@@ -167,6 +172,10 @@ pub fn router(app: App) -> Router {
         .route("/api/sync", post(sync_now))
         .route("/api/analysis", get(analysis))
         .route("/api/proposals", get(get_proposals).post(make_proposals))
+        .route("/api/proposals/stream", post(stream_proposals))
+        .route("/api/context", get(get_context).put(save_context))
+        .route("/api/context/read", post(read_context))
+        .route("/demo/{slug}/pricing", get(demo_page))
         .route("/api/replay", get(get_replay).post(start_replay))
         .route("/api/switch", get(get_switch).post(start_switch))
         .route("/api/switch/plan", get(switch_plan))
@@ -573,7 +582,8 @@ async fn make_proposals(State(app): State<App>, W(ws): W) -> R<Proposals> {
     if a.by_feature.iter().all(|f| f.cost_cents == 0) {
         return Err(bad(StatusCode::CONFLICT, "pricelab needs AI cost to price against. Set a cost per unit on the workspace page, or send cost events"));
     }
-    let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a).await?;
+    let ctx: Option<Context> = ws.db.get("pricing_context")?;
+    let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), &mut |_| {}).await?;
     ws.db.put("proposals", &p)?;
     Ok(Json(p))
 }
@@ -991,11 +1001,20 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
     let mv = crate::sources::metronome_view(ws.metronome.as_ref(), &snap).await;
     let r = crate::sources::demo::report(&snap, &ws.db, mv)?;
     ws.db.put("sources_report", &r)?;
+    step("context");
+    let ctx = match ws.db.get::<Context>("pricing_context")? {
+        Some(c) => c,
+        None => {
+            let c = context::demo(&ws.id, &ws.cfg, &ws.cfg.public_url).await?;
+            ws.db.put("pricing_context", &c)?;
+            c
+        }
+    };
     step("pricing");
-    let p = match ws.db.get::<Proposals>("proposals")? {
+    let p = match ws.db.get::<Proposals>("proposals")?.filter(|p| p.with_context) {
         Some(p) => p,
         None => {
-            let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a).await?;
+            let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, Some(&ctx), &mut |_| {}).await?;
             ws.db.put("proposals", &p)?;
             p
         }
@@ -1058,4 +1077,209 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         _ => {}
     }
     Ok(StatusCode::OK)
+}
+
+// ---------- pricing context and streamed ai answers ----------
+
+fn ev(name: &str, data: Value) -> Event {
+    Event::default().event(name).data(data.to_string())
+}
+
+/// a server-sent event stream fed from a channel. when the visitor cancels or leaves,
+/// the channel closes and the work behind it stops
+fn sse(rx: tokio::sync::mpsc::Receiver<Event>) -> Response {
+    let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (Ok::<_, std::convert::Infallible>(e), rx)) });
+    let mut res = Sse::new(stream).keep_alive(KeepAlive::default()).into_response();
+    res.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
+    res
+}
+
+/// run `work` behind an event stream; it stops as soon as nobody is listening
+fn spawn_stream<F, Fut>(work: F) -> Response
+where
+    F: FnOnce(tokio::sync::mpsc::Sender<Event>) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel::<Event>(64);
+    let watch = tx.clone();
+    let fut = work(tx);
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = watch.closed() => tracing::info!("stream cancelled by the client"),
+            _ = fut => {}
+        }
+    });
+    sse(rx)
+}
+
+async fn get_context(W(ws): W) -> R<Value> {
+    let c: Option<Context> = ws.db.get("pricing_context")?;
+    let file = crate::sources::load_config(&crate::sources::config_path()).ok().flatten();
+    Ok(Json(json!({
+        "context": c,
+        // addresses from pricelab init, to fill the form
+        "suggested": file.and_then(|f| f.pricing),
+    })))
+}
+
+async fn save_context(State(app): State<App>, W(ws): W, Json(mut c): Json<Context>) -> R<Context> {
+    writable(&app, &ws, "correct the pricing context")?;
+    let old: Context = ws.db.get("pricing_context")?.unwrap_or_default();
+    for p in c.page.iter_mut().chain(c.competitors.iter_mut()) {
+        p.plans.retain(|x| !x.name.trim().is_empty());
+        if p.plans.len() > 12 {
+            p.plans.truncate(12);
+        }
+        // a correction changes what was read, never where it was read from: the address,
+        // the reader and the fictional label come from the stored reading
+        let Some(b) = old.all().find(|o| o.id == p.id) else {
+            return Err(bad(StatusCode::BAD_REQUEST, "That page was not read here. Read it first, then correct it"));
+        };
+        p.url = b.url.clone();
+        p.source = b.source.clone();
+        p.read_at = b.read_at;
+        p.fictional = b.fictional;
+        let before = Some(b);
+        if before.is_none_or(|b| serde_json::to_value(&b.plans).ok() != serde_json::to_value(&p.plans).ok() || b.positioning != p.positioning || b.target_customer != p.target_customer) {
+            p.edited = true;
+            // a person typed it, so it stands as checked
+            for x in &mut p.plans {
+                x.verified = true;
+            }
+        }
+    }
+    c.competitors.truncate(3);
+    ws.db.put("pricing_context", &c)?;
+    Ok(Json(c))
+}
+
+#[derive(Deserialize)]
+struct ReadReq {
+    #[serde(default)]
+    page_url: String,
+    #[serde(default)]
+    competitors: Vec<String>,
+}
+
+/// fetch the pricing page and up to 3 competitor pages, and stream the plans as they are read
+async fn read_context(State(app): State<App>, W(ws): W, Json(req): Json<ReadReq>) -> Result<Response, ApiError> {
+    writable(&app, &ws, "read a pricing page")?;
+    let comps: Vec<String> = req.competitors.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    if req.page_url.trim().is_empty() && comps.is_empty() {
+        return Err(bad(StatusCode::BAD_REQUEST, "Enter your pricing page address"));
+    }
+    if comps.len() > 3 {
+        return Err(bad(StatusCode::BAD_REQUEST, "Up to 3 competitors"));
+    }
+    // refuse a bad address before the stream starts, so the form can say which one
+    for u in std::iter::once(&req.page_url).filter(|u| !u.trim().is_empty()).chain(comps.iter()) {
+        crate::fetch::parse_url(u).map_err(|e| bad(StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    Ok(spawn_stream(move |tx| async move {
+        let mut ctx: Context = ws.db.get("pricing_context").ok().flatten().unwrap_or_default();
+        let mut jobs: Vec<(String, String)> = vec![];
+        if !req.page_url.trim().is_empty() {
+            jobs.push(("page".into(), req.page_url.trim().to_string()));
+        }
+        for (i, u) in comps.iter().enumerate() {
+            jobs.push((format!("c{}", i + 1), u.clone()));
+        }
+        let mut read: Vec<context::PageInfo> = vec![];
+        let mut failed: Vec<Value> = vec![];
+        for (id, url) in jobs {
+            let host = crate::fetch::parse_url(&url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or(url.clone());
+            let _ = tx.send(ev("stage", json!({"id": id, "label": format!("Reading {host}")}))).await;
+            let started = std::time::Instant::now();
+            let page = crate::fetch::fetch(&url).await;
+            crate::activity::record(&ws.id, "web", "GET", &format!("https://{host}"), "read a pricing page", if page.is_ok() { 200 } else { 0 }, started.elapsed().as_millis() as u64, None);
+            let res = match page {
+                Ok(page) => {
+                    let _ = tx.send(ev("stage", json!({"id": id, "label": format!("Finding the plans on {host}")}))).await;
+                    let t = tx.clone();
+                    let idc = id.clone();
+                    context::extract(&ws.id, &ws.cfg, &id, &page, &mut move |p| {
+                        let _ = t.try_send(ev("partial", json!({"id": idc, "info": p})));
+                    })
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            match res {
+                Ok(info) => {
+                    let _ = tx.send(ev("page", json!({"id": id, "info": info}))).await;
+                    read.push(info);
+                }
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    let _ = tx.send(ev("page_error", json!({"id": id, "url": url, "message": msg}))).await;
+                    failed.push(json!({"id": id, "url": url, "message": msg}));
+                }
+            }
+        }
+        // the form sends the whole list: the context becomes exactly that list. a page that
+        // failed keeps its last good reading when it is the same site
+        let same_site = |old: &context::PageInfo, url: &str| {
+            let h = |u: &str| crate::fetch::parse_url(u).ok().and_then(|u| u.host_str().map(String::from));
+            h(&old.url).is_some() && h(&old.url) == h(url)
+        };
+        let pick = |id: &str, url: &str, old: Option<context::PageInfo>, read: &[context::PageInfo]| {
+            read.iter().find(|r| r.id == id).cloned().or(old.filter(|o| same_site(o, url)))
+        };
+        let old_page = ctx.page.take();
+        ctx.page = if req.page_url.trim().is_empty() { None } else { pick("page", &req.page_url, old_page, &read) };
+        let old_comps = std::mem::take(&mut ctx.competitors);
+        for (i, u) in comps.iter().enumerate() {
+            let id = format!("c{}", i + 1);
+            let old = old_comps.iter().find(|o| o.id == id).cloned();
+            if let Some(info) = pick(&id, u, old, &read) {
+                ctx.competitors.push(info);
+            }
+        }
+        if let Err(e) = ws.db.put("pricing_context", &ctx) {
+            let _ = tx.send(ev("error", json!({"message": format!("{e:#}")}))).await;
+            return;
+        }
+        let _ = tx.send(ev("done", json!({"context": ctx, "failed": failed}))).await;
+    }))
+}
+
+/// draft the three models and stream the explanations as the model writes them
+async fn stream_proposals(State(app): State<App>, W(ws): W) -> Result<Response, ApiError> {
+    writable(&app, &ws, "draft new pricing models")?;
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let a: Analysis = ws.db.get("analysis")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    if a.by_feature.iter().all(|f| f.cost_cents == 0) {
+        return Err(bad(StatusCode::CONFLICT, "pricelab needs AI cost to price against. Set a cost per unit on the workspace page, or send cost events"));
+    }
+    let ctx: Option<Context> = ws.db.get("pricing_context")?;
+    Ok(spawn_stream(move |tx| async move {
+        let label = if ws.cfg.llm_key.is_some() { "Reading your numbers and pricing page" } else { "Drafting from your numbers" };
+        let _ = tx.send(ev("stage", json!({"label": label}))).await;
+        let t = tx.clone();
+        let res = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), &mut move |p| {
+            let _ = t.try_send(ev("partial", p.clone()));
+        })
+        .await;
+        match res {
+            Ok(p) => match ws.db.put("proposals", &p) {
+                Ok(()) => {
+                    let _ = tx.send(ev("done", json!(p))).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(ev("error", json!({"message": format!("{e:#}")}))).await;
+                }
+            },
+            Err(e) => {
+                let _ = tx.send(ev("error", json!({"message": format!("{e:#}")}))).await;
+            }
+        }
+    }))
+}
+
+/// the demo's fictional pricing pages
+async fn demo_page(Path(slug): Path<String>) -> Response {
+    match context::demo_html(&slug) {
+        Some(html) => ([(header::CACHE_CONTROL, "public, max-age=300")], Html(html)).into_response(),
+        None => (StatusCode::NOT_FOUND, "No such demo page").into_response(),
+    }
 }

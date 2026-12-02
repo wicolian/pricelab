@@ -111,7 +111,11 @@ export type PricingModel = {
   credit_rates: Record<string, number>
   credit_cents: number
   tiers: Tier[]
+  explain?: Claim[]
 }
+export type Claim = { text: string; sources: string[] }
+export type AiSource = { id: string; kind: string; label: string; url?: string | null; fictional?: boolean }
+export type Fact = { source: string; text: string }
 export type Proposals = {
   generated_at: number
   source: string
@@ -119,7 +123,40 @@ export type Proposals = {
   recommendation: string
   models: PricingModel[]
   hash: string
+  sources?: AiSource[]
+  facts?: Fact[]
+  dropped?: number
+  with_context?: boolean
 }
+
+export type PagePlan = {
+  name: string
+  price: number | null
+  currency: string
+  period: string
+  unit: string
+  included: string[]
+  limits: string[]
+  overage: string
+  price_text: string
+  verified: boolean
+}
+export type PageInfo = {
+  id: string
+  url: string
+  name: string
+  title: string
+  positioning: string
+  target_customer: string
+  free_tier: string
+  plans: PagePlan[]
+  source: string
+  read_at: number
+  fictional: boolean
+  edited: boolean
+}
+export type PricingContext = { page: PageInfo | null; competitors: PageInfo[] }
+export type ContextResponse = { context: PricingContext | null; suggested: { page_url: string; competitors: string[] } | null }
 
 export type ModelResult = {
   id: string

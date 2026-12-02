@@ -206,6 +206,17 @@ pub struct FileConfig {
     pub mapping: MappingCfg,
     #[serde(default)]
     pub sync: SyncCfg,
+    /// the business's public pricing page and competitors, read for the pricing explanations
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<PricingCfg>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct PricingCfg {
+    #[serde(default)]
+    pub page_url: String,
+    #[serde(default)]
+    pub competitors: Vec<String>,
 }
 
 fn one() -> u32 {

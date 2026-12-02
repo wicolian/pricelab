@@ -1,8 +1,10 @@
-import { useState } from 'react'
-import { api, ApiError, type AnalysisResponse, type Component, type PricingModel, type Proposals } from '../api'
+import { useRef, useState } from 'react'
+import { api, ApiError, type AiSource, type AnalysisResponse, type Claim, type Component, type PricingModel, type Proposals } from '../api'
 import { useApp } from '../App'
 import { ArrowRight, Coins, RefreshCw, Tags, Target, TriangleAlert, Users, type LucideIcon } from 'lucide-react'
 import { ago, DemoLock, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, unitPrice, usd, useLoad } from '../ui'
+import { aborted, AiClaims, AiFoot, revealAll, streamPost, Thinking, useReplay, Workings, type AiStatus } from '../ai'
+import PricingContextPanel from './PricingContext'
 
 function line(c: Component, meters: Record<string, string>) {
   if (c.kind === 'flat') return ['Platform fee', `${usd(c.amount_cents)} / mo`]
@@ -14,8 +16,15 @@ function line(c: Component, meters: Record<string, string>) {
 
 const ICONS: Record<string, LucideIcon> = { seat_overage: Users, credits: Coins, outcome: Target }
 
-function ModelCard({ m, rec, meters, i }: { m: PricingModel; rec: boolean; meters: Record<string, string>; i: number }) {
-  const Icon = ICONS[m.id] ?? Tags
+const IDS = ['seat_overage', 'credits', 'outcome']
+const NAMES: Record<string, string> = { seat_overage: 'Seat plus overage', credits: 'Unified credits', outcome: 'Pay per output' }
+
+/** the text parts of a model while it streams, or after */
+type ModelText = { id: string; name: string; headline: string; explain: Claim[]; risks: string[] }
+
+function ModelCard({ m, text, rec, meters, i, sources, status, writing }: { m?: PricingModel; text: ModelText; rec: boolean; meters: Record<string, string>; i: number; sources: AiSource[]; status: AiStatus; writing: boolean }) {
+  const Icon = ICONS[text.id] ?? Tags
+  const claims = text.explain.length || status !== 'done' ? text.explain : (m?.reasoning ?? []).slice(0, 3).map((r) => ({ text: r, sources: [] }))
   return (
     <div className={'card model' + (rec ? ' rec' : '')} style={{ animation: `rise var(--slow) var(--ease-out) ${i * 60}ms both` }}>
       <div className="model-top">
@@ -25,15 +34,11 @@ function ModelCard({ m, rec, meters, i }: { m: PricingModel; rec: boolean; meter
         {rec && <span className="tag blue">Recommended</span>}
       </div>
       <div>
-        <h3>{m.name}</h3>
-        <p className="hl">{m.headline}</p>
+        <h3>{text.name || NAMES[text.id]}</h3>
+        <p className="hl">{text.headline || (status === 'done' ? '' : '\u00a0')}</p>
       </div>
-      <ul>
-        {m.reasoning.slice(0, 2).map((r, k) => (
-          <li key={k}>{r}</li>
-        ))}
-      </ul>
-      {Object.keys(m.credit_rates).length > 0 && (
+      {claims.length ? <AiClaims claims={claims} sources={sources} status={status === 'streaming' && !writing ? 'done' : status} /> : status !== 'done' ? <Thinking label="Waiting for its turn" /> : null}
+      {m && status === 'done' && Object.keys(m.credit_rates).length > 0 && (
         <div className="rates">
           {Object.entries(m.credit_rates).map(([k, v]) => (
             <div key={k}>
@@ -44,10 +49,10 @@ function ModelCard({ m, rec, meters, i }: { m: PricingModel; rec: boolean; meter
           <span className="sub">Credits per action, 1 credit = {m.credit_cents}c</span>
         </div>
       )}
-      {m.risks[0] && (
+      {text.risks[0] && (
         <p className="risk">
           <TriangleAlert size={15} strokeWidth={1.7} aria-hidden />
-          <span>{m.risks[0]}</span>
+          <span>{text.risks[0]}</span>
         </p>
       )}
     </div>
@@ -102,6 +107,27 @@ function PriceTable({ models, meters, rec }: { models: PricingModel[]; meters: R
   )
 }
 
+type Run = { status: AiStatus; stage: string; partial: any; error?: string }
+
+/** the streamed json, read as the model texts so far */
+function partialTexts(v: any): { recommended: string; recommendation: string; models: ModelText[] } {
+  const models: any[] = Array.isArray(v?.models) ? v.models : []
+  return {
+    recommended: typeof v?.recommended === 'string' ? v.recommended : '',
+    recommendation: typeof v?.recommendation === 'string' ? v.recommendation : '',
+    models: IDS.map((id) => {
+      const m = models.find((x) => x?.id === id) ?? {}
+      return {
+        id,
+        name: typeof m.name === 'string' ? m.name : '',
+        headline: typeof m.headline === 'string' ? m.headline : '',
+        explain: (Array.isArray(m.explain) ? m.explain : []).filter((c: any) => typeof c?.text === 'string').map((c: any) => ({ text: c.text, sources: Array.isArray(c.sources) ? c.sources : [] })),
+        risks: (Array.isArray(m.risks) ? m.risks : []).filter((r: any) => typeof r === 'string'),
+      }
+    }),
+  }
+}
+
 export default function Models() {
   const { go, refresh, state, connect } = useApp()
   const { data, setData, error, loading, reload } = useLoad(async () => {
@@ -114,32 +140,57 @@ export default function Models() {
     ])
     return { p, a }
   }, [state?.account?.id, state?.has_proposals])
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+  const [run, setRun] = useState<Run | null>(null)
+  const [stale, setStale] = useState(false)
+  const ctrl = useRef<AbortController | null>(null)
   const meters: Record<string, string> = Object.fromEntries((data?.a?.meters ?? []).map((m) => [m.event_name, m.display_name]))
+  const demo = !!state?.demo
+  const p = data?.p
+  // the demo's answer is stored; it replays with the same streaming look, in about 1.5 seconds
+  const replay = useReplay(demo && !!p, 1500)
 
   const generate = async () => {
-    setBusy(true)
-    setErr(null)
+    ctrl.current?.abort()
+    ctrl.current = new AbortController()
+    setRun({ status: 'thinking', stage: 'Reading your numbers', partial: null })
+    let finished = false
     try {
-      const p = await api<Proposals>('/api/proposals', { method: 'POST' })
-      setData({ p, a: data?.a ?? null })
-      refresh()
+      await streamPost(
+        '/api/proposals/stream',
+        null,
+        (ev, d) => {
+          if (ev === 'stage') setRun((r) => r && { ...r, stage: d.label })
+          if (ev === 'partial') setRun((r) => r && { ...r, status: 'streaming', partial: d })
+          if (ev === 'error') {
+            finished = true
+            setRun((r) => r && { ...r, status: 'error', error: d.message })
+          }
+          if (ev === 'done') {
+            finished = true
+            setData({ p: d, a: data?.a ?? null })
+            setRun(null)
+            setStale(false)
+            refresh()
+          }
+        },
+        ctrl.current.signal,
+      )
+      if (!finished) setRun((r) => r && { ...r, status: 'error', error: 'The connection closed before the answer finished.' })
     } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setBusy(false)
+      if (aborted(e)) setRun((r) => r && { ...r, status: 'stopped' })
+      else setRun((r) => r && { ...r, status: 'error', error: (e as Error).message })
     }
   }
+  const stop = () => ctrl.current?.abort()
+  const live = run && (run.status === 'thinking' || run.status === 'streaming')
 
-  const p = data?.p
   const nav = (
     <SubNav title="Pricing">
       {p && <span className="sub">{ago(p.generated_at)}</span>}
-      {p && !state?.demo && (
-        <button className="btn" onClick={generate} disabled={busy}>
-          {busy ? <Spin /> : <RefreshCw size={14} strokeWidth={1.8} />}
-          {busy ? 'Thinking' : 'Ask again'}
+      {p && !demo && (
+        <button className="btn" onClick={generate} disabled={!!live}>
+          {live ? <Spin /> : <RefreshCw size={14} strokeWidth={1.8} />}
+          {live ? 'Writing' : 'Ask again'}
         </button>
       )}
       {p && (
@@ -150,6 +201,7 @@ export default function Models() {
       )}
     </SubNav>
   )
+  const context = <PricingContextPanel demo={demo} onConnect={connect} onChanged={() => setStale(true)} />
 
   if (loading)
     return (
@@ -184,63 +236,110 @@ export default function Models() {
         </div>
       </>
     )
-  if (!p)
+
+  // the text on screen: the stream while it runs, the stored answer after (replayed in the demo)
+  const sources: AiSource[] = p?.sources ?? []
+  let status: AiStatus = 'done'
+  let rec = p?.recommended ?? ''
+  let recText = p?.recommendation ?? ''
+  let texts: ModelText[] = (p?.models ?? []).map((m) => ({ id: m.id, name: m.name, headline: m.headline, explain: m.explain ?? [], risks: m.risks }))
+  if (run) {
+    const t = partialTexts(run.partial)
+    status = run.status
+    rec = t.recommended || rec
+    recText = t.recommendation
+    texts = t.models
+  } else if (replay < 1) {
+    status = 'streaming'
+    const flat = [recText, ...texts.flatMap((m) => [m.headline, ...m.explain.map((c) => c.text), ...m.risks])]
+    const cut = revealAll(flat, replay)
+    let k = 0
+    recText = cut[k++]
+    texts = texts.map((m) => ({
+      ...m,
+      headline: cut[k++],
+      explain: m.explain.map((c) => ({ ...c, text: cut[k++] })).filter((c) => c.text),
+      risks: m.risks.map(() => cut[k++]).filter(Boolean),
+    }))
+  }
+
+  if (!p && !run)
     return (
       <>
         {nav}
         <div className="page enter">
-          {err && <ErrorBox error={err} />}
           <Empty
             title="Three ways to price this business"
             action={
               state?.warming ? (
-                <span className="sub"><Spin /> Drafting the demo models</span>
-              ) : state?.demo ? (
+                <span className="sub">
+                  <Spin /> Drafting the demo models
+                </span>
+              ) : demo ? (
                 <DemoLock what="draft pricing models" onConnect={connect} />
               ) : (
-                <button className="btn primary big" onClick={generate} disabled={busy}>
-                  {busy ? <Spin /> : null}
-                  {busy ? 'Reading your numbers' : 'Suggest pricing models'}
+                <button className="btn primary big" onClick={generate}>
+                  Suggest pricing models
                 </button>
               )
             }
           >
-            Seat plus overage, unified credits and pay per output. Drafted from your unit costs, tuned and explained by AI. Nothing changes in Stripe.
+            Seat plus overage, unified credits and pay per output. Drafted from your unit costs, tuned and explained by AI against your pricing page. Nothing changes in Stripe.
           </Empty>
+          {context}
         </div>
       </>
     )
 
-  const recName = p.models.find((m) => m.id === p.recommended)?.name ?? p.recommended
+  // only the block being written right now carries the caret: the last one with text
+  const filled = (t: ModelText) => !!(t.headline || t.explain.length || t.risks.length)
+  const writing = status === 'streaming' ? (texts.map(filled).lastIndexOf(true) >= 0 ? texts[texts.map(filled).lastIndexOf(true)].id : 'rec') : ''
+
+  const recName = texts.find((m) => m.id === rec)?.name || p?.models.find((m) => m.id === rec)?.name || NAMES[rec] || ''
   return (
     <>
       {nav}
       <div className="page enter">
-        <div className="card pad" style={{ display: 'grid', gridTemplateColumns: '44px 1fr', gap: 24, alignItems: 'start', padding: 36 }}>
+        {stale && !run && !demo && (
+          <div className="note-bar action">
+            The business context changed. Use <b>Ask again</b> above to explain the models against it.
+          </div>
+        )}
+        <div className="card pad rec-card">
           <Logo kind="ai" />
-          <div>
-            <div className="sub">{p.source}</div>
-            <h2 style={{ margin: '4px 0 0', font: '600 28px/1.2 var(--display)', letterSpacing: '-0.025em' }}>Start with {recName.charAt(0).toLowerCase() + recName.slice(1)}.</h2>
-            <p className="muted" style={{ margin: '10px 0 0', fontSize: 16, maxWidth: 860 }}>
-              {p.recommendation.split('. ').slice(0, 2).join('. ').replace(/\.?$/, '.')}
-            </p>
+          <div style={{ minWidth: 0 }}>
+            <div className="sub">{run ? (run.status === 'thinking' ? 'Working' : 'Writing') : p?.source}</div>
+            {run?.status === 'thinking' && !recText ? (
+              <Thinking label={run.stage} />
+            ) : (
+              <>
+                <h2 className="rec-h">{recName ? `Start with ${recName.charAt(0).toLowerCase() + recName.slice(1)}.` : '\u00a0'}</h2>
+                <AiClaims claims={recText ? [{ text: recText, sources: [] }] : []} sources={sources} status={status === 'streaming' && writing !== 'rec' ? 'done' : status} />
+              </>
+            )}
+            {run && <AiFoot status={run.status} error={run.error} onStop={stop} onRetry={generate} kept={!!run.partial} />}
           </div>
         </div>
-        {err && <ErrorBox error={err} />}
         <div className="grid-3" style={{ marginTop: 32 }}>
-          {p.models.map((m, i) => (
-            <ModelCard key={m.id} m={m} rec={m.id === p.recommended} meters={meters} i={i} />
+          {texts.map((t, i) => (
+            <ModelCard key={t.id} m={p?.models.find((m) => m.id === t.id)} text={t} rec={t.id === rec} meters={meters} i={i} sources={sources} status={status} writing={writing === t.id} />
           ))}
         </div>
-        <div className="section">
-          <div className="section-h">
-            <div>
-              <h2>Price lists</h2>
-              <p>What each plan becomes under each model. These go into Stripe when you switch.</p>
+        {p && !run && (
+          <Workings facts={p.facts ?? []} sources={sources} dropped={p.dropped} model={p.source.includes(' via ') ? p.source : undefined} />
+        )}
+        {context}
+        {p && (
+          <div className="section">
+            <div className="section-h">
+              <div>
+                <h2>Price lists</h2>
+                <p>What each plan becomes under each model. These go into Stripe when you switch.</p>
+              </div>
             </div>
+            <PriceTable models={p.models} meters={meters} rec={p.recommended} />
           </div>
-          <PriceTable models={p.models} meters={meters} rec={p.recommended} />
-        </div>
+        )}
         <p className="sub" style={{ marginTop: 32 }}>
           Drafted at about 3x your cost per unit, then tuned by AI inside guard rails. Why credits and outputs beat token passthrough:{' '}
           <a href="https://stripe.com/blog/where-pricing-is-headed" target="_blank" rel="noreferrer">
