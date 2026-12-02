@@ -3,7 +3,7 @@
 //! sheet. visitor keys live only in this process's memory, never on disk.
 
 use crate::{
-    emails,
+    alert, emails,
     config::Config,
     context::{self, Context},
     db::{CostEvent, Db},
@@ -200,6 +200,8 @@ impl FromRequestParts<App> for W {
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/api/state", get(state))
+        .route("/api/alert", get(alert_status).post(alert_save).delete(alert_remove))
+        .route("/api/alert/test", post(alert_test))
         .route("/api/mcp", get(mcp_status))
         .route("/api/mcp/token", post(mcp_new_token))
         .route("/mcp", post(mcp_post).get(mcp_no_stream).delete(mcp_no_stream))
@@ -1840,6 +1842,111 @@ async fn stream_emails(State(app): State<App>, W(ws): W, Json(req): Json<EmailsR
             }
         }
     }))
+}
+
+// ---------- weekly alert to slack ----------
+
+fn alert_message(app: &App, ws: &Ws) -> Result<Option<alert::Message>, ApiError> {
+    let Some(a) = ws.db.get::<Analysis>("analysis")? else { return Ok(None) };
+    let business = if is_demo(app, ws) {
+        ws.cfg.scope.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(|| "the demo".into())
+    } else {
+        ws.db.get::<Snapshot>("snapshot")?.map(|s| s.account_name).filter(|n| !n.is_empty()).unwrap_or_else(|| "your workspace".into())
+    };
+    Ok(Some(alert::message(&a, &business, &format!("{}/margin", app.base.public_url.trim_end_matches('/')))))
+}
+
+async fn alert_status(State(app): State<App>, W(ws): W) -> R<Value> {
+    let s: alert::Settings = ws.db.get("alert")?.unwrap_or_default();
+    let saved = s.webhook_sealed.is_some();
+    Ok(Json(json!({
+        "demo": is_demo(&app, &ws),
+        "can_save": app.vault.is_some(),
+        "saved": saved,
+        "on": saved && s.on,
+        "hint": saved.then_some(s.hint),
+        "last_sent_at": s.last_sent_at,
+        "last_result": s.last_result,
+        "last_ok": s.last_ok,
+        "next_at": (saved && s.on).then(|| s.last_sent_at.unwrap_or(s.saved_at) + alert::EVERY),
+        "preview": alert_message(&app, &ws)?,
+    })))
+}
+
+#[derive(Deserialize)]
+struct AlertSave {
+    webhook: Option<String>,
+    on: Option<bool>,
+}
+
+async fn alert_save(State(app): State<App>, W(ws): W, Json(req): Json<AlertSave>) -> R<Value> {
+    if is_demo(&app, &ws) {
+        return Err(bad(StatusCode::FORBIDDEN, "The demo shows the preview only. Use your own sandbox to send alerts."));
+    }
+    let mut s: alert::Settings = ws.db.get("alert")?.unwrap_or_default();
+    if let Some(url) = req.webhook.as_deref().filter(|u| !u.trim().is_empty()) {
+        let url = alert::check_webhook(url).map_err(|e| bad(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        let vault = app.vault.clone().ok_or_else(|| bad(StatusCode::SERVICE_UNAVAILABLE, "This server has no key to keep a webhook safe, so it cannot save one"))?;
+        s.webhook_sealed = Some(vault.seal(&url).map_err(|e| bad(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?);
+        s.hint = alert::hint(&url);
+        s.saved_at = chrono::Utc::now().timestamp();
+        s.last_result = None;
+        s.on = true;
+    }
+    if s.webhook_sealed.is_none() {
+        return Err(bad(StatusCode::BAD_REQUEST, "Paste a Slack webhook first"));
+    }
+    if let Some(on) = req.on {
+        s.on = on;
+    }
+    ws.db.put("alert", &s)?;
+    alert_status(State(app), W(ws)).await
+}
+
+async fn alert_remove(State(app): State<App>, W(ws): W) -> R<Value> {
+    if is_demo(&app, &ws) {
+        return Err(bad(StatusCode::FORBIDDEN, "The demo has no alert to remove"));
+    }
+    ws.db.del("alert")?;
+    alert_status(State(app), W(ws)).await
+}
+
+/// send the alert now, to the saved webhook, and remember how it went
+pub async fn send_alert(app: &App, ws: &Ws) -> Result<(), ApiError> {
+    let mut s: alert::Settings = ws.db.get("alert")?.unwrap_or_default();
+    let sealed = s.webhook_sealed.clone().ok_or_else(|| bad(StatusCode::BAD_REQUEST, "Paste a Slack webhook first"))?;
+    let vault = app.vault.clone().ok_or_else(|| bad(StatusCode::SERVICE_UNAVAILABLE, "This server cannot open the saved webhook"))?;
+    let url = vault.open(&sealed).map_err(|_| bad(StatusCode::CONFLICT, "The saved webhook cannot be opened on this server. Paste it again."))?;
+    let m = alert_message(app, ws)?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first, so the alert has numbers"))?;
+    let res = alert::send(&url, &alert::slack_body(&m)).await;
+    s.last_sent_at = Some(chrono::Utc::now().timestamp());
+    s.last_ok = res.is_ok();
+    s.last_result = Some(match &res {
+        Ok(()) => "Sent".into(),
+        Err(e) => format!("{e:#}"),
+    });
+    ws.db.put("alert", &s)?;
+    crate::activity::record(&ws.id, "slack", "POST", "incoming webhook", "Weekly margin alert to Slack", if res.is_ok() { 200 } else { 502 }, 0, None);
+    res.map_err(|e| bad(StatusCode::BAD_GATEWAY, &format!("{e:#}")))
+}
+
+async fn alert_test(State(app): State<App>, W(ws): W) -> R<Value> {
+    if is_demo(&app, &ws) {
+        return Err(bad(StatusCode::FORBIDDEN, "The demo shows the preview only. Use your own sandbox to send alerts."));
+    }
+    send_alert(&app, &ws).await?;
+    alert_status(State(app), W(ws)).await
+}
+
+/// the weekly job calls this after its margin check
+pub async fn weekly_alert(app: &App, ws: &Ws) {
+    let Ok(Some(s)) = ws.db.get::<alert::Settings>("alert") else { return };
+    let due = s.on && s.webhook_sealed.is_some() && chrono::Utc::now().timestamp() - s.last_sent_at.unwrap_or(s.saved_at) >= alert::EVERY;
+    if due && !is_demo(app, ws) {
+        if let Err(e) = send_alert(app, ws).await {
+            tracing::warn!("weekly alert for {} did not send: {}", ws.id, e.1);
+        }
+    }
 }
 
 // ---------- mcp: pricelab from claude, chatgpt or any mcp client ----------
