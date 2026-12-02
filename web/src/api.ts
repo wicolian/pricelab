@@ -300,6 +300,7 @@ export type PublicPricing = {
   cap_cents: number
   months: number
   enterprise: { monthly_cents: number; annual_cents: number; monthly?: string; annual?: string } | null
+  test_mode?: boolean
   stripe_sign_in: boolean
 }
 
