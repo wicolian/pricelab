@@ -1870,6 +1870,8 @@ async fn mcp_status(State(app): State<App>, W(ws): W) -> R<Value> {
         "demo_url": demo.then(|| mcp_url(&app, mcp::DEMO)),
         "has_token": ws.db.get::<String>("mcp_token_hash")?.is_some(),
         "created_at": ws.db.get::<i64>("mcp_token_at")?,
+        "used_at": ws.db.get::<i64>("mcp_used_at")?,
+        "used_tool": ws.db.get::<String>("mcp_used_tool")?,
         "tools": mcp::TOOLS.iter().map(|t| json!({"name": t.name, "title": t.title, "description": t.description})).collect::<Vec<_>>(),
     })))
 }
@@ -1882,6 +1884,8 @@ async fn mcp_new_token(State(app): State<App>, W(ws): W) -> R<Value> {
     let token = mcp::new_token();
     ws.db.put("mcp_token_hash", &mcp::hash(&token))?;
     ws.db.put("mcp_token_at", &chrono::Utc::now().timestamp())?;
+    ws.db.del("mcp_used_at")?;
+    ws.db.del("mcp_used_tool")?;
     Ok(Json(json!({"token": token, "url": mcp_url(&app, &token), "endpoint": format!("{}/mcp", app.base.public_url.trim_end_matches('/'))})))
 }
 
@@ -1942,6 +1946,10 @@ async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
                 sources: ws.db.get("sources_report").ok().flatten(),
             };
             crate::activity::record(&ws.id, "mcp", "POST", &format!("/mcp {name}"), "An MCP client asked pricelab a question", 200, 0, None);
+            if !demo {
+                let _ = ws.db.put("mcp_used_at", &chrono::Utc::now().timestamp());
+                let _ = ws.db.put("mcp_used_tool", &name.to_string());
+            }
             match mcp::call(&data, name, &req["params"]["arguments"]) {
                 Some(v) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}], "structuredContent": v, "isError": false}),
                 None => return Json(rpc_err(&id, -32602, &format!("Unknown tool: {name}"))).into_response(),

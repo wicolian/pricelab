@@ -1,7 +1,8 @@
-import { ArrowRight, Cpu, Percent, Receipt, RefreshCw, UserX } from 'lucide-react'
+import { ArrowRight, Cpu, Percent, Plug, Receipt, RefreshCw, UserX } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
+import McpSheet from '../Mcp'
 import { ago, Count, DemoLock, Empty, ErrorBox, flag, Logo, MarginBar, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
 
 /** lower-case the first word for use mid-sentence, but keep acronyms like AI */
@@ -24,6 +25,7 @@ export default function Margin() {
   const [syncing, setSyncing] = useState(false)
   const [syncErr, setSyncErr] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
+  const [mcp, setMcp] = useState(false)
 
   const check = async () => {
     setSyncing(true)
@@ -52,12 +54,20 @@ export default function Margin() {
   const nav = (
     <SubNav title="Margin">
       {data && <span className="sub">Checked {ago(data.synced_at)}</span>}
+      {state?.connected && (
+        <button className="btn mcp-open" onClick={() => setMcp(true)} aria-label="Connect to Claude or ChatGPT">
+          <Plug size={14} strokeWidth={1.8} />
+          <span className="long">Connect to Claude or ChatGPT</span>
+          <span className="short">Claude, ChatGPT</span>
+        </button>
+      )}
       {state?.connected && !state.demo && (
         <button className={'btn' + (a ? '' : ' primary')} onClick={check} disabled={syncing}>
           {syncing ? <Spin /> : <RefreshCw size={14} strokeWidth={1.8} />}
           {syncing ? 'Reading Stripe' : a ? 'Check again' : 'Check margin'}
         </button>
       )}
+      {mcp && <McpSheet onClose={() => setMcp(false)} toast={toast} />}
     </SubNav>
   )
 
