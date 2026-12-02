@@ -178,6 +178,10 @@ export type ReplayRow = {
   plan: string
   actual_cents: number[]
   cost_cents: number[]
+  /** the customer's billing currency; paid and replayed amounts are in it */
+  currency?: string
+  /** an amount in that currency's smallest unit times this is us cents */
+  to_usd?: number
   models: Record<string, number[]>
   previews: Record<string, string[]>
 }

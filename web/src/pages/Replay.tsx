@@ -5,6 +5,12 @@ import { useApp } from '../App'
 import { Count, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, SubNav, usd, usdK, useLoad, usePoll } from '../ui'
 
 const sum = (v: number[] = []) => v.reduce((a, b) => a + b, 0)
+const ZERO = new Set(['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'])
+/** an amount in the customer's own currency, from stripe's smallest unit */
+const money = (v: number, cur?: string) =>
+  !cur || cur === 'usd'
+    ? usd(v, 0)
+    : new Intl.NumberFormat('en-US', { style: 'currency', currency: cur.toUpperCase(), maximumFractionDigits: 0 }).format(ZERO.has(cur) ? v : v / 100)
 
 export default function Replay() {
   const { go, refresh, toast, state, connect } = useApp()
@@ -55,14 +61,16 @@ export default function Replay() {
         const actual = sum(row.actual_cents)
         const next = sum(row.models[model])
         const cost = sum(row.cost_cents)
+        // margin compares the bill with ai cost, which is in us dollars
+        const k = row.to_usd || 1
         return {
           ...row,
           actual,
           next,
           cost,
           change: actual ? ((next - actual) / actual) * 100 : 0,
-          before: actual ? ((actual - cost) / actual) * 100 : 0,
-          after: next ? ((next - cost) / next) * 100 : 0,
+          before: actual ? ((actual * k - cost) / (actual * k)) * 100 : 0,
+          after: next ? ((next * k - cost) / (next * k)) * 100 : 0,
         }
       })
       .sort((a, b) => b.change - a.change)
@@ -269,7 +277,10 @@ export default function Replay() {
           <div className="section-h">
             <div>
               <h2>Customer by customer</h2>
-              <p>Biggest change first. Hover a row for its Stripe preview IDs.</p>
+              <p>
+                Biggest change first. Hover a row for its Stripe preview IDs.
+                {rows.some((x) => x.currency && x.currency !== 'usd') && ' Customers who pay in another currency are replayed in it, at the local price pricelab suggests; totals above count them in dollars at Stripe\'s rate.'}
+              </p>
             </div>
           </div>
           <div className="card table-wrap">
@@ -291,8 +302,8 @@ export default function Replay() {
                       {row.name}
                       <span className="meta">{row.plan}</span>
                     </td>
-                    <td className="r num">{usd(row.actual, 0)}</td>
-                    <td className="r num">{usd(row.next, 0)}</td>
+                    <td className="r num">{money(row.actual, row.currency)}</td>
+                    <td className="r num">{money(row.next, row.currency)}</td>
                     <td className={'r num ' + (row.change < -2 ? 'gain-t' : row.change > 2 ? '' : 'muted')}>{pct(row.change, true)}</td>
                     <td className={'r num ' + (row.before < 0 ? 'loss-t' : '')}>{pct(row.before)}</td>
                     <td className={'r num ' + (row.after < 0 ? 'loss-t' : row.after > 55 ? 'gain-t' : '')}>{pct(row.after)}</td>

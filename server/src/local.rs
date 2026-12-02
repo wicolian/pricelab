@@ -56,6 +56,33 @@ pub fn nice(v: f64) -> f64 {
     (v / step).round() * step
 }
 
+/// stripe's zero-decimal currencies: amounts are in whole units, not cents
+pub fn zero_decimal(currency: &str) -> bool {
+    matches!(currency, "bif" | "clp" | "djf" | "gnf" | "jpy" | "kmf" | "krw" | "mga" | "pyg" | "rwf" | "ugx" | "vnd" | "vuv" | "xaf" | "xof" | "xpf")
+}
+
+/// how far pricelab scales a us price for a currency: the local price level, held between
+/// FLOOR and 1. a currency with no price level in the dataset keeps the converted price
+pub fn factor(currency: &str, usd_per_unit: f64) -> f64 {
+    PLACES.iter().find(|p| p.currency == currency).map(|p| (p.ppp * usd_per_unit).clamp(FLOOR, 1.0)).unwrap_or(1.0)
+}
+
+/// a us price in cents as pricelab's manual price in `currency`, in stripe's smallest unit
+pub fn local_amount(usd_cents: i64, currency: &str, usd_per_unit: f64) -> i64 {
+    let major = nice(usd_cents as f64 / 100.0 / usd_per_unit * factor(currency, usd_per_unit));
+    (if zero_decimal(currency) { major } else { major * 100.0 }).round() as i64
+}
+
+/// a usage rate in us cents (decimals allowed) per unit, in `currency`'s smallest unit
+pub fn local_rate(usd_cents: f64, currency: &str, usd_per_unit: f64) -> f64 {
+    let major = usd_cents / 100.0 / usd_per_unit * factor(currency, usd_per_unit);
+    if zero_decimal(currency) {
+        major
+    } else {
+        major * 100.0
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Item {
     pub id: String,
@@ -152,5 +179,18 @@ mod tests {
         assert!((inr.suggested * 0.0108 - 50.0).abs() < 1.0, "india floors at half of $100, got {}", inr.suggested * 0.0108);
         let gbp = r.iter().find(|x| x.currency == "gbp").unwrap();
         assert!(gbp.suggested <= nice(gbp.converted), "never above the converted price");
+    }
+
+    #[test]
+    fn local_amounts_use_stripes_smallest_unit() {
+        // $50 at 150 yen to the dollar, japan's level well above the floor: whole yen, not cents
+        let jpy = local_amount(5_000, "jpy", 1.0 / 150.0);
+        assert!(jpy > 3_000 && jpy < 7_600 && jpy % 100 == 0, "yen, got {jpy}");
+        // pounds go out in pence
+        let gbp = local_amount(5_000, "gbp", 1.25);
+        assert_eq!(gbp % 100, 0);
+        assert!(gbp > 2_000 && gbp <= 4_000, "pence, got {gbp}");
+        // a currency with no price level keeps the converted price
+        assert_eq!(local_amount(5_000, "chf", 1.25), 4_000);
     }
 }
