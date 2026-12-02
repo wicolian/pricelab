@@ -3,8 +3,8 @@
 //! usage percentiles per plan), then the llm tunes the numbers inside guard
 //! rails and writes the reasoning in plain words.
 
-use crate::{config::Config, margin::Analysis, sync::Snapshot};
-use anyhow::{anyhow, Result};
+use crate::{config::Config, context::Context, explain, llm, margin::Analysis, sync::Snapshot};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -52,6 +52,9 @@ pub struct PricingModel {
     pub credit_rates: BTreeMap<String, f64>,
     pub credit_cents: f64,
     pub tiers: Vec<Tier>,
+    /// the explanation against the business context, each claim with its sources
+    #[serde(default)]
+    pub explain: Vec<explain::Claim>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +65,18 @@ pub struct Proposals {
     pub recommendation: String,
     pub models: Vec<PricingModel>,
     pub hash: String,
+    /// where the numbers in the explanations come from
+    #[serde(default)]
+    pub sources: Vec<explain::Source>,
+    /// every number the explanations may use, with its source: the "how this was worked out" list
+    #[serde(default)]
+    pub facts: Vec<explain::Fact>,
+    /// sentences removed because a number in them was in no source
+    #[serde(default)]
+    pub dropped: usize,
+    /// the pricing page or competitors were part of the facts
+    #[serde(default)]
+    pub with_context: bool,
 }
 
 impl PricingModel {
@@ -129,6 +144,8 @@ pub struct PlanStats {
     /// monthly units per account: (median, p75)
     pub usage: BTreeMap<String, (f64, f64)>,
     pub median_monthly_cost_cents: f64,
+    pub p75_monthly_cost_cents: f64,
+    pub max_monthly_cost_cents: f64,
 }
 
 pub fn plan_stats(snap: &Snapshot) -> Vec<PlanStats> {
@@ -162,7 +179,9 @@ pub fn plan_stats(snap: &Snapshot) -> Vec<PlanStats> {
                 per_seat,
                 median_seats: percentile(cs.iter().map(|c| c.seats as f64).collect(), 0.5),
                 usage,
-                median_monthly_cost_cents: percentile(costs, 0.5),
+                median_monthly_cost_cents: percentile(costs.clone(), 0.5),
+                p75_monthly_cost_cents: percentile(costs.clone(), 0.75),
+                max_monthly_cost_cents: costs.iter().copied().fold(0.0, f64::max),
                 plan,
             }
         })
@@ -217,8 +236,9 @@ pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
         headline: String::new(),
         reasoning: vec![],
         risks: vec![],
-        credit_rates: BTreeMap::new(),
         credit_cents: 0.0,
+        credit_rates: BTreeMap::new(),
+        explain: vec![],
         tiers: stats
             .iter()
             .map(|p| {
@@ -265,6 +285,7 @@ pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
         risks: vec![],
         credit_rates: rates.clone(),
         credit_cents,
+        explain: vec![],
         tiers: stats
             .iter()
             .map(|p| {
@@ -304,8 +325,9 @@ pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
         headline: String::new(),
         reasoning: vec![],
         risks: vec![],
-        credit_rates: BTreeMap::new(),
         credit_cents: 0.0,
+        credit_rates: BTreeMap::new(),
+        explain: vec![],
         tiers: stats
             .iter()
             .map(|p| {
@@ -405,13 +427,25 @@ fn clamp_to(draft: f64, v: f64, lo: f64, hi: f64) -> f64 {
     v.clamp(draft * lo, draft * hi)
 }
 
-pub async fn generate(ws: &str, cfg: &Config, snap: &Snapshot, a: &Analysis) -> Result<Proposals> {
+pub async fn generate(
+    ws: &str,
+    cfg: &Config,
+    snap: &Snapshot,
+    a: &Analysis,
+    ctx: Option<&Context>,
+    on_partial: &mut (dyn FnMut(&Value) + Send),
+) -> Result<Proposals> {
+    let ctx = ctx.filter(|c| !c.is_empty());
+    let stats = plan_stats(snap);
     let mut models = draft(snap, a);
     let mut source = "pricelab heuristic (no LLM key set)".to_string();
     let mut recommended = "credits".to_string();
     let mut recommendation = String::new();
+    let mut dropped = 0;
+    let mut written: Option<Value> = None;
     if let Some(key) = &cfg.llm_key {
-        match ask_llm(ws, cfg, key, snap, a, &models).await {
+        let draft_facts = explain::build(snap, a, &stats, ctx, &models);
+        match ask_llm(ws, cfg, key, snap, a, &models, &draft_facts, ctx.is_some(), on_partial).await {
             Ok(v) => {
                 apply_llm(&mut models, &v);
                 if let Some(r) = v["recommended"].as_str() {
@@ -419,8 +453,8 @@ pub async fn generate(ws: &str, cfg: &Config, snap: &Snapshot, a: &Analysis) -> 
                         recommended = r.to_string();
                     }
                 }
-                recommendation = v["recommendation"].as_str().unwrap_or("").to_string();
                 source = format!("{} via {}", cfg.llm_model, host(&cfg.llm_base_url));
+                written = Some(v);
             }
             Err(e) => {
                 tracing::warn!("llm proposal failed, using the draft: {e:#}");
@@ -428,15 +462,65 @@ pub async fn generate(ws: &str, cfg: &Config, snap: &Snapshot, a: &Analysis) -> 
             }
         }
     }
+    // the facts with the final numbers: a sentence that quotes a number the rails changed is removed
+    let facts = explain::build(snap, a, &stats, ctx, &models);
+    let check = explain::Checker::new(&facts);
+    if let Some(v) = &written {
+        let (r, d) = check.text(v["recommendation"].as_str().unwrap_or(""));
+        recommendation = r;
+        dropped += d;
+        for lm in v["models"].as_array().cloned().unwrap_or_default() {
+            let Some(m) = models.iter_mut().find(|m| Some(m.id.as_str()) == lm["id"].as_str()) else { continue };
+            for c in lm["explain"].as_array().cloned().unwrap_or_default() {
+                let claim: explain::Claim = serde_json::from_value(c).unwrap_or_default();
+                match check.claim(&claim) {
+                    Some(ok) if !ok.text.is_empty() => m.explain.push(ok),
+                    Some(_) => {}
+                    None => dropped += 1,
+                }
+            }
+            let (h, d) = check.text(&m.headline);
+            m.headline = h;
+            dropped += d;
+            let mut risks = vec![];
+            for r in std::mem::take(&mut m.risks) {
+                let (t, d) = check.text(&r);
+                dropped += d;
+                if !t.is_empty() {
+                    risks.push(t);
+                }
+            }
+            m.risks = risks;
+        }
+    }
+    for m in models.iter_mut() {
+        if m.explain.is_empty() {
+            m.explain = explain::fallback(m, snap, &stats, ctx).into_iter().filter_map(|c| check.claim(&c)).collect();
+        }
+        if m.reasoning.is_empty() {
+            m.reasoning = m.explain.iter().map(|c| c.text.clone()).collect();
+        }
+    }
     fallback_text(&mut models, a);
     if recommendation.is_empty() {
         recommendation = "Unified credits fix the loss-making accounts without a price hike for normal ones, and keep model costs off the invoice.".into();
     }
     let hash = hash_models(&models);
-    Ok(Proposals { generated_at: chrono::Utc::now().timestamp(), source, recommended, recommendation, models, hash })
+    Ok(Proposals {
+        generated_at: chrono::Utc::now().timestamp(),
+        source,
+        recommended,
+        recommendation,
+        models,
+        hash,
+        sources: facts.sources,
+        facts: facts.lines,
+        dropped,
+        with_context: ctx.is_some(),
+    })
 }
 
-fn host(url: &str) -> String {
+pub fn host(url: &str) -> String {
     url.split("//").nth(1).unwrap_or(url).split('/').next().unwrap_or(url).to_string()
 }
 fn short_err(e: &anyhow::Error) -> String {
@@ -451,7 +535,6 @@ fn apply_llm(models: &mut [PricingModel], v: &Value) {
             m.name = n.to_string();
         }
         m.headline = lm["headline"].as_str().unwrap_or("").to_string();
-        m.reasoning = lm["reasoning"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         m.risks = lm["risks"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         for adj in lm["adjustments"].as_array().cloned().unwrap_or_default() {
             let plan = adj["plan"].as_str().unwrap_or("");
@@ -481,57 +564,76 @@ fn apply_llm(models: &mut [PricingModel], v: &Value) {
     }
 }
 
-async fn ask_llm(ws: &str, cfg: &Config, key: &str, snap: &Snapshot, a: &Analysis, draft: &[PricingModel]) -> Result<Value> {
+#[allow(clippy::too_many_arguments)]
+async fn ask_llm(
+    ws: &str,
+    cfg: &Config,
+    key: &str,
+    snap: &Snapshot,
+    a: &Analysis,
+    draft: &[PricingModel],
+    facts: &explain::Facts,
+    with_context: bool,
+    on_partial: &mut (dyn FnMut(&Value) + Send),
+) -> Result<Value> {
     let stats = plan_stats(snap);
-    let facts = json!({
-        "business": format!("{}, an ai product billed on stripe. meters: {}. plans today: {}.", snap.account_name, snap.meters.iter().map(|m| m.display_name.clone()).collect::<Vec<_>>().join(", "), stats.iter().map(|p| p.plan_name.clone()).collect::<Vec<_>>().join(", ")),
-        "window_days": 90,
-        "totals": {
-            "customers": a.totals.customers,
-            "billed_usd": a.totals.billed_cents as f64 / 100.0,
-            "ai_cost_usd": a.totals.cost_cents as f64 / 100.0,
-            "gross_margin_pct": a.totals.margin_pct,
-            "customers_costing_more_than_they_pay": a.totals.loss_customers,
-        },
-        "features": a.by_feature.iter().map(|f| json!({
-            "meter": f.event, "name": f.name, "units_90d": f.units, "ai_cost_usd": f.cost_cents as f64 / 100.0,
-            "share_of_cost_pct": f.cost_share, "cost_per_unit_cents": (f.unit_cost_cents * 100.0).round() / 100.0,
-            "cost_on_loss_customers_usd": f.cost_on_loss_cents as f64 / 100.0,
-        })).collect::<Vec<_>>(),
-        "plans": stats.iter().map(|p| json!({
-            "plan": p.plan, "name": p.plan_name, "customers": p.customers, "price_cents": p.current_price_cents,
-            "per_seat": p.per_seat, "median_seats": p.median_seats,
-            "monthly_usage_per_account_median_p75": p.usage,
-            "median_monthly_ai_cost_cents": p.median_monthly_cost_cents,
-        })).collect::<Vec<_>>(),
-        "by_plan_margin": a.by_plan,
-    });
-    let system = "you are a pricing analyst for ai software companies. you write in short plain sentences in sentence case, \
-        write money in dollars like $29 or $0.12, never in cents, no jargon, no hype, no em dashes. every reasoning bullet cites a number from the facts. \
+    let business = format!(
+        "{}, an ai product billed on stripe. meters: {}. plans today: {}.",
+        snap.account_name,
+        snap.meters.iter().map(|m| m.display_name.clone()).collect::<Vec<_>>().join(", "),
+        stats.iter().map(|p| p.plan_name.clone()).collect::<Vec<_>>().join(", ")
+    );
+    let ids: Vec<String> = facts.sources.iter().map(|s| s.id.clone()).collect();
+    let system = format!(
+        "you are a pricing analyst for ai software companies. you write in short plain sentences in sentence case, \
+        write money in dollars like $29 or $0.12, never in cents, no jargon, no hype, no em dashes. \
         stripe's view (blog 'why i tried to kill token billing'): token passthrough is a bad customer-facing model; \
         unified credits hide model mix behind work done; output-based pricing (countable outputs) beats vague outcomes. \
-        you get a data-driven draft of three models. keep the structure, tune numbers only where the data says so \
-        (you may move free allowances down or a little up, and unit prices up or a little down), and explain each model to a founder in 3 bullets plus 1 to 2 risks. \
-        the headline is a one-line pitch of the idea in under 12 words, never just the model name. \
-        then recommend one model for this business. judge it like a founder: it must stop the loss-making accounts \
+        you get a data-driven draft of three models and a list of facts, each with a source id ({ids}). \
+        keep the structure, tune numbers only where the data says so (you may move free allowances down or a little up, \
+        and unit prices up or a little down). if you change a number, quote the changed number. \
+        explain each model to a founder in 2 to 4 claims. each claim is one sentence; put the ids of the sources it uses in its sources list, never in the text. \
+        numbers: quote them exactly as the facts write them. never work out a new number (no sums, differences, ratios or \
+        percentages of your own): a sentence with a number that is not in the facts is removed. {context}\
+        add 1 to 2 risks. the headline is a one-line pitch of the idea in under 12 words, never just the model name. \
+        then recommend one model for this business in 2 sentences. judge it like a founder: it must stop the loss-making accounts \
         while changing as few normal customers' bills as possible. a model that raises most bills is a churn risk, \
-        say so and do not recommend it just because its margin is highest.";
-    let user = json!({"facts": facts, "draft_models": draft}).to_string();
+        say so and do not recommend it just because its margin is highest.",
+        ids = ids.join(", "),
+        context = if with_context {
+            "explain against the business's own words: what the pricing page promises for the plan that loses most \
+            (for example 'the page sells School as unlimited AI for classrooms'), what heavy accounts on that plan burn in AI, \
+            and how this model's price keeps the promise and the margin. when competitors are given, say where the new price \
+            sits against the most comparable competitor plan, with both prices. "
+        } else {
+            "explain with the stripe and cost facts: what the plan that loses most costs today, what heavy accounts burn, \
+            and how this model's price fixes it. "
+        }
+    );
+    let user = json!({
+        "business": business,
+        "facts": facts.lines.iter().map(|f| json!({"source": f.source, "fact": f.text})).collect::<Vec<_>>(),
+        "draft_models": draft.iter().map(|m| json!({"id": m.id, "name": m.name, "credit_rates": m.credit_rates, "credit_cents": m.credit_cents, "tiers": m.tiers})).collect::<Vec<_>>(),
+        "by_plan_margin": a.by_plan,
+    })
+    .to_string();
+    let claim = json!({
+        "type": "object", "additionalProperties": false,
+        "required": ["text", "sources"],
+        "properties": {"text": {"type": "string"}, "sources": {"type": "array", "items": {"type": "string", "enum": ids}}}
+    });
     let schema = json!({
         "type": "object", "additionalProperties": false,
-        "required": ["models", "recommended", "recommendation"],
+        "required": ["recommended", "recommendation", "models"],
         "properties": {
             "recommended": {"type": "string", "enum": ["seat_overage", "credits", "outcome"]},
             "recommendation": {"type": "string"},
             "models": {"type": "array", "items": {
                 "type": "object", "additionalProperties": false,
-                "required": ["id", "name", "headline", "reasoning", "risks", "adjustments", "credit_rates"],
+                "required": ["id", "name", "adjustments", "credit_rates", "headline", "explain", "risks"],
                 "properties": {
                     "id": {"type": "string", "enum": ["seat_overage", "credits", "outcome"]},
                     "name": {"type": "string"},
-                    "headline": {"type": "string"},
-                    "reasoning": {"type": "array", "items": {"type": "string"}},
-                    "risks": {"type": "array", "items": {"type": "string"}},
                     "adjustments": {"type": "array", "items": {
                         "type": "object", "additionalProperties": false,
                         "required": ["plan", "component", "tier_name", "amount_cents", "included", "unit_cents"],
@@ -548,44 +650,16 @@ async fn ask_llm(ws: &str, cfg: &Config, key: &str, snap: &Snapshot, a: &Analysi
                         "type": "object", "additionalProperties": false,
                         "required": ["meter", "credits"],
                         "properties": {"meter": {"type": "string"}, "credits": {"type": "number"}}
-                    }}
+                    }},
+                    "headline": {"type": "string"},
+                    "explain": {"type": "array", "items": claim},
+                    "risks": {"type": "array", "items": {"type": "string"}}
                 }
             }}
         }
     });
-    let mut body = json!({
-        "model": cfg.llm_model,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        "response_format": {"type": "json_schema", "json_schema": {"name": "pricing_models", "strict": true, "schema": schema}},
-    });
-    if cfg.llm_base_url.contains("api.openai.com") {
-        body["reasoning_effort"] = json!("low");
-    }
-    let started = std::time::Instant::now();
-    let res = reqwest::Client::new()
-        .post(format!("{}/chat/completions", cfg.llm_base_url.trim_end_matches('/')))
-        .bearer_auth(key)
-        .timeout(std::time::Duration::from_secs(90))
-        .json(&body)
-        .send()
-        .await?;
-    let status = res.status();
-    let v: Value = res.json().await?;
-    crate::activity::record(
-        ws,
-        "ai",
-        "POST",
-        &format!("{} /chat/completions", cfg.llm_model),
-        "suggest 3 pricing models from unit costs and usage, with reasons",
-        status.as_u16(),
-        started.elapsed().as_millis() as u64,
-        v["id"].as_str().map(String::from),
-    );
-    if !status.is_success() {
-        return Err(anyhow!("LLM {}: {}", status.as_u16(), v["error"]["message"].as_str().unwrap_or("error")));
-    }
-    let content = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| anyhow!("LLM returned no content"))?;
-    Ok(serde_json::from_str(content)?)
+    let call = llm::Call { ws, cfg, key, purpose: "suggest 3 pricing models and explain them against the business context", system: &system, user, schema_name: "pricing_models", schema };
+    llm::stream_json(call, |p| on_partial(p)).await
 }
 
 #[cfg(test)]
@@ -606,6 +680,7 @@ mod tests {
             credit_rates: rates,
             credit_cents: 1.0,
             tiers: vec![],
+            explain: vec![],
         };
         let comp = |source: &str, kind: Kind| Component {
             key: "k".into(),

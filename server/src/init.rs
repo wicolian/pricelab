@@ -20,6 +20,8 @@ pub struct Opts {
     pub config: PathBuf,
     pub accept_suggestions: bool,
     pub scan: bool,
+    pub pricing_url: Option<String>,
+    pub competitors: Vec<String>,
 }
 
 pub const HELP: &str = "pricelab init: connect your billing and AI cost data
@@ -39,6 +41,8 @@ Options
   --config <path>       config file (default pricelab.config.json)
   --accept-suggestions  with --yes: apply the model's mapping suggestions
   --no-scan             do not look for AI SDK calls in this folder
+  --pricing-url <url>   your public pricing page, read to explain the pricing models
+  --competitor <url>    a competitor's pricing page (up to 3, repeat the option)
 
 Keys it looks for
   STRIPE_SECRET_KEY            a restricted test key with read access (see below)
@@ -52,7 +56,7 @@ Keys it looks for
 ";
 
 pub fn parse(args: &[String]) -> Result<Option<Opts>> {
-    let mut o = Opts { yes: false, dry_run: false, days: 90, config: sources::config_path(), accept_suggestions: false, scan: true };
+    let mut o = Opts { yes: false, dry_run: false, days: 90, config: sources::config_path(), accept_suggestions: false, scan: true, pricing_url: None, competitors: vec![] };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -65,6 +69,13 @@ pub fn parse(args: &[String]) -> Result<Option<Opts>> {
                 o.days = v.parse().map_err(|_| anyhow!("--days needs a number from 1 to 365, got {v}"))?;
                 if !(1..=365).contains(&o.days) {
                     bail!("--days needs a number from 1 to 365, got {v}");
+                }
+            }
+            "--pricing-url" => o.pricing_url = Some(it.next().ok_or_else(|| anyhow!("--pricing-url needs an address"))?.clone()),
+            "--competitor" => {
+                o.competitors.push(it.next().ok_or_else(|| anyhow!("--competitor needs an address"))?.clone());
+                if o.competitors.len() > 3 {
+                    bail!("up to 3 competitors");
                 }
             }
             "--config" => o.config = it.next().ok_or_else(|| anyhow!("--config needs a path"))?.into(),
@@ -124,6 +135,18 @@ impl Term {
             "y" | "yes" => true,
             _ => false,
         }
+    }
+    /// a plain prompt; empty means skip
+    fn line(&self, q: &str) -> Option<String> {
+        if !self.interactive {
+            return None;
+        }
+        print!("   {q} (enter to skip): ");
+        let _ = std::io::stdout().flush();
+        let mut s = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut s);
+        let v = s.trim().to_string();
+        (!v.is_empty()).then_some(v)
     }
     /// a masked prompt; empty means skip
     fn secret(&self, q: &str) -> Option<String> {
@@ -389,6 +412,30 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
             rules.push(r.rule.clone());
         }
     }
+    // the pricing page: from the options, then the config file, then a question
+    let mut pricing = existing.as_ref().and_then(|c| c.pricing.clone()).unwrap_or_default();
+    if let Some(u) = &o.pricing_url {
+        pricing.page_url = u.trim().to_string();
+    }
+    if !o.competitors.is_empty() {
+        pricing.competitors = o.competitors.clone();
+    }
+    if pricing.page_url.is_empty() {
+        if let Some(u) = t.line("Your public pricing page, to explain the pricing models against it") {
+            pricing.page_url = u;
+            while pricing.competitors.len() < 3 {
+                match t.line("A competitor's pricing page") {
+                    Some(c) => pricing.competitors.push(c),
+                    None => break,
+                }
+            }
+        }
+    }
+    for u in std::iter::once(&pricing.page_url).filter(|u| !u.is_empty()).chain(pricing.competitors.iter()) {
+        if let Err(e) = crate::fetch::parse_url(u) {
+            bail!("{u}: {e}");
+        }
+    }
     let file = FileConfig {
         version: 1,
         note: "Written by pricelab init. No keys in this file: each key is named by its environment variable. Rules tie a provider key, project or workspace to one Stripe customer; edit or remove any you do not agree with.".into(),
@@ -397,6 +444,7 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
         sources: merge_sources(existing.as_ref(), &creds),
         mapping: MappingCfg { rules, allocate: mcfg.allocate.clone() },
         sync: SyncCfg { backfill_days: o.days, ..existing.as_ref().map(|c| c.sync.clone()).unwrap_or_default() },
+        pricing: (!pricing.page_url.is_empty() || !pricing.competitors.is_empty()).then(|| pricing.clone()),
     };
     let json = serde_json::to_string_pretty(&file)?;
     let pasted: Vec<&Cred> = creds.iter().filter(|c| c.from == "pasted").collect();
@@ -470,13 +518,57 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
     }
     t.note("Every stack's snippet is on the Data sources screen.");
 
-    // 6. report
+    // 6. the pricing page and competitors
+    t.step(6, "Read your pricing page");
+    if pricing.page_url.is_empty() && pricing.competitors.is_empty() {
+        t.note("No pricing page given. Add one with --pricing-url, or on the Pricing screen. The models are then explained with your Stripe and cost data only.");
+    } else {
+        if cfg.llm_key.is_none() {
+            t.note("No LLM_API_KEY: the plans are read with pricelab's plain parser. Check them on the Pricing screen.");
+        }
+        let mut ctx = crate::context::Context::default();
+        let jobs: Vec<(String, String)> = std::iter::once(("page".to_string(), pricing.page_url.clone()))
+            .filter(|(_, u)| !u.is_empty())
+            .chain(pricing.competitors.iter().enumerate().map(|(i, u)| (format!("c{}", i + 1), u.clone())))
+            .collect();
+        for (id, url) in jobs {
+            let started = std::time::Instant::now();
+            let page = crate::fetch::fetch(&url).await;
+            activity::record("default", "web", "GET", &url, "read a pricing page", if page.is_ok() { 200 } else { 0 }, started.elapsed().as_millis() as u64, None);
+            let read = match page {
+                Ok(p) => crate::context::extract("default", &cfg, &id, &p, &mut |_| {}).await,
+                Err(e) => Err(e),
+            };
+            match read {
+                Ok(info) => {
+                    let unchecked = info.plans.iter().filter(|p| !p.verified).count();
+                    let names: Vec<String> = info.plans.iter().map(|p| format!("{} {}", p.name, p.price.map(|x| crate::explain::money(x)).unwrap_or("custom".into()))).collect();
+                    t.status("ok", if id == "page" { "Pricing page" } else { "Competitor" }, &format!("{}: {}", info.name, names.join(", ")));
+                    if unchecked > 0 {
+                        t.next(&format!("{unchecked} price(s) were not found in the page text. Check them on the Pricing screen."));
+                    }
+                    if id == "page" {
+                        ctx.page = Some(info);
+                    } else {
+                        ctx.competitors.push(info);
+                    }
+                }
+                Err(e) => t.status("error", if id == "page" { "Pricing page" } else { "Competitor" }, &redact(&format!("{url}: {e:#}"))),
+            }
+        }
+        if !o.dry_run && !ctx.is_empty() {
+            db.put("pricing_context", &ctx)?;
+            t.note("Saved. The Pricing screen explains each model against it.");
+        }
+    }
+
+    // 7. report
     let mut report = sources::make_report(false, stripe_view, metronome_view, std::mem::take(&mut views), &att, suggestions, from, to, file.sync.every_hours, report_cfg);
     report.note = format!("From pricelab init, {} days.", o.days);
     if !o.dry_run {
         db.put("sources_report", &report)?;
     }
-    t.step(6, "Report");
+    t.step(7, "Report");
     let connected: Vec<&str> = report.providers.iter().filter(|v| v.state == "connected").map(|v| v.name.as_str()).collect();
     t.note(&format!("Sources: Stripe, {}{}", if report.metronome.state == "connected" { "Metronome, " } else { "" }, if connected.is_empty() { "no AI provider yet".to_string() } else { connected.join(", ") }));
     t.note(&format!("Coverage: {}", report.coverage.sentence()));
