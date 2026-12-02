@@ -1,7 +1,15 @@
-import { useState } from 'react'
-import { api } from './api'
+import { useEffect, useState } from 'react'
+import { api, type AuthStatus } from './api'
 import { useApp } from './App'
 import { Logo, Spin } from './ui'
+
+/** why the stripe sign-in came back without an account, read once from the url */
+function readStripeError(): string | null {
+  const q = new URLSearchParams(location.search)
+  if (q.get('stripe_error')) return q.get('stripe_error')
+  if (q.get('stripe') === 'not_set_up') return 'Continue with Stripe is not set up on this server yet. Paste sandbox keys below instead.'
+  return null
+}
 
 /** paste sandbox keys and try pricelab on your own stripe data */
 export default function Connect({ onClose }: { onClose: () => void }) {
@@ -11,7 +19,11 @@ export default function Connect({ onClose }: { onClose: () => void }) {
   const [llm, setLlm] = useState('')
   const [demo, setDemo] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(readStripeError)
+  const [auth, setAuth] = useState<AuthStatus | null>(null)
+  useEffect(() => {
+    api<AuthStatus>('/api/auth').then(setAuth).catch(() => setAuth(null))
+  }, [])
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -42,15 +54,44 @@ export default function Connect({ onClose }: { onClose: () => void }) {
   return (
     <div className="scrim" onClick={onClose}>
       <form className={'sheet-modal' + (err ? ' shake' : '')} key={err ?? ''} onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h2>Connect your Stripe sandbox</h2>
+        <h2>Connect Stripe</h2>
         <p>pricelab reads your catalogue, customers, invoices and meters, then shows where AI eats your margin. Your prices and subscriptions only change when you press Switch.</p>
+
+        <div className="oauth-box">
+          <a
+            className={'btn stripe-btn big' + (auth?.stripe_sign_in ? '' : ' disabled')}
+            href={auth?.stripe_sign_in ? '/auth/stripe/start' : undefined}
+            aria-disabled={!auth?.stripe_sign_in}
+          >
+            <Logo kind="stripe" sm />
+            Continue with Stripe
+          </a>
+          <span className="hint">
+            {auth?.signed_in
+              ? `Signed in as ${auth.signed_in.name ?? auth.signed_in.account}${auth.signed_in.email ? ` (${auth.signed_in.email})` : ''}, ${auth.signed_in.app === 'switch' ? 'read and write' : 'read only'}.`
+              : auth?.stripe_sign_in
+                ? 'Read only. Works with live and test accounts; pricelab asks before it changes anything. Your key never reaches this page.'
+                : auth
+                  ? 'Not set up on this server yet. Use sandbox keys below.'
+                  : 'Checking'}
+          </span>
+        </div>
+        <span className="hint">
+          Free to check your margin. After a switch, pricelab charges 5% of the extra revenue it brings in.{' '}
+          <a className="link" href="/pricing">
+            See plans
+          </a>
+        </span>
+        <div className="or">
+          <span>or paste sandbox keys</span>
+        </div>
 
         <div className="field">
           <label htmlFor="sk">
             <Logo kind="stripe" sm /> Stripe secret key
           </label>
-          <input id="sk" type="password" autoComplete="off" placeholder="sk_test_..." value={stripe} onChange={(e) => setStripe(e.target.value)} required />
-          <span className="hint">Sandbox or test keys only. Live keys are refused.</span>
+          <input id="sk" type="password" autoComplete="off" placeholder="sk_test_..." value={stripe} onChange={(e) => setStripe(e.target.value)} />
+          <span className="hint">Sandbox or test keys only. Live data goes through Continue with Stripe.</span>
         </div>
         <div className="field">
           <label htmlFor="mk">

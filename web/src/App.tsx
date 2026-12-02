@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, type AppState } from './api'
-import { Activity, ArrowRightLeft, Building2, Coins, Eye, FlaskConical, History, Plug, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, Building2, Eye, FlaskConical, History, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Logo, Toast } from './ui'
 import Hood from './Hood'
 import Connect from './Connect'
@@ -9,7 +9,9 @@ import Margin from './pages/Margin'
 import Models from './pages/Models'
 import Replay from './pages/Replay'
 import Switch from './pages/Switch'
-import Billing from './pages/Billing'
+import Bill from './pages/Bill'
+import Pricing from './pages/Pricing'
+import Finance from './pages/Finance'
 import Playground from './pages/Playground'
 import Sources from './pages/Sources'
 
@@ -65,9 +67,26 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null)
   const [theme, setTheme] = useState<Theme>(readTheme)
   const [hood, setHood] = useState(readHood)
-  const [connectOpen, setConnectOpen] = useState(false)
+  // /connect opens the sheet (the stripe sign-in comes back there on an error)
+  const [connectOpen, setConnectOpen] = useState(() => location.pathname === '/connect')
   const stepsRef = useRef<HTMLDivElement>(null)
   const [bar, setBar] = useState<{ x: number; w: number } | null>(null)
+
+  // old links and the stripe sign-in's return paths
+  useEffect(() => {
+    const q = new URLSearchParams(location.search)
+    if (location.pathname === '/billing') history.replaceState(null, '', '/bill')
+    if (location.pathname === '/connect') history.replaceState(null, '', '/' + (q.toString() ? '?' + q : ''))
+    if (q.get('signed_in')) {
+      setToast('Signed in with Stripe. Reading your account, read only.')
+      history.replaceState(null, '', location.pathname)
+    }
+    if (q.get('granted')) {
+      setToast('Write access granted. You can run the switch now.')
+      history.replaceState(null, '', location.pathname)
+    }
+    setPath(location.pathname)
+  }, [])
 
   const refresh = useCallback(() => {
     api<AppState>('/api/state')
@@ -125,7 +144,9 @@ export default function App() {
     path === '/models' ? <Models /> :
     path === '/replay' ? <Replay /> :
     path === '/switch' ? <Switch /> :
-    path === '/billing' ? <Billing /> :
+    path === '/bill' || path === '/billing' ? <Bill /> :
+    path === '/pricing' ? <Pricing /> :
+    path === '/finance' ? <Finance /> :
     path === '/playground' ? <Playground /> : <Margin />
 
   const nav = (to: string, label: string, Icon: LucideIcon, done?: boolean) => (
@@ -157,7 +178,8 @@ export default function App() {
             {steps.map((s) => nav(s.path, s.label, s.icon, state ? s.done(state) : false))}
             <span className="sep" aria-hidden />
             {nav('/playground', 'Playground', FlaskConical)}
-            {nav('/billing', 'Credits', Coins)}
+            {nav('/finance', 'Finance', NotebookPen)}
+            {nav('/bill', 'Bill', Receipt)}
             {bar && <span className="bar" style={{ width: bar.w, transform: `translateX(${bar.x}px)` }} />}
           </nav>
           <div className="gnav-right">
