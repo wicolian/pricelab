@@ -10,8 +10,9 @@ use crate::{
     metronome::Metronome,
     pricing::{self, Proposals},
     replay::{self, Replay},
-    seed, selfbill,
+    finance, oauth, outcome, seed,
     stripe::{Form, Stripe},
+    vault::Vault,
     switch,
     sync::{self, Snapshot},
 };
@@ -63,6 +64,8 @@ pub struct Ws {
     pub last_seen: std::sync::atomic::AtomicI64,
     /// the public demo's start-up step ("margin", "pricing", "replay"), empty when ready
     pub warm: Mutex<String>,
+    /// signed in with Stripe: the connected account and which app it granted
+    pub link: Option<(String, oauth::AppKind)>,
 }
 
 #[derive(Clone)]
@@ -71,6 +74,11 @@ pub struct App {
     pub workspaces: Arc<RwLock<HashMap<String, Arc<Ws>>>>,
     /// where pricelab bills its own usage: the server's stripe account if it has one
     pub billing: Option<(Stripe, Db)>,
+    /// server-level records: stripe and slack connections (tokens sealed) and sessions
+    pub accounts: Db,
+    pub vault: Option<Arc<Vault>>,
+    pub oauth: oauth::Setup,
+    pub slack: finance::Setup,
 }
 
 impl App {
@@ -92,9 +100,27 @@ pub async fn make_ws(
     visitor: bool,
 ) -> anyhow::Result<Ws> {
     let key = cfg.stripe_key.clone().ok_or_else(|| anyhow::anyhow!("No Stripe key"))?;
-    let st = Stripe::new(key, cfg.stripe_account.clone())?.owned_by(id);
+    // a live account only gets a client through a licence that covers it
+    let st = match &cfg.live_account {
+        Some(acct) => {
+            let lic = cfg.licence.as_ref().ok_or_else(|| anyhow::anyhow!("{}", crate::licence::LicenceError::Missing))?;
+            Stripe::live(key, acct, lic)?
+        }
+        None => Stripe::new(key, cfg.stripe_account.clone())?,
+    }
+    .owned_by(id);
+    let st = if cfg.oauth_app.as_deref() == Some("reader") { st.read_only() } else { st };
     let account = st.why("Connect: check the key and read the account").get("/v1/account", &Form::new()).await?;
+    if let Some(acct) = &cfg.live_account {
+        if account["id"].as_str() != Some(acct.as_str()) {
+            anyhow::bail!("Stripe returned another account than the one that signed in");
+        }
+    }
     let st = st.for_account(account["id"].as_str().unwrap_or(""));
+    let link = match (&cfg.oauth_app, account["id"].as_str()) {
+        (Some(app), Some(acct)) => oauth::AppKind::parse(app).map(|k| (acct.to_string(), k)),
+        _ => None,
+    };
     let metronome = cfg.metronome_key.clone().map(|k| Metronome::new(k).owned_by(id));
     Ok(Ws {
         id: id.to_string(),
@@ -110,6 +136,7 @@ pub async fn make_ws(
         visitor,
         last_seen: std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp()),
         warm: Default::default(),
+        link,
     })
 }
 
@@ -117,7 +144,12 @@ pub struct ApiError(StatusCode, String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let code = if self.0 == StatusCode::PRECONDITION_REQUIRED { "not_connected" } else { "error" };
+        let code = match self.0 {
+            StatusCode::PRECONDITION_REQUIRED => "not_connected",
+            StatusCode::UPGRADE_REQUIRED => "needs_write",
+            StatusCode::PAYMENT_REQUIRED => "needs_card",
+            _ => "error",
+        };
         (self.0, Json(json!({"error": self.1, "code": code}))).into_response()
     }
 }
@@ -147,7 +179,10 @@ impl FromRequestParts<App> for W {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
         if let Some(id) = cookie_ws(&parts.headers) {
-            let ws = app.get(&id);
+            let ws = match app.get(&id) {
+                Some(ws) => Some(ws),
+                None => restore_session(app, &id).await,
+            };
             if let Some(ws) = &ws {
                 ws.last_seen.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
             }
@@ -179,11 +214,23 @@ pub fn router(app: App) -> Router {
         .route("/api/replay", get(get_replay).post(start_replay))
         .route("/api/switch", get(get_switch).post(start_switch))
         .route("/api/switch/plan", get(switch_plan))
-        .route("/api/billing", get(billing))
-        .route("/api/billing/topup", post(topup))
-        .route("/api/billing/confirm", post(confirm))
-        .route("/api/billing/auto", post(set_auto))
-        .route("/api/billing/auto/run", post(run_auto))
+        .route("/api/bill", get(bill))
+        .route("/api/bill/setup", post(bill_setup))
+        .route("/api/bill/confirm", post(bill_confirm))
+        .route("/api/bill/report", post(bill_report))
+        .route("/api/bill/close-month", post(bill_close_month))
+        .route("/api/bill/portal", post(bill_portal))
+        .route("/api/auth", get(auth_status))
+        .route("/auth/stripe/start", get(stripe_start))
+        .route("/auth/stripe/callback", get(stripe_callback))
+        .route("/api/pricing", get(public_pricing))
+        .route("/api/finance", get(finance_get).delete(finance_disconnect))
+        .route("/api/finance/channels", get(finance_channels).post(finance_pick))
+        .route("/api/finance/read", post(finance_read))
+        .route("/api/finance/example", post(finance_example))
+        .route("/api/finance/notes", axum::routing::put(finance_save))
+        .route("/auth/slack/start", get(slack_start))
+        .route("/auth/slack/callback", get(slack_callback))
         .route("/api/metronome", get(metronome_ledger))
         .route("/api/activity", get(activity))
         .route("/api/cost-events", post(cost_events))
@@ -483,48 +530,7 @@ fn writable(app: &App, ws: &Ws, what: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// credits pricelab charges itself for checking n customers
-async fn need_credits(app: &App, ws: &Ws, n: i64) -> Result<(), ApiError> {
-    if !ws.cfg.self_billing {
-        return Ok(());
-    }
-    let (st, db) = app.billing_for(ws);
-    let b = match selfbill::status(&st, &db, &ws.id).await {
-        Ok(b) => b,
-        Err(_) => {
-            let ready = async {
-                selfbill::ensure(&st, &ws.cfg, &db, &ws.id, &account_name(&ws.account)).await?;
-                selfbill::status(&st, &db, &ws.id).await
-            };
-            match ready.await {
-                Ok(b) => b,
-                Err(e) => {
-                    // billing is pricelab's problem, not a reason to block the check
-                    tracing::warn!("pricelab billing not ready for {}: {e:#}", ws.id);
-                    return Ok(());
-                }
-            }
-        }
-    };
-    if b.available >= n || (b.auto.enabled && b.has_card) {
-        return Ok(());
-    }
-    Err(bad(
-        StatusCode::PAYMENT_REQUIRED,
-        format!("This needs {n} credits and {} are left. Top up on the Credits page", b.available.max(0)),
-    ))
-}
-
-async fn charge(app: &App, ws: &Ws, n: i64, reason: &str) {
-    if ws.cfg.self_billing {
-        let (st, db) = app.billing_for(ws);
-        if let Err(e) = selfbill::charge(&st, &db, &ws.id, n, reason).await {
-            tracing::warn!("could not report pricelab usage: {e:#}");
-        }
-    }
-}
-
-pub async fn do_sync(app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
+pub async fn do_sync(_app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
     let _guard = ws.syncing.lock().await;
     let snap = sync::run(&ws.st, &ws.cfg, &ws.db).await?;
     let a = margin::analyse(&snap, &ws.db)?;
@@ -533,14 +539,11 @@ pub async fn do_sync(app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
     history.insert(0, a.alarm.clone());
     history.truncate(12);
     ws.db.put("alarms", &history)?;
-    charge(app, ws, snap.customers.len() as i64, "margin check").await;
     Ok(a)
 }
 
 async fn sync_now(State(app): State<App>, W(ws): W) -> R<Value> {
     writable(&app, &ws, "check margin again")?;
-    let n = ws.db.get::<Snapshot>("snapshot")?.map(|s| s.customers.len() as i64).unwrap_or(0);
-    need_credits(&app, &ws, n).await?;
     let a = do_sync(&app, &ws).await?;
     let snap: Option<Snapshot> = ws.db.get("snapshot")?;
     Ok(Json(json!({
@@ -582,7 +585,7 @@ async fn make_proposals(State(app): State<App>, W(ws): W) -> R<Proposals> {
     if a.by_feature.iter().all(|f| f.cost_cents == 0) {
         return Err(bad(StatusCode::CONFLICT, "pricelab needs AI cost to price against. Set a cost per unit on the workspace page, or send cost events"));
     }
-    let ctx: Option<Context> = ws.db.get("pricing_context")?;
+    let ctx = with_finance(&ws, ws.db.get("pricing_context")?)?;
     let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), &mut |_| {}).await?;
     ws.db.put("proposals", &p)?;
     Ok(Json(p))
@@ -613,17 +616,22 @@ async fn start_replay(State(app): State<App>, W(ws): W) -> R<Replay> {
             Replay { status: "running".into(), started_at: chrono::Utc::now().timestamp(), proposals_hash: p.hash.clone(), ..Default::default() },
         )
     };
-    let checks = (snap.customers.len() * p.models.len()) as i64;
-    if let Err(e) = need_credits(&app, &ws, checks).await {
-        *ws.replay.lock().unwrap() = previous;
-        return Err(e);
-    }
+    let _ = previous;
+    // a live account is never written to for a replay: its previews run in pricelab's own sandbox
+    let sandbox = if ws.st.is_live() || ws.link.as_ref().is_some_and(|l| l.1 == oauth::AppKind::Reader) {
+        match &app.billing {
+            Some((st, _)) => Some(st.clone().owned_by(&ws.id)),
+            None => return Err(bad(StatusCode::SERVICE_UNAVAILABLE, "Replays on a read-only connection need pricelab's sandbox, and this server has none")),
+        }
+    } else {
+        None
+    };
     let ws2 = ws.clone();
     tokio::spawn(async move {
-        match replay::run(ws2.st.clone(), snap, p, ws2.replay.clone()).await {
+        let st = sandbox.clone().unwrap_or_else(|| ws2.st.clone());
+        match replay::run(st, sandbox.is_some(), snap, p, ws2.replay.clone()).await {
             Ok(r) => {
                 let _ = ws2.db.put("replay", &r);
-                charge(&app, &ws2, checks, "replay").await;
             }
             Err(e) => {
                 let mut r = ws2.replay.lock().unwrap();
@@ -657,6 +665,9 @@ async fn switch_plan(W(ws): W, Query(q): Query<PlanQuery>) -> R<Value> {
     let replay: Replay = ws.db.get("replay")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Replay first"))?;
     let p: Option<Proposals> = ws.db.get("proposals")?;
     let stale = p.map(|p| p.hash != replay.proposals_hash).unwrap_or(true);
+    let notes: Vec<finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let held = finance::holds(&notes, &today);
     let rows: Vec<Value> = snap
         .customers
         .iter()
@@ -673,6 +684,7 @@ async fn switch_plan(W(ws): W, Query(q): Query<PlanQuery>) -> R<Value> {
                 "capped": ramp.map(|r| r.2),
                 "margin_after": if total_next > 0 { margin::pct(total_next - cost, total_next) } else { 0.0 },
                 "movable": c.items <= 1, "scheduled": c.schedule_id.is_some(),
+                "hold": held.iter().find(|(id, _)| *id == c.id).map(|(_, n)| json!({"summary": n.summary, "until": n.until, "channel": n.channel, "link": n.link, "fictional": n.fictional, "kind": n.kind})),
             }))
         })
         .collect();
@@ -687,6 +699,15 @@ struct SwitchReq {
 
 async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchReq>) -> R<switch::Run> {
     writable(&app, &ws, "run the switch")?;
+    if ws.link.as_ref().is_some_and(|l| l.1 == oauth::AppKind::Reader) {
+        return Err(bad(StatusCode::UPGRADE_REQUIRED, "Moving customers needs permission to write to your Stripe account. Review what pricelab will change, then grant it"));
+    }
+    if ws.st.is_live() {
+        let (_, db) = app.billing_for(&ws);
+        if outcome::state(&db, &ws.id)?.and_then(|s| s.subscription).is_none() {
+            return Err(bad(StatusCode::PAYMENT_REQUIRED, "Add a card on Your bill before a live switch. Nothing is charged until moved customers pay more"));
+        }
+    }
     let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
     let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?;
     if !p.models.iter().any(|m| m.id == req.model) {
@@ -694,6 +715,21 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
     }
     let valid: Vec<String> =
         req.customers.into_iter().filter(|id| snap.customers.iter().any(|c| &c.id == id)).collect();
+    // a running price lock or custom deal from the finance notes keeps a customer where they are
+    let notes: Vec<finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let held: Vec<(String, String)> = finance::holds(&notes, &today)
+        .into_iter()
+        .filter(|(id, _)| valid.iter().any(|v| v == id))
+        .map(|(id, n)| {
+            let until = n.until.as_deref().map(|u| format!(" until {u}")).unwrap_or_default();
+            (id.to_string(), format!("Skipped {}: {}{}, per #{}", n.customer, n.kind.replace('_', " "), until, n.channel))
+        })
+        .collect();
+    let valid: Vec<String> = valid.into_iter().filter(|v| !held.iter().any(|(id, _)| id == v)).collect();
+    if valid.is_empty() && !held.is_empty() {
+        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is on hold. {}", held[0].1)));
+    }
     if valid.is_empty() {
         return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer"));
     }
@@ -720,11 +756,15 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
             },
         )
     };
-    if let Err(e) = need_credits(&app, &ws, valid.len() as i64).await {
-        *ws.switch.lock().unwrap() = previous;
-        return Err(e);
+    let _ = previous;
+    {
+        let mut r = ws.switch.lock().unwrap();
+        for (id, why) in &held {
+            r.steps.push(switch::Step { at: chrono::Utc::now().timestamp(), label: "held".into(), detail: why.clone(), object: Some(id.clone()), url: None, ok: true });
+        }
     }
     let ws2 = ws.clone();
+    let snap2 = snap.clone();
     tokio::spawn(async move {
         let res = switch::run(
             ws2.st.clone(),
@@ -753,32 +793,60 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
         let run = ws2.switch.lock().unwrap().clone();
         let _ = ws2.db.put("switch_run", &run);
         if ok {
-            charge(&app, &ws2, valid.len() as i64, "switch").await;
+            if let Err(e) = outcome::record_moved(&ws2.db, &run, &snap2) {
+                tracing::warn!("could not record moved customers: {e:#}");
+            }
         }
         let _ = do_sync(&app, &ws2).await;
     });
     Ok(Json(ws.switch.lock().unwrap().clone()))
 }
 
-async fn billing(State(app): State<App>, W(ws): W) -> R<Value> {
-    if !ws.cfg.self_billing {
-        return Ok(Json(json!({"enabled": false})));
-    }
+// ---------- your bill: pricelab's outcome fee ----------
+
+/// recovered revenue month by month, the fee, and pricelab's own invoices
+async fn bill(State(app): State<App>, W(ws): W) -> R<Value> {
+    let demo = is_demo(&app, &ws);
     let (st, db) = app.billing_for(&ws);
-    selfbill::ensure(&st, &ws.cfg, &db, &ws.id, &account_name(&ws.account)).await?;
-    let mut v = json!(selfbill::status(&st, &db, &ws.id).await?);
-    v["billed_by"] = json!(if app.billing.is_some() && ws.visitor { "pricelab" } else { "this sandbox" });
-    Ok(Json(v))
+    let months = outcome::measure(&ws.st, &ws.db, &db, &ws.id).await?;
+    let moved: Vec<outcome::Moved> = ws.db.get("moved")?.unwrap_or_default();
+    // the public demo never creates billing objects; visitors and the owner get a real billing customer
+    let state = if demo || !ws.cfg.self_billing {
+        outcome::state(&db, &ws.id)?
+    } else {
+        Some(outcome::ensure(&st, &db, &ws.id, &account_name(&ws.account)).await?)
+    };
+    let invoices = if state.is_some() { outcome::invoices(&st, &db, &ws.id).await? } else { json!({"invoices": [], "next": null}) };
+    let local: Vec<Value> = outcome::LOCAL.iter().map(|(c, r, l)| json!({"currency": c, "per_usd": r, "label": l})).collect();
+    Ok(Json(json!({
+        "demo": demo,
+        "live": ws.st.is_live(),
+        "sandbox": st.key_mode() == "test",
+        "billed_by": if app.billing.is_some() && ws.visitor { "pricelab" } else { "this sandbox" },
+        "fee_pct": outcome::FEE_PCT,
+        "cap_cents": outcome::CAP_CENTS,
+        "months_covered": outcome::MONTHS,
+        "moved": moved,
+        "months": months,
+        "state": state.map(|s| json!({
+            "has_card": s.subscription.is_some(), "card": s.card, "currency": s.currency, "status": s.status,
+            "test_clock": s.test_clock.is_some(), "reported": s.reported,
+            "customer_url": st.dashboard_url(&format!("customers/{}", s.customer)),
+            "subscription_url": s.subscription.as_ref().map(|x| st.dashboard_url(&format!("subscriptions/{x}"))),
+            "meter_url": st.dashboard_url(&format!("billing/meters/{}", s.meter)),
+        })),
+        "invoices": invoices["invoices"],
+        "next": invoices["next"],
+        "local": local,
+        "tax": outcome::tax_ready(&st).await,
+    })))
 }
 
-#[derive(Deserialize)]
-struct TopupReq {
-    packs: i64,
-}
-async fn topup(State(app): State<App>, W(ws): W, Json(req): Json<TopupReq>) -> R<Value> {
-    writable(&app, &ws, "buy credits")?;
+async fn bill_setup(State(app): State<App>, W(ws): W) -> R<Value> {
+    writable(&app, &ws, "add a card")?;
     let (st, db) = app.billing_for(&ws);
-    let url = selfbill::checkout(&st, &ws.cfg, &db, &ws.id, req.packs).await?;
+    outcome::ensure(&st, &db, &ws.id, &account_name(&ws.account)).await?;
+    let url = outcome::checkout(&st, &ws.cfg, &db, &ws.id).await?;
     Ok(Json(json!({"url": url})))
 }
 
@@ -786,27 +854,430 @@ async fn topup(State(app): State<App>, W(ws): W, Json(req): Json<TopupReq>) -> R
 struct ConfirmReq {
     session_id: String,
 }
-async fn confirm(State(app): State<App>, W(ws): W, Json(req): Json<ConfirmReq>) -> R<Value> {
+async fn bill_confirm(State(app): State<App>, W(ws): W, Json(req): Json<ConfirmReq>) -> R<Value> {
     if !req.session_id.starts_with("cs_") {
         return Err(bad(StatusCode::BAD_REQUEST, "Not a checkout session id"));
     }
     let (st, db) = app.billing_for(&ws);
-    let credits = selfbill::confirm(&st, &db, &ws.id, &req.session_id).await?;
-    Ok(Json(json!({"credits": credits})))
+    let s = outcome::confirm(&st, &db, &ws.id, &req.session_id).await?;
+    Ok(Json(json!({"currency": s.currency, "card": s.card})))
 }
 
-async fn set_auto(State(app): State<App>, W(ws): W, Json(req): Json<selfbill::Auto>) -> R<Value> {
-    writable(&app, &ws, "change auto top-up")?;
-    let (_, db) = app.billing_for(&ws);
-    selfbill::set_auto(&db, &ws.id, req)?;
+/// send measured months to the outcome meter (also runs on its own each day)
+async fn bill_report(State(app): State<App>, W(ws): W) -> R<Value> {
+    writable(&app, &ws, "report recovered revenue")?;
+    let (st, db) = app.billing_for(&ws);
+    let months = outcome::measure(&ws.st, &ws.db, &db, &ws.id).await?;
+    let sent = outcome::report(&st, &db, &ws.id, &months).await?;
+    Ok(Json(json!({"sent": sent})))
+}
+
+async fn bill_close_month(State(app): State<App>, W(ws): W) -> R<Value> {
+    writable(&app, &ws, "close the month")?;
+    let (st, db) = app.billing_for(&ws);
+    outcome::close_month(&st, &db, &ws.id).await?;
     Ok(Json(json!({"ok": true})))
 }
 
-async fn run_auto(State(app): State<App>, W(ws): W) -> R<Value> {
-    writable(&app, &ws, "run an auto top-up")?;
+async fn bill_portal(State(app): State<App>, W(ws): W) -> R<Value> {
+    writable(&app, &ws, "open the billing portal")?;
     let (st, db) = app.billing_for(&ws);
-    let credits = selfbill::auto_topup(&st, &db, &ws.id).await?;
-    Ok(Json(json!({"credits": credits})))
+    Ok(Json(json!({"url": outcome::portal(&st, &ws.cfg, &db, &ws.id).await?})))
+}
+
+/// the public pricing page: plans, the enterprise payment links, and the licence terms in short
+async fn public_pricing(State(app): State<App>) -> R<Value> {
+    let enterprise = match &app.billing {
+        Some((st, db)) => crate::enterprise::links(st, db).await.unwrap_or_else(|e| {
+            tracing::warn!("enterprise links not ready: {e:#}");
+            json!(null)
+        }),
+        None => json!(null),
+    };
+    Ok(Json(json!({
+        "fee_pct": outcome::FEE_PCT,
+        "cap_cents": outcome::CAP_CENTS,
+        "months": outcome::MONTHS,
+        "enterprise": enterprise,
+        "stripe_sign_in": app.oauth.ready(app.vault.is_some()),
+    })))
+}
+
+// ---------- finance context from slack ----------
+
+/// the pricing context plus this workspace's finance notes, for explanations
+fn with_finance(ws: &Ws, ctx: Option<Context>) -> anyhow::Result<Option<Context>> {
+    let notes: Vec<finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
+    if notes.is_empty() {
+        return Ok(ctx);
+    }
+    let mut c = ctx.unwrap_or_default();
+    c.finance = notes;
+    Ok(Some(c))
+}
+
+/// slack finance context is part of enterprise on live accounts; sandboxes can try it
+async fn finance_allowed(app: &App, ws: &Ws) -> Result<(), ApiError> {
+    if !ws.st.is_live() {
+        return Ok(());
+    }
+    if crate::licence::configured().and_then(|t| crate::licence::verify(&t, chrono::Utc::now().timestamp()).ok()).is_some_and(|l| l.plan == "enterprise") {
+        return Ok(());
+    }
+    let email = ws.account["email"].as_str().unwrap_or("");
+    if let Some((st, _)) = &app.billing {
+        if crate::enterprise::active(st, email).await {
+            return Ok(());
+        }
+    }
+    Err(bad(StatusCode::PAYMENT_REQUIRED, "Slack finance context is part of Enterprise on a live account. Your sandbox can try it for free"))
+}
+
+async fn finance_get(State(app): State<App>, W(ws): W) -> R<Value> {
+    let link: Option<finance::Link> = app.accounts.get(&finance::key(&ws.id))?;
+    let notes: Vec<finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
+    Ok(Json(json!({
+        "demo": is_demo(&app, &ws),
+        "live": ws.st.is_live(),
+        "slack_ready": app.slack.ready() && app.vault.is_some(),
+        "connected": link.map(|l| json!({"team": l.team, "channels": l.channels, "read_at": l.read_at})),
+        "notes": notes,
+        "has_ai": ws.cfg.llm_key.is_some(),
+        "scopes": finance::SCOPES,
+    })))
+}
+
+async fn slack_start(State(app): State<App>, W(ws): W) -> Response {
+    let (Some(id), true) = (app.slack.client_id.clone(), app.vault.is_some()) else { return redirect("/finance?slack=not_set_up") };
+    if is_demo(&app, &ws) {
+        return redirect("/finance?slack=demo");
+    }
+    let state = uuid::Uuid::new_v4().simple().to_string();
+    let callback = format!("{}/auth/slack/callback", app.base.public_url.trim_end_matches('/'));
+    let mut res = redirect(&finance::authorize_url(&id, &state, &callback));
+    let cookie = format!("pl_slack={state}; Path=/auth/slack; HttpOnly; SameSite=Lax; Max-Age=900{}", secure(&app));
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    res
+}
+
+async fn slack_callback(State(app): State<App>, headers: HeaderMap, W(ws): W, Query(q): Query<CallbackQuery>) -> Response {
+    let back = |m: &str| redirect(&format!("/finance?slack_error={}", urlencode(m)));
+    if let Some(e) = q.error {
+        return back(&format!("Slack sign-in was cancelled ({e})"));
+    }
+    let (Some(code), Some(state)) = (q.code, q.state) else { return back("Slack sent no sign-in code") };
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').find_map(|p| p.trim().strip_prefix("pl_slack=").map(String::from));
+    if cookie.as_deref() != Some(state.as_str()) {
+        return back("This sign-in link expired or was opened in another browser. Start again");
+    }
+    let Some(vault) = app.vault.clone() else { return back("Slack is not set up on this server") };
+    let callback = format!("{}/auth/slack/callback", app.base.public_url.trim_end_matches('/'));
+    match finance::exchange(&app.slack, &code, &callback).await {
+        Ok((token, team, url)) => {
+            let sealed = match vault.seal(&token) {
+                Ok(s) => s,
+                Err(e) => return back(&format!("{e:#}")),
+            };
+            let link = finance::Link { team, team_url: url, token: sealed, channels: vec![], read_at: None };
+            if let Err(e) = app.accounts.put(&finance::key(&ws.id), &link) {
+                return back(&format!("{e:#}"));
+            }
+            redirect("/finance?connected=1")
+        }
+        Err(e) => back(&format!("{e:#}")),
+    }
+}
+
+fn slack_token(app: &App, ws: &Ws) -> Result<(finance::Link, String), ApiError> {
+    let link: finance::Link = app.accounts.get(&finance::key(&ws.id))?.ok_or_else(|| bad(StatusCode::CONFLICT, "Connect Slack first"))?;
+    let vault = app.vault.clone().ok_or_else(|| bad(StatusCode::SERVICE_UNAVAILABLE, "Slack is not set up on this server"))?;
+    let token = vault.open(&link.token)?;
+    Ok((link, token))
+}
+
+async fn finance_channels(State(app): State<App>, W(ws): W) -> R<Value> {
+    finance_allowed(&app, &ws).await?;
+    let (_, token) = slack_token(&app, &ws)?;
+    Ok(Json(json!({"channels": finance::channels(&token).await?})))
+}
+
+#[derive(Deserialize)]
+struct PickReq {
+    channels: Vec<(String, String)>,
+}
+async fn finance_pick(State(app): State<App>, W(ws): W, Json(req): Json<PickReq>) -> R<Value> {
+    finance_allowed(&app, &ws).await?;
+    let (mut link, _) = slack_token(&app, &ws)?;
+    link.channels = req.channels.into_iter().take(20).collect();
+    app.accounts.put(&finance::key(&ws.id), &link)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// read the picked channels and extract notes. edited notes stay; the rest are replaced
+async fn finance_read(State(app): State<App>, W(ws): W) -> R<Value> {
+    writable(&app, &ws, "read Slack")?;
+    finance_allowed(&app, &ws).await?;
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first, so pricelab knows your customers"))?;
+    let (mut link, token) = slack_token(&app, &ws)?;
+    if link.channels.is_empty() {
+        return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one channel"));
+    }
+    let messages = finance::read(&link, &token, 90).await?;
+    let fresh = finance::extract(&ws.id, &ws.cfg, &snap, &messages, false).await?;
+    drop(messages);
+    let mut notes: Vec<finance::Note> = ws.db.get::<Vec<finance::Note>>("finance_notes")?.unwrap_or_default().into_iter().filter(|n| n.edited && !n.fictional).collect();
+    notes.extend(fresh);
+    for (i, n) in notes.iter_mut().enumerate() {
+        n.id = format!("n{}", i + 1);
+    }
+    ws.db.put("finance_notes", &notes)?;
+    link.read_at = Some(chrono::Utc::now().timestamp());
+    app.accounts.put(&finance::key(&ws.id), &link)?;
+    Ok(Json(json!({"notes": notes})))
+}
+
+/// the labelled fictional example: the same extraction, on messages pricelab wrote about the demo's customers
+async fn finance_example(State(app): State<App>, W(ws): W) -> R<Value> {
+    if let Some(n) = ws.db.get::<Vec<finance::Note>>("finance_notes")?.filter(|n| is_demo(&app, &ws) && !n.is_empty()) {
+        return Ok(Json(json!({"notes": n})));
+    }
+    let notes = demo_finance(&ws).await?;
+    Ok(Json(json!({"notes": notes})))
+}
+
+async fn demo_finance(ws: &Ws) -> anyhow::Result<Vec<finance::Note>> {
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| anyhow::anyhow!("Check margin first"))?;
+    let notes = finance::extract(&ws.id, &ws.cfg, &snap, &finance::example_messages(&snap), true).await?;
+    ws.db.put("finance_notes", &notes)?;
+    Ok(notes)
+}
+
+async fn finance_save(State(app): State<App>, W(ws): W, Json(notes): Json<Vec<finance::Note>>) -> R<Value> {
+    writable(&app, &ws, "edit finance notes")?;
+    let known: Vec<finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
+    let snap: Option<Snapshot> = ws.db.get("snapshot")?;
+    let mut out = vec![];
+    for (i, mut n) in notes.into_iter().take(200).enumerate() {
+        let before = known.iter().find(|k| k.id == n.id);
+        // links and the fictional label come from what pricelab read, never from the browser
+        n.link = before.and_then(|b| b.link.clone());
+        n.fictional = before.is_some_and(|b| b.fictional);
+        n.channel = before.map(|b| b.channel.clone()).unwrap_or_else(|| "added by hand".into());
+        n.edited = before.is_none_or(|b| b != &n) || before.is_some_and(|b| b.edited);
+        if let Some(id) = &n.customer_id {
+            match snap.as_ref().and_then(|s| s.customers.iter().find(|c| &c.id == id)) {
+                Some(c) => n.customer = c.name.clone(),
+                None => n.customer_id = None,
+            }
+        }
+        n.summary = n.summary.chars().take(300).collect();
+        n.until = n.until.filter(|u| chrono::NaiveDate::parse_from_str(u, "%Y-%m-%d").is_ok());
+        n.id = format!("n{}", i + 1);
+        out.push(n);
+    }
+    ws.db.put("finance_notes", &out)?;
+    Ok(Json(json!({"notes": out})))
+}
+
+async fn finance_disconnect(State(app): State<App>, W(ws): W) -> R<Value> {
+    writable(&app, &ws, "disconnect Slack")?;
+    app.accounts.del(&finance::key(&ws.id))?;
+    ws.db.del("finance_notes")?;
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---------- continue with stripe ----------
+
+async fn auth_status(State(app): State<App>, headers: HeaderMap) -> Json<Value> {
+    let ws = cookie_ws(&headers).and_then(|id| app.get(&id));
+    let link = ws.as_ref().and_then(|w| w.link.clone());
+    let acct: Option<oauth::Account> = link.as_ref().and_then(|(a, _)| app.accounts.get(&oauth::key(a)).ok().flatten());
+    Json(json!({
+        "stripe_sign_in": app.oauth.ready(app.vault.is_some()),
+        "switch_app": app.oauth.switch_url.is_some(),
+        "signed_in": acct.as_ref().map(|a| json!({"account": a.account, "email": a.email, "name": a.name, "livemode": a.livemode, "app": a.app})),
+        "consent": oauth::switch_consent().iter().map(|(t, d)| json!({"title": t, "detail": d})).collect::<Vec<_>>(),
+        "licence": crate::licence::configured().map(|t| match crate::licence::verify(&t, chrono::Utc::now().timestamp()) {
+            Ok(l) => json!({"ok": true, "licensee": l.licensee, "expires_at": l.expires_at}),
+            Err(e) => json!({"ok": false, "error": e.to_string()}),
+        }),
+    }))
+}
+
+#[derive(Deserialize)]
+struct StartQuery {
+    app: Option<String>,
+}
+
+const STATE_COOKIE: &str = "pl_oauth";
+
+fn redirect(to: &str) -> Response {
+    (StatusCode::SEE_OTHER, [(header::LOCATION, HeaderValue::from_str(to).unwrap_or(HeaderValue::from_static("/")))]).into_response()
+}
+
+fn secure(app: &App) -> &'static str {
+    if app.base.public_url.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    }
+}
+
+async fn stripe_start(State(app): State<App>, Query(q): Query<StartQuery>) -> Response {
+    let kind = q.app.as_deref().and_then(oauth::AppKind::parse).unwrap_or(oauth::AppKind::Reader);
+    let (Some(base), true) = (app.oauth.url(kind), app.vault.is_some()) else {
+        return redirect("/connect?stripe=not_set_up");
+    };
+    let state = format!("{}.{}", uuid::Uuid::new_v4().simple(), kind.name());
+    let callback = format!("{}/auth/stripe/callback", app.base.public_url.trim_end_matches('/'));
+    let Ok(url) = oauth::authorize_url(base, &state, &callback) else {
+        return redirect("/connect?stripe=not_set_up");
+    };
+    let mut res = redirect(&url);
+    let cookie = format!("{STATE_COOKIE}={state}; Path=/auth/stripe; HttpOnly; SameSite=Lax; Max-Age=900{}", secure(&app));
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    res
+}
+
+#[derive(Deserialize)]
+struct CallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+fn state_cookie(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    raw.split(';').find_map(|p| {
+        let (k, v) = p.trim().split_once('=')?;
+        (k == STATE_COOKIE).then(|| v.to_string())
+    })
+}
+
+fn fail(reason: &str) -> Response {
+    redirect(&format!("/connect?stripe_error={}", urlencode(reason)))
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+async fn stripe_callback(State(app): State<App>, headers: HeaderMap, Query(q): Query<CallbackQuery>) -> Response {
+    if let Some(e) = q.error {
+        return fail(&format!("Stripe sign-in was cancelled ({e})"));
+    }
+    let (Some(code), Some(state)) = (q.code, q.state) else { return fail("Stripe sent no sign-in code") };
+    if state_cookie(&headers).as_deref() != Some(state.as_str()) {
+        return fail("This sign-in link expired or was opened in another browser. Start again");
+    }
+    let kind = state.rsplit('.').next().and_then(oauth::AppKind::parse).unwrap_or(oauth::AppKind::Reader);
+    let (Some(vault), Some(owner)) = (app.vault.clone(), app.oauth.owner_key.clone()) else {
+        return fail("Stripe sign-in is not set up on this server");
+    };
+    let tok = match oauth::exchange(&owner, &[("grant_type", "authorization_code"), ("code", &code)]).await {
+        Ok(t) => t,
+        Err(e) => return fail(&format!("{e:#}")),
+    };
+    // live data goes through the licence check before any token is stored or used
+    let licence = match oauth::admit(&tok, crate::licence::configured().as_deref(), chrono::Utc::now().timestamp()) {
+        Ok(l) => l,
+        Err(e) => return fail(&e.to_string()),
+    };
+    match connect_oauth(&app, &vault, tok, kind, licence, cookie_ws(&headers)).await {
+        Ok((id, upgraded)) => {
+            let mut res = redirect(if upgraded { "/switch?granted=1" } else { "/?signed_in=1" });
+            let cookie = format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}", 30 * 86_400, secure(&app));
+            res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+            let clear = format!("{STATE_COOKIE}=; Path=/auth/stripe; HttpOnly; SameSite=Lax; Max-Age=0{}", secure(&app));
+            res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_str(&clear).unwrap());
+            res
+        }
+        Err(e) => fail(&format!("{e:#}")),
+    }
+}
+
+fn oauth_cfg(app: &App, access: String, kind: oauth::AppKind, live: Option<(String, crate::licence::Licence)>) -> Config {
+    let mut cfg = app.base.clone();
+    cfg.stripe_key = Some(access);
+    cfg.stripe_account = None;
+    cfg.scope = None;
+    cfg.metronome_key = None;
+    cfg.llm_key = if app.base.shared_llm { app.base.llm_key.clone() } else { None };
+    cfg.oauth_app = Some(kind.name().into());
+    if let Some((acct, lic)) = live {
+        cfg.live_account = Some(acct);
+        cfg.licence = Some(lic);
+    }
+    cfg
+}
+
+/// a signed-in account becomes a workspace. signing in again, or granting the switch app,
+/// keeps the same workspace so its checks and replays stay
+async fn connect_oauth(
+    app: &App,
+    vault: &Vault,
+    tok: oauth::TokenResponse,
+    kind: oauth::AppKind,
+    licence: Option<crate::licence::Licence>,
+    current: Option<String>,
+) -> anyhow::Result<(String, bool)> {
+    let previous: Option<oauth::Account> = app.accounts.get(&oauth::key(&tok.stripe_user_id))?;
+    let id = previous.as_ref().map(|a| a.ws.clone()).or(current.filter(|c| app.get(c).is_some_and(|w| w.link.as_ref().is_some_and(|l| l.0 == tok.stripe_user_id)))).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let live = licence.map(|l| (tok.stripe_user_id.clone(), l));
+    let cfg = oauth_cfg(app, tok.access_token.clone(), kind, live);
+    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let db = match app.get(&id) {
+        Some(w) => w.db.clone(),
+        None => Db::open(&path)?,
+    };
+    let ws = make_ws(&id, cfg, db, true).await?;
+    let email = ws.account["email"].as_str().unwrap_or("").to_string();
+    let name = account_name(&ws.account);
+    oauth::save(&app.accounts, vault, &tok, kind, &email, &name, &id)?;
+    let upgraded = kind == oauth::AppKind::Switch && previous.is_some_and(|p| p.app == oauth::AppKind::Reader);
+    app.workspaces.write().unwrap().insert(id.clone(), Arc::new(ws));
+    Ok((id, upgraded))
+}
+
+/// after a restart a signed-in browser gets its workspace back from the sealed refresh token
+async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
+    let vault = app.vault.clone()?;
+    let acct: String = app.accounts.get(&oauth::session_key(id)).ok()??;
+    let (a, access) = oauth::refresh(&app.accounts, &vault, &app.oauth, &acct).await.map_err(|e| tracing::warn!("session restore failed: {e:#}")).ok()?;
+    let live = if a.livemode { Some((a.account.clone(), crate::licence::allow_live(&a.account).ok()?)) } else { None };
+    let cfg = oauth_cfg(app, access, a.app, live);
+    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(dir).ok()?;
+    }
+    let ws = Arc::new(make_ws(id, cfg, Db::open(&path).ok()?, true).await.ok()?);
+    app.workspaces.write().unwrap().insert(id.to_string(), ws.clone());
+    Some(ws)
+}
+
+/// refresh access tokens before they expire (stripe gives one hour)
+pub async fn refresh_tokens(app: &App) {
+    let Some(vault) = app.vault.clone() else { return };
+    let linked: Vec<Arc<Ws>> = app.workspaces.read().unwrap().values().filter(|w| w.link.is_some()).cloned().collect();
+    for ws in linked {
+        let acct = ws.link.as_ref().unwrap().0.clone();
+        let due = app.accounts.get::<oauth::Account>(&oauth::key(&acct)).ok().flatten().map(|a| a.expires_at - chrono::Utc::now().timestamp() < 900).unwrap_or(false);
+        if !due {
+            continue;
+        }
+        match oauth::refresh(&app.accounts, &vault, &app.oauth, &acct).await {
+            Ok((_, access)) => ws.st.set_key(access),
+            Err(e) => tracing::warn!("token refresh failed for {acct}: {e:#}"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1014,6 +1485,13 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
     let p = match ws.db.get::<Proposals>("proposals")?.filter(|p| p.with_context) {
         Some(p) => p,
         None => {
+            // the labelled fictional finance notes, so the demo's explanations show how deals are respected
+            if ws.cfg.llm_key.is_some() && ws.db.get::<Vec<finance::Note>>("finance_notes")?.is_none() {
+                if let Err(e) = demo_finance(&ws).await {
+                    tracing::warn!("demo finance notes skipped: {e:#}");
+                }
+            }
+            let ctx = with_finance(&ws, Some(ctx))?.unwrap_or_default();
             let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, Some(&ctx), &mut |_| {}).await?;
             ws.db.put("proposals", &p)?;
             p
@@ -1023,7 +1501,7 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
     if ws.db.get::<Replay>("replay")?.is_none_or(|r| r.proposals_hash != p.hash) {
         *ws.replay.lock().unwrap() =
             Replay { status: "running".into(), started_at: chrono::Utc::now().timestamp(), proposals_hash: p.hash.clone(), ..Default::default() };
-        match replay::run(ws.st.clone(), snap, p, ws.replay.clone()).await {
+        match replay::run(ws.st.clone(), false, snap, p, ws.replay.clone()).await {
             Ok(r) => ws.db.put("replay", &r)?,
             Err(e) => {
                 let mut r = ws.replay.lock().unwrap();
@@ -1053,26 +1531,37 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Err(bad(StatusCode::NOT_FOUND, "Webhooks are off. Set STRIPE_WEBHOOK_SECRET"));
     };
     let sig = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if !selfbill::verify_webhook(secret, sig, &body) {
+    if !crate::webhook::verify_webhook(secret, sig, &body) {
         return Err(bad(StatusCode::BAD_REQUEST, "Bad signature"));
     }
     let ev: Value = serde_json::from_slice(&body).map_err(|_| bad(StatusCode::BAD_REQUEST, "Bad JSON"))?;
     let obj = &ev["data"]["object"];
+    // pricelab bills in the server's account, or (on a public demo) in the workspace's own sandbox.
+    // every handler reads the object back from stripe or matches it to stored ids, so an event
+    // from another account changes nothing
+    let target = |ws_id: &str| match &app.billing {
+        Some((st, db)) => Some((st.clone(), db.clone())),
+        None => app.get(ws_id).map(|ws| app.billing_for(&ws)),
+    };
     match ev["type"].as_str() {
-        Some("checkout.session.completed") if obj["metadata"]["pricelab_role"].as_str() == Some("topup") => {
+        Some("checkout.session.completed") if obj["metadata"]["pricelab_role"].as_str() == Some("outcome_setup") => {
             if let (Some(id), Some(ws_id)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str()) {
-                // pricelab bills in the server's account, or (on a public demo) in the workspace's own sandbox.
-                // confirm reads the session back from stripe, so a session from another account changes nothing
-                let target = match &app.billing {
-                    Some((st, db)) => Some((st.clone(), db.clone())),
-                    None => app.get(ws_id).map(|ws| app.billing_for(&ws)),
-                };
-                if let Some((st, db)) = target {
-                    if let Err(e) = selfbill::confirm(&st, &db, ws_id, id).await {
-                        tracing::warn!("webhook top-up for {ws_id} not confirmed: {e:#}");
+                if let Some((st, db)) = target(ws_id) {
+                    if let Err(e) = outcome::confirm(&st, &db, ws_id, id).await {
+                        tracing::warn!("webhook card setup for {ws_id} not confirmed: {e:#}");
                     }
                 }
             }
+        }
+        Some(t) if t.starts_with("customer.subscription.") && obj["metadata"]["pricelab_role"].as_str() == Some("outcome") => {
+            if let Some(ws_id) = obj["metadata"]["pricelab_workspace"].as_str() {
+                if let Some((_, db)) = target(ws_id) {
+                    let _ = outcome::on_subscription(&db, obj);
+                }
+            }
+        }
+        Some("invoice.paid") => {
+            tracing::info!("invoice paid: {} {} {}", obj["id"].as_str().unwrap_or(""), obj["total"], obj["currency"].as_str().unwrap_or(""));
         }
         _ => {}
     }
@@ -1251,7 +1740,7 @@ async fn stream_proposals(State(app): State<App>, W(ws): W) -> Result<Response, 
     if a.by_feature.iter().all(|f| f.cost_cents == 0) {
         return Err(bad(StatusCode::CONFLICT, "pricelab needs AI cost to price against. Set a cost per unit on the workspace page, or send cost events"));
     }
-    let ctx: Option<Context> = ws.db.get("pricing_context")?;
+    let ctx = with_finance(&ws, ws.db.get("pricing_context")?)?;
     Ok(spawn_stream(move |tx| async move {
         let label = if ws.cfg.llm_key.is_some() { "Reading your numbers and pricing page" } else { "Drafting from your numbers" };
         let _ = tx.send(ev("stage", json!({"label": label}))).await;

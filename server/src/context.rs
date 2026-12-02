@@ -55,11 +55,14 @@ pub struct PageInfo {
 pub struct Context {
     pub page: Option<PageInfo>,
     pub competitors: Vec<PageInfo>,
+    /// finance notes from slack, added at the moment pricing is explained. never stored here
+    #[serde(skip)]
+    pub finance: Vec<crate::finance::Note>,
 }
 
 impl Context {
     pub fn is_empty(&self) -> bool {
-        self.page.is_none() && self.competitors.is_empty()
+        self.page.is_none() && self.competitors.is_empty() && self.finance.is_empty()
     }
     pub fn all(&self) -> impl Iterator<Item = &PageInfo> {
         self.page.iter().chain(self.competitors.iter())
