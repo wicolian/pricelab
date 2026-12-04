@@ -23,6 +23,7 @@ mod seed;
 mod enterprise;
 mod finance;
 mod oauth;
+mod guard;
 mod outcome;
 mod vault;
 mod webhook;

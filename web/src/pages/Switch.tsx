@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse, type AuthStatus, type Proposals, type Replay, type SwitchRun } from '../api'
 import { useApp } from '../App'
-import { ArrowRightLeft, Check, ExternalLink, Info, Mail, ShieldCheck } from 'lucide-react'
+import { ArrowRightLeft, Check, ExternalLink, Info, Lock, Mail, ShieldCheck } from 'lucide-react'
 import EmailsSheet from '../Emails'
 import { Count, day, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
 import Code from '../Code'
@@ -9,8 +9,12 @@ import Code from '../Code'
 const count = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
 
 type Hold = { summary: string; until: string | null; channel: string; link: string | null; fictional: boolean; kind: string }
-type PlanRow = { id: string; name: string; plan_name: string; old: number; next: number; capped: number | null; margin_after: number; movable: boolean; scheduled: boolean; hold: Hold | null }
-type Plan = { rows: PlanRow[]; stale: boolean }
+type Guard = { rule: string; detail: string }
+type Rule = { id: string; title: string; detail: string }
+type PlanRow = { id: string; name: string; plan_name: string; old: number; next: number; capped: number | null; margin_after: number; movable: boolean; scheduled: boolean; hold: Hold | null; guard: Guard | null; switch_at: number }
+type Plan = { rows: PlanRow[]; stale: boolean; rules: Rule[] }
+type GuardLog = { at: number; customer: string; name: string; rule: string; detail: string; model: string; source: string }
+const RULE_NAME: Record<string, string> = { max_increase: 'Max 50% increase', price_cap: '$2,000 cap', notice: '30 days notice', dispute: 'Open dispute', unpaid: 'Unpaid invoice', unchecked: 'Not checked' }
 
 export default function Switch() {
   const { go, refresh, toast, state, connect } = useApp()
@@ -62,9 +66,24 @@ export default function Switch() {
   const plan = useLoad(() => (m && r?.status === 'done' ? api<Plan>(`/api/switch/plan?model=${m}`) : Promise.resolve(null)), [m, r?.status, state?.account?.id])
   const losing = useMemo(() => new Set((a?.customers ?? []).filter((c) => c.loss).map((c) => c.id)), [a])
   const rows = useMemo(
-    () => (plan.data?.rows ?? []).map((row) => ({ ...row, loss: losing.has(row.id), movable: row.movable && !row.hold })),
+    () => (plan.data?.rows ?? []).map((row) => ({ ...row, loss: losing.has(row.id), movable: row.movable && !row.hold && !row.guard })),
     [plan.data, losing],
   )
+  // every switch the locked rules refused, newest first, from the server's log
+  const glog = useLoad(() => api<{ log: GuardLog[] }>('/api/guardrails'), [state?.account?.id])
+  const [trying, setTrying] = useState<string | null>(null)
+  const tryOne = async (id: string, name: string) => {
+    setTrying(id)
+    try {
+      await api('/api/guardrails/try', { method: 'POST', body: { model: m, customer: id } })
+      toast(`${name} passes every rule.`)
+    } catch (e) {
+      toast((e as Error).message)
+    } finally {
+      setTrying(null)
+      glog.reload()
+    }
+  }
 
   const start = async () => {
     setErr(null)
@@ -305,7 +324,7 @@ export default function Switch() {
       <div className="page enter with-bar">
         <div>
           <h2 className="lead">Move the customers who cost you money.</h2>
-          <p className="lead-sub">They finish the month they paid for. The new price starts at renewal, and the first new bill is capped.</p>
+          <p className="lead-sub">They finish the month they paid for. The new price starts at the first renewal after 30 days notice, and locked rules keep every switch safe.</p>
         </div>
         {err && <ErrorBox error={err} />}
         <div style={{ display: 'flex', gap: 16, alignItems: 'center', margin: '32px 0 20px', flexWrap: 'wrap' }}>
@@ -328,6 +347,24 @@ export default function Switch() {
             </button>
           </div>
         </div>
+
+        {plan.data?.rules && (
+          <div className="card guard-rules" aria-label="Locked rules">
+            <div className="guard-h">
+              <Lock size={15} strokeWidth={1.7} aria-hidden />
+              <b>Locked rules</b>
+              <span className="sub">Checked by the server against Stripe before anything is written. They cannot be turned off here.</span>
+            </div>
+            <ul>
+              {plan.data.rules.map((r) => (
+                <li key={r.id}>
+                  <b>{r.title}</b>
+                  <span>{r.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <div className="card table-wrap">
           <table className="ledger">
@@ -360,8 +397,28 @@ export default function Switch() {
                       {x.plan_name}
                       {x.loss ? ', losing money' : ''}
                       {x.scheduled ? ', already scheduled' : ''}
-                      {!x.movable && !x.hold ? ', several items, move by hand' : ''}
+                      {!x.movable && !x.hold && !x.guard ? ', several items, move by hand' : ''}
+                      {x.movable ? `, new price from ${day(x.switch_at)}` : ''}
                     </span>
+                    {x.guard && (
+                      <span className="hold">
+                        <span className="tag loss">
+                          <Lock size={11} strokeWidth={2} aria-hidden /> {RULE_NAME[x.guard.rule] ?? 'Blocked'}
+                        </span>
+                        <span>{x.guard.detail}.</span>
+                        <button
+                          className="btn plain small"
+                          disabled={trying === x.id}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            tryOne(x.id, x.name)
+                          }}
+                        >
+                          {trying === x.id ? <Spin /> : null}
+                          Try to switch
+                        </button>
+                      </span>
+                    )}
                     {x.hold && (
                       <span className="hold">
                         <span className="tag warn">Held</span>
@@ -388,6 +445,55 @@ export default function Switch() {
               ))}
             </tbody>
           </table>
+        </div>
+
+        <div className="section">
+          <div className="section-h">
+            <div>
+              <h2>Blocked by the rules</h2>
+              <p>Every switch the locked rules refused, with the rule that refused it.</p>
+            </div>
+          </div>
+          {glog.error ? (
+            <ErrorBox error={glog.error} retry={glog.reload} />
+          ) : !glog.data ? (
+            <Skeleton rows={3} />
+          ) : !glog.data.log.length ? (
+            <div className="card">
+              <div className="empty" style={{ padding: '32px 28px' }}>
+                <Lock size={20} strokeWidth={1.5} className="faint" />
+                <p>Nothing blocked yet. Press Try to switch on a locked customer to see a rule refuse it.</p>
+              </div>
+            </div>
+          ) : (
+            <div className="card table-wrap">
+              <table className="ledger">
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th>Rule</th>
+                    <th>Why</th>
+                    <th className="r">When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {glog.data.log.slice(0, 12).map((g, i) => (
+                    <tr key={i}>
+                      <td className="name">
+                        {g.name}
+                        <span className="meta">{g.source === 'switch' ? 'Skipped by a switch' : 'Tried by hand'}</span>
+                      </td>
+                      <td>
+                        <span className="tag loss">{RULE_NAME[g.rule] ?? g.rule}</span>
+                      </td>
+                      <td className="muted">{g.detail}</td>
+                      <td className="r muted">{new Date(g.at * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
 

@@ -11,7 +11,7 @@ use crate::{
     metronome::Metronome,
     pricing::{self, Proposals},
     replay::{self, Replay},
-    finance, mcp, oauth, outcome, seed,
+    finance, guard, mcp, oauth, outcome, seed,
     stripe::{Form, Stripe},
     vault::Vault,
     switch,
@@ -225,6 +225,8 @@ pub fn router(app: App) -> Router {
         .route("/api/replay", get(get_replay).post(start_replay))
         .route("/api/switch", get(get_switch).post(start_switch))
         .route("/api/switch/plan", get(switch_plan))
+        .route("/api/guardrails", get(guardrails))
+        .route("/api/guardrails/try", post(guardrails_try))
         .route("/api/bill", get(bill))
         .route("/api/bill/setup", post(bill_setup))
         .route("/api/bill/confirm", post(bill_confirm))
@@ -666,6 +668,72 @@ async fn get_switch(W(ws): W) -> R<switch::Run> {
     Ok(Json(r))
 }
 
+/// the price guardrails for one customer on one model, from the replay's stripe previews
+fn price_block(replay: &Replay, model: &str, c: &crate::sync::Customer) -> Option<(i64, i64, i64, Option<guard::Block>)> {
+    let row = replay.rows.iter().find(|r| r.customer == c.id)?;
+    let next = *row.models.get(model)?.last()?;
+    let old = row.actual_cents.last().copied().unwrap_or(0);
+    let first = switch::ramp_for(Some(replay), model, c).map(|r| r.2).unwrap_or(next);
+    Some((old, first, next, guard::price_rules(old, first, next)))
+}
+
+/// the account guardrails (disputes, unpaid invoices) for these customers. the plan page reads a copy
+/// at most ten minutes old; a real switch always asks stripe again
+async fn account_blocks(ws: &Ws, who: &[&crate::sync::Customer], fresh: bool) -> Result<std::collections::HashMap<String, Option<guard::Block>>, ApiError> {
+    type Cache = (i64, std::collections::HashMap<String, Option<guard::Block>>);
+    let now = chrono::Utc::now().timestamp();
+    let mut cache: Cache = ws.db.get("guard_account")?.unwrap_or_default();
+    let missing: Vec<(String, Option<String>)> = who
+        .iter()
+        .filter(|c| fresh || now - cache.0 > 600 || !cache.1.contains_key(&c.id))
+        .map(|c| (c.id.clone(), c.subscription_id.clone()))
+        .collect();
+    if !missing.is_empty() {
+        if now - cache.0 > 600 {
+            cache = (now, Default::default());
+        }
+        for (id, b) in guard::account_rules_many(&ws.st, missing).await {
+            cache.1.insert(id, b);
+        }
+        ws.db.put("guard_account", &cache)?;
+    }
+    Ok(cache.1)
+}
+
+#[derive(Deserialize)]
+struct GuardTry {
+    model: String,
+    customer: String,
+}
+
+/// the locked rules and the log of every switch they blocked
+async fn guardrails(W(ws): W) -> R<Value> {
+    Ok(Json(json!({"rules": guard::rules(), "log": guard::read_log(&ws.db)?, "notice_days": guard::NOTICE_DAYS})))
+}
+
+/// try to move one customer by hand: the server runs every guardrail, and a block is refused and logged.
+/// it writes nothing to stripe, so it works in the read-only demo too
+async fn guardrails_try(W(ws): W, Json(req): Json<GuardTry>) -> R<Value> {
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let replay: Replay = ws.db.get("replay")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Replay first"))?;
+    let c = snap.customers.iter().find(|c| c.id == req.customer).ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such customer"))?;
+    let (_, _, _, price) = price_block(&replay, &req.model, c).ok_or_else(|| bad(StatusCode::BAD_REQUEST, "No replay for this customer and model"))?;
+    let b = match price {
+        Some(b) => Some(b),
+        None => account_blocks(&ws, &[c], true).await?.remove(&c.id).flatten(),
+    };
+    match b {
+        Some(b) => {
+            guard::log(&ws.db, vec![guard::Entry { at: chrono::Utc::now().timestamp(), customer: c.id.clone(), name: c.name.clone(), rule: b.rule.clone(), detail: b.detail.clone(), model: req.model, source: "try".into() }])?;
+            Err(bad(StatusCode::CONFLICT, format!("Blocked by a locked rule: {}", b.detail)))
+        }
+        None => {
+            let today = chrono::Utc::now().timestamp().clamp(c.period_end - 31 * 86_400, c.period_end);
+            Ok(Json(json!({"ok": true, "switch_at": guard::switch_at(c.period_end, today)})))
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct PlanQuery {
     model: String,
@@ -680,6 +748,9 @@ async fn switch_plan(W(ws): W, Query(q): Query<PlanQuery>) -> R<Value> {
     let notes: Vec<finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let held = finance::holds(&notes, &today);
+    let subs: Vec<&crate::sync::Customer> = snap.customers.iter().filter(|c| c.subscription_id.is_some()).collect();
+    let accounts = account_blocks(&ws, &subs, false).await?;
+    let now = chrono::Utc::now().timestamp();
     let rows: Vec<Value> = snap
         .customers
         .iter()
@@ -690,7 +761,10 @@ async fn switch_plan(W(ws): W, Query(q): Query<PlanQuery>) -> R<Value> {
             let total_next: i64 = row.models.get(&q.model)?.iter().sum();
             let cost: i64 = row.cost_cents.iter().sum();
             let ramp = switch::ramp_for(Some(&replay), &q.model, c);
+            let blocked = price_block(&replay, &q.model, c).and_then(|p| p.3).or_else(|| accounts.get(&c.id).cloned().flatten());
             Some(json!({
+                "guard": blocked,
+                "switch_at": guard::switch_at(c.period_end, now.clamp(c.period_end - 31 * 86_400, c.period_end)),
                 "id": c.id, "name": c.name, "plan_name": c.plan_name,
                 "old": row.actual_cents.last().copied().unwrap_or(0), "next": next,
                 "capped": ramp.map(|r| r.2),
@@ -700,7 +774,7 @@ async fn switch_plan(W(ws): W, Query(q): Query<PlanQuery>) -> R<Value> {
             }))
         })
         .collect();
-    Ok(Json(json!({"rows": rows, "stale": stale, "ramp": switch::RAMP, "cost_floor": switch::COST_FLOOR})))
+    Ok(Json(json!({"rows": rows, "stale": stale, "ramp": switch::RAMP, "cost_floor": switch::COST_FLOOR, "rules": guard::rules()})))
 }
 
 #[derive(Deserialize)]
@@ -739,6 +813,25 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
         })
         .collect();
     let valid: Vec<String> = valid.into_iter().filter(|v| !held.iter().any(|(id, _)| id == v)).collect();
+    // locked guardrails: checked here, on the server, against stripe as it is now. a blocked customer is skipped and logged
+    let replay_now: Option<Replay> = ws.db.get("replay")?;
+    let picked: Vec<&crate::sync::Customer> = snap.customers.iter().filter(|c| valid.contains(&c.id)).collect();
+    let accounts = account_blocks(&ws, &picked, true).await?;
+    let mut guarded: Vec<(String, String)> = vec![];
+    let mut entries = vec![];
+    for c in &picked {
+        let b = replay_now.as_ref().and_then(|r| price_block(r, &req.model, c)).and_then(|p| p.3).or_else(|| accounts.get(&c.id).cloned().flatten());
+        if let Some(b) = b {
+            guarded.push((c.id.clone(), format!("Blocked {}: {}", c.name, b.detail)));
+            entries.push(guard::Entry { at: chrono::Utc::now().timestamp(), customer: c.id.clone(), name: c.name.clone(), rule: b.rule, detail: b.detail, model: req.model.clone(), source: "switch".into() });
+        }
+    }
+    guard::log(&ws.db, entries)?;
+    let valid: Vec<String> = valid.into_iter().filter(|v| !guarded.iter().any(|(id, _)| id == v)).collect();
+    if valid.is_empty() && !guarded.is_empty() {
+        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is blocked by a locked rule. {}", guarded[0].1)));
+    }
+    let held: Vec<(String, String)> = held.into_iter().chain(guarded).collect();
     if valid.is_empty() && !held.is_empty() {
         return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is on hold. {}", held[0].1)));
     }
@@ -1561,7 +1654,7 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
     if ws.db.get::<Replay>("replay")?.is_none_or(|r| r.proposals_hash != p.hash) {
         *ws.replay.lock().unwrap() =
             Replay { status: "running".into(), started_at: chrono::Utc::now().timestamp(), proposals_hash: p.hash.clone(), ..Default::default() };
-        match replay::run(ws.st.clone(), false, snap, p, ws.replay.clone()).await {
+        match replay::run(ws.st.clone(), false, snap.clone(), p.clone(), ws.replay.clone()).await {
             Ok(r) => ws.db.put("replay", &r)?,
             Err(e) => {
                 let mut r = ws.replay.lock().unwrap();
@@ -1569,6 +1662,30 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
                 r.error = Some(format!("{e:#}"));
                 return Err(e);
             }
+        }
+    }
+    if demo_scope {
+        // two losing customers the price rules would let through get a dispute and an unpaid invoice,
+        // so the demo shows the account guardrails blocking a switch too
+        step("guardrails");
+        if let Some(replay) = ws.db.get::<Replay>("replay")? {
+            let losing: std::collections::HashSet<&str> = a.customers.iter().filter(|c| c.loss).map(|c| c.id.as_str()).collect();
+            let mut cands: Vec<(String, String, Option<String>)> = snap
+                .customers
+                .iter()
+                .filter(|c| c.subscription_id.is_some() && c.items <= 1)
+                .filter(|c| price_block(&replay, &p.recommended, c).is_some_and(|b| b.3.is_none()))
+                .map(|c| (c.id.clone(), c.name.clone(), c.subscription_id.clone()))
+                .collect();
+            // losing customers first: those are the ones a switch would pick
+            cands.sort_by_key(|c| (!losing.contains(c.0.as_str()), c.1.clone()));
+            cands.truncate(6);
+            match guard::fixtures(&ws.st, &cands).await {
+                Ok(done) if !done.is_empty() => tracing::info!("guardrail fixtures: {}", done.join(", ")),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("guardrail fixtures skipped: {e:#}"),
+            }
+            let _ = ws.db.del("guard_account");
         }
     }
     Ok(())
