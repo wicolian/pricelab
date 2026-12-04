@@ -138,7 +138,7 @@ fn describe(service: &str, method: &str, path: &str) -> String {
             ("GET", x) if x.starts_with("/v1/subscriptions/") => "Read a subscription",
             ("GET", "/v1/invoices") => "List invoices",
             (_, x) if x.contains("/lines") => "Invoice line items",
-            ("POST", "/v1/checkout/sessions") => "Checkout session for a credit top-up",
+            ("POST", "/v1/checkout/sessions") => "Checkout session for the pricelab plan",
             ("GET", x) if x.starts_with("/v1/checkout/sessions/") => "Confirm the checkout was paid",
             ("POST", "/v1/payment_intents") => "Off-session payment for auto top-up",
             ("GET", "/v1/account") => "Read the connected account",
