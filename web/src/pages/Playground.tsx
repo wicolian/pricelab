@@ -4,7 +4,7 @@ import type { Database } from 'sql.js'
 import type { EditorView } from '@codemirror/view'
 import { api, type Analysis, type Proposals } from '../api'
 import { useApp } from '../App'
-import { Count, ErrorBox, n, pct, Skeleton, SubNav, usd, usdK } from '../ui'
+import { Count, ErrorBox, MenuItem, More, n, pct, Skeleton, SubNav, usd, usdK } from '../ui'
 import { AGENT_PROMPT, BUSINESSES, fromCsv, toCsv, type Tables } from '../playground/data'
 import Code from '../Code'
 
@@ -243,21 +243,21 @@ export default function Playground() {
           <div className="section-h">
             <div>
               <h2>Margin on this data</h2>
-              <p>The same margin check and pricing drafts as a connected workspace, run on these three tables.</p>
+              <p>The same margin check and pricing drafts as a connected workspace.</p>
             </div>
             <div className="pg-tables">
               <button className="btn" onClick={() => file.current?.click()}>
                 <Upload size={14} strokeWidth={1.8} />
                 Upload CSV
               </button>
-              <button className="btn" onClick={download} disabled={!base}>
-                <Download size={14} strokeWidth={1.8} />
-                Download CSV
-              </button>
-              <button className="btn" onClick={copyPrompt}>
-                <Bot size={14} strokeWidth={1.8} />
-                Copy for agent
-              </button>
+              <More label="More data actions">
+                <MenuItem icon={Download} onClick={download} disabled={!base}>
+                  Download CSV
+                </MenuItem>
+                <MenuItem icon={Bot} onClick={copyPrompt}>
+                  Copy for agent
+                </MenuItem>
+              </More>
               <input ref={file} type="file" accept=".csv,text/csv" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
             </div>
           </div>

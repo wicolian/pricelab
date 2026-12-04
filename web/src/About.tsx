@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { ProviderGroups, WORKS_WITH } from './brand'
+import { Fold } from './ui'
 import { ArrowRight, Check, CreditCard, History, ShieldCheck, Sparkles, TrendingDown, Wallet, X, Plug } from 'lucide-react'
 
 // what a first-time visitor (often a judge) needs to check pricelab in under a minute.
@@ -105,8 +106,29 @@ export default function About({ onClose, go }: { onClose: () => void; go: (path:
 
         <h2 id="about-h">Pricing that follows your customer's revenue.</h2>
         <p className="about-lede">
-          For AI products. pricelab finds the customers who cost you more than they pay and moves them to a price that covers it, behind guardrails and a crash test. Customers can question any invoice line before it is final. It earns only when you earn: {FEE.pct}% of your Stripe revenue, never under ${FEE.floor} or over ${FEE.cap} a month.
+          For AI products. pricelab finds the customers who cost more than they pay and moves them to a price that covers it, safely. It earns only when you
+          earn: {FEE.pct}% of your Stripe revenue, ${FEE.floor} to ${FEE.cap} a month.
         </p>
+
+        <section className="about-sec">
+          <h3>Three things to check</h3>
+          <ul className="about-checks">
+            {JUDGING.map((p) => (
+              <li key={p.title}>
+                <Check size={16} strokeWidth={2} aria-hidden />
+                <div>
+                  <b>{p.title}</b>
+                  <span>{p.how}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="about-products" aria-label="Stripe products used">
+            {PRODUCTS.map((p) => (
+              <span key={p}>{p}</span>
+            ))}
+          </div>
+        </section>
 
         <section className="about-sec about-problem">
           <div>
@@ -132,62 +154,6 @@ export default function About({ onClose, go }: { onClose: () => void; go: (path:
           </ol>
         </section>
 
-        <section className="about-sec">
-          <h3>What it solves for Make it Count</h3>
-          <p className="about-sub">Three problems from the organisers' list:</p>
-          <ul className="about-checks">
-            {PROBLEMS.map((p) => (
-              <li key={p.title}>
-                <Check size={16} strokeWidth={2} aria-hidden />
-                <div>
-                  <b>{p.title}</b>
-                  <span>{p.how}</span>
-                </div>
-              </li>
-            ))}
-          </ul>
-          <p className="about-sub">And the three judging points:</p>
-          <ul className="about-checks">
-            {JUDGING.map((p) => (
-              <li key={p.title}>
-                <Check size={16} strokeWidth={2} aria-hidden />
-                <div>
-                  <b>{p.title}</b>
-                  <span>{p.how}</span>
-                </div>
-              </li>
-            ))}
-          </ul>
-          <div className="about-products" aria-label="Stripe products used">
-            {PRODUCTS.map((p) => (
-              <span key={p}>{p}</span>
-            ))}
-          </div>
-        </section>
-
-        <section className="about-sec">
-          <h3>Works with</h3>
-          <ProviderGroups groups={WORKS_WITH} compact />
-        </section>
-
-        <section className="about-sec">
-          <h3>Next to what you use today</h3>
-          <div className="about-table" role="table" aria-label="pricelab next to other options">
-            <div className="about-tr head" role="row">
-              <span role="columnheader">Option</span>
-              <span role="columnheader">What it does</span>
-              <span role="columnheader">What pricelab adds</span>
-            </div>
-            {ALTERNATIVES.map(([name, does, adds]) => (
-              <div className="about-tr" role="row" key={name}>
-                <b role="cell">{name}</b>
-                <span role="cell">{does}</span>
-                <span role="cell" className="adds">{adds}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-
         <section className="about-sec about-try">
           <h3>Try it in 60 seconds</h3>
           <p className="about-sub">The demo is a made-up AI tutoring app in a Stripe sandbox.</p>
@@ -204,6 +170,41 @@ export default function About({ onClose, go }: { onClose: () => void; go: (path:
           </div>
           <p className="about-card">Test card: <code className="inline">4242 4242 4242 4242</code>, any future date, any CVC.</p>
         </section>
+
+        <Fold className="about-fold" title="What it solves from the Make it Count list" hint="Three problems from the organisers' list.">
+          <ul className="about-checks">
+            {PROBLEMS.map((p) => (
+              <li key={p.title}>
+                <Check size={16} strokeWidth={2} aria-hidden />
+                <div>
+                  <b>{p.title}</b>
+                  <span>{p.how}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Fold>
+
+        <Fold className="about-fold" title="Works with" hint="Stripe, Metronome, the AI providers and Slack.">
+          <ProviderGroups groups={WORKS_WITH} compact />
+        </Fold>
+
+        <Fold className="about-fold" title="Next to what you use today" hint="Spreadsheets, Sigma, usage billing tools and consultants.">
+          <div className="about-table" role="table" aria-label="pricelab next to other options">
+            <div className="about-tr head" role="row">
+              <span role="columnheader">Option</span>
+              <span role="columnheader">What it does</span>
+              <span role="columnheader">What pricelab adds</span>
+            </div>
+            {ALTERNATIVES.map(([name, does, adds]) => (
+              <div className="about-tr" role="row" key={name}>
+                <b role="cell">{name}</b>
+                <span role="cell">{does}</span>
+                <span role="cell" className="adds">{adds}</span>
+              </div>
+            ))}
+          </div>
+        </Fold>
 
         <footer className="about-foot">
           <span>Built for Make it Count, Chennai, 5 Dec 2026.</span>
