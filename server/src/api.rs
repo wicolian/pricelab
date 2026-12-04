@@ -3,7 +3,7 @@
 //! sheet. visitor keys live only in this process's memory, never on disk.
 
 use crate::{
-    alert, emails, local, reset,
+    alert, crash, emails, local, reset,
     config::Config,
     context::{self, Context},
     db::{CostEvent, Db},
@@ -56,6 +56,7 @@ pub struct Ws {
     pub metronome: Option<Metronome>,
     pub replay: replay::Shared,
     pub switch: switch::Shared,
+    pub crash: crash::Shared,
     pub syncing: tokio::sync::Mutex<()>,
     pub seeding: Mutex<SeedState>,
     pub account: Value,
@@ -133,6 +134,7 @@ pub async fn make_ws(
         metronome,
         replay: Arc::new(Mutex::new(Replay::default())),
         switch: Arc::new(Mutex::new(switch::Run::default())),
+        crash: Arc::new(Mutex::new(crash::Run::default())),
         syncing: Default::default(),
         seeding: Default::default(),
         account,
@@ -228,6 +230,7 @@ pub fn router(app: App) -> Router {
         .route("/api/replay", get(get_replay).post(start_replay))
         .route("/api/switch", get(get_switch).post(start_switch))
         .route("/api/switch/plan", get(switch_plan))
+        .route("/api/crash", get(get_crash).post(start_crash))
         .route("/api/guardrails", get(guardrails))
         .route("/api/guardrails/try", post(guardrails_try))
         .route("/api/bill", get(bill))
@@ -302,6 +305,8 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
     let switch = ws.switch.lock().unwrap().status.clone();
     let saved_replay = if replay.is_empty() { ws.db.get::<Replay>("replay")?.map(|r| r.status) } else { Some(replay) };
     let saved_switch = if switch.is_empty() { ws.db.get::<switch::Run>("switch_run")?.map(|r| r.status) } else { Some(switch) };
+    let crash = ws.crash.lock().unwrap().status.clone();
+    let crash_status = if crash.is_empty() { ws.db.get::<crash::Run>("crash_run")?.map(|r| r.status).unwrap_or_default() } else { crash };
     Ok(Json(json!({
         "connected": true,
         "visitor": ws.visitor,
@@ -322,6 +327,7 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
         "has_sources": ws.db.get::<Value>("sources_report")?.is_some(),
         "replay_status": saved_replay.unwrap_or_default(),
         "switch_status": saved_switch.unwrap_or_default(),
+        "crash_status": crash_status,
         "seeding": ws.seeding.lock().unwrap().status,
     })))
 }
@@ -618,6 +624,65 @@ async fn get_replay(W(ws): W) -> R<Replay> {
         }
     }
     Ok(Json(r))
+}
+
+async fn get_crash(W(ws): W) -> R<crash::Run> {
+    let mut r = ws.crash.lock().unwrap().clone();
+    if r.status.is_empty() {
+        if let Some(saved) = ws.db.get::<crash::Run>("crash_run")? {
+            *ws.crash.lock().unwrap() = saved.clone();
+            r = saved;
+        }
+    }
+    Ok(Json(r))
+}
+
+/// a crash test only writes simulated customers on test clocks, so the demo may run it too.
+/// a live or read-only connection runs it in pricelab's own sandbox
+async fn start_crash(State(app): State<App>, W(ws): W) -> R<crash::Run> {
+    let sandbox = if ws.st.is_live() || ws.link.as_ref().is_some_and(|l| l.1 == oauth::AppKind::Reader) {
+        match &app.billing {
+            Some((st, _)) => Some(st.clone().owned_by(&ws.id)),
+            None => return Err(bad(StatusCode::SERVICE_UNAVAILABLE, "A crash test on a read-only connection needs pricelab's sandbox, and this server has none")),
+        }
+    } else {
+        None
+    };
+    {
+        let mut r = ws.crash.lock().unwrap();
+        if r.status == "running" {
+            return Err(bad(StatusCode::CONFLICT, "A crash test is already running"));
+        }
+        *r = crash::Run { status: "running".into(), step: "Starting".into(), started_at: chrono::Utc::now().timestamp(), ..Default::default() };
+    }
+    let ws2 = ws.clone();
+    let app2 = app.clone();
+    tokio::spawn(async move {
+        let st = sandbox.unwrap_or_else(|| ws2.st.clone());
+        match crash::run(st, ws2.crash.clone()).await {
+            Ok(mut r) => {
+                // one meter event per run, on this workspace's pricelab plan when it has one
+                let (bst, bdb) = app2.billing_for(&ws2);
+                let run_id = format!("crash-{}-{}", ws2.id, r.started_at);
+                r.metered = Some(match outcome::state(&bdb, &ws2.id).ok().flatten() {
+                    Some(s) => match crash::meter_run(&bst, &s.customer, &run_id).await {
+                        Ok(id) => format!("Sent to Stripe as meter event {id}: $1 on your next pricelab invoice"),
+                        Err(e) => format!("Not metered: {}", pricing::short_err(&e)),
+                    },
+                    None => "Not metered: start a pricelab plan on the Bill page and each run is $1".into(),
+                });
+                *ws2.crash.lock().unwrap() = r.clone();
+                let _ = ws2.db.put("crash_run", &r);
+            }
+            Err(e) => {
+                let mut r = ws2.crash.lock().unwrap();
+                r.status = "error".into();
+                r.step = String::new();
+                r.error = Some(format!("{e:#}"));
+            }
+        }
+    });
+    Ok(Json(ws.crash.lock().unwrap().clone()))
 }
 
 async fn start_replay(State(app): State<App>, W(ws): W) -> R<Replay> {

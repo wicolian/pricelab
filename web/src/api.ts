@@ -355,6 +355,7 @@ export type AppState = {
   has_sources?: boolean
   replay_status?: string
   switch_status?: string
+  crash_status?: string
   seeding?: string
   /** the public demo: view only, scoped to the tutorly data */
   demo?: boolean
@@ -497,4 +498,20 @@ export type SourcesReport = {
 export type SourcesData = {
   report: SourcesReport | null
   providers: { id: string; name: string; key_env: string | null; hint: string; unsupported: string | null }[]
+}
+
+export type CrashCheck = { label: string; expected_cents: number; actual_cents: number | null; ok: boolean; invoice: string | null; status: string | null }
+export type CrashCase = { id: string; title: string; action: string; risk: string; checks: CrashCheck[]; ok: boolean; finding: string }
+export type Crash = {
+  status: '' | 'running' | 'done' | 'error'
+  step: string
+  started_at: number
+  finished_at: number
+  plans: [string, number][]
+  cases: CrashCase[]
+  clocks: number
+  customers: number
+  flagged: number
+  metered: string | null
+  error: string | null
 }

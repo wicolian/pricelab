@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, type AppState } from './api'
-import { Activity, ArrowRightLeft, Building2, Eye, FlaskConical, History, Info, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, Building2, ClipboardCheck, Eye, FlaskConical, History, Info, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Logo, Toast } from './ui'
 import Hood from './Hood'
 import Connect from './Connect'
@@ -9,6 +9,7 @@ import Margin from './pages/Margin'
 import Models from './pages/Models'
 import Replay from './pages/Replay'
 import Switch from './pages/Switch'
+import Crash from './pages/Crash'
 import Bill from './pages/Bill'
 import Pricing from './pages/Pricing'
 import Finance from './pages/Finance'
@@ -34,6 +35,7 @@ const steps: { path: string; label: string; icon: LucideIcon; done: (s: AppState
   { path: '/models', label: 'Pricing', icon: Tags, done: (s) => !!s.has_proposals },
   { path: '/replay', label: 'Replay', icon: History, done: (s) => s.replay_status === 'done' },
   { path: '/switch', label: 'Switch', icon: ArrowRightLeft, done: (s) => s.switch_status === 'done' },
+  { path: '/crash', label: 'Crash test', icon: ClipboardCheck, done: (s) => s.crash_status === 'done' },
 ]
 
 function Mark() {
@@ -160,6 +162,7 @@ export default function App() {
     path === '/models' ? <Models /> :
     path === '/replay' ? <Replay /> :
     path === '/switch' ? <Switch /> :
+    path === '/crash' ? <Crash /> :
     path === '/bill' || path === '/billing' ? <Bill /> :
     path === '/pricing' ? <Pricing /> :
     path === '/finance' ? <Finance /> :
