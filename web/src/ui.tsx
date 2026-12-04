@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { brandOf, Mark } from './brand'
-import { Lock, Plug } from 'lucide-react'
+import { ChevronDown, Ellipsis, Lock, Plug, type LucideIcon } from 'lucide-react'
 
 export const usd = (cents: number, digits?: number) => {
   const v = cents / 100
@@ -224,5 +224,73 @@ export function Toast({ text, onDone }: { text: string; onDone: () => void }) {
     <div className="toast" role="status">
       {text}
     </div>
+  )
+}
+
+/** progressive disclosure: a quiet row that opens to the detail. native details, so keyboard and screen readers get it for free */
+export function Fold({ title, hint, open, children, className }: { title: ReactNode; hint?: ReactNode; open?: boolean; children: ReactNode; className?: string }) {
+  return (
+    <details className={'fold' + (className ? ' ' + className : '')} open={open}>
+      <summary>
+        <span className="fold-t">
+          <b>{title}</b>
+          {hint && <span className="fold-hint">{hint}</span>}
+        </span>
+        <ChevronDown className="fold-chev" size={18} strokeWidth={1.7} aria-hidden />
+      </summary>
+      <div className="fold-body">{children}</div>
+    </details>
+  )
+}
+
+/** the overflow for a page's secondary actions, so the header keeps one main button */
+export function More({ label = 'More actions', children }: { label?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  const btn = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!open) return
+    box.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus()
+    const away = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false)
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false)
+        btn.current?.focus()
+      }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+      e.preventDefault()
+      const items = [...(box.current?.querySelectorAll<HTMLElement>('[role=menuitem]') ?? [])]
+      const i = items.indexOf(document.activeElement as HTMLElement)
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
+    }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('mousedown', away)
+      document.removeEventListener('keydown', key)
+    }
+  }, [open])
+  return (
+    <div className="more" ref={box}>
+      <button ref={btn} className="btn more-btn" aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen(!open)}>
+        <Ellipsis size={18} strokeWidth={1.8} aria-hidden />
+      </button>
+      {open && (
+        <div className="menu" role="menu" onClick={() => setOpen(false)}>
+          {children}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function MenuItem({ icon: Icon, children, onClick, disabled }: { icon?: LucideIcon; children: ReactNode; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button role="menuitem" className="menu-item" onClick={onClick} disabled={disabled}>
+      {Icon && <Icon size={15} strokeWidth={1.7} aria-hidden />}
+      <span>{children}</span>
+    </button>
   )
 }
