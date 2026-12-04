@@ -187,10 +187,20 @@ pub async fn extract(ws: &str, cfg: &Config, id: &str, page: &fetch::Page, on_pa
         Some(key) => {
             let user = format!("page address: {}\npage title: {}\n\npage text:\n{}", page.url, page.title, page.text);
             let call = llm::Call { ws, cfg, key, purpose: "read the plans on a pricing page", system: SYSTEM, user, schema_name: "pricing_page", schema: schema() };
-            let v = llm::stream_json(call, |p| on_partial(&from_value(id, &page.url, &page.title, p))).await?;
-            let mut i = from_value(id, &page.url, &page.title, &v);
-            i.source = format!("{} via {}", cfg.llm_model, crate::pricing::host(&cfg.llm_base_url));
-            i
+            match llm::stream_json(call, |p| on_partial(&from_value(id, &page.url, &page.title, p))).await {
+                Ok(v) => {
+                    let mut i = from_value(id, &page.url, &page.title, &v);
+                    i.source = format!("{} via {}", cfg.llm_model, crate::pricing::host(&cfg.llm_base_url));
+                    i
+                }
+                // the model is down or the key is wrong: read the page with the parser instead of failing
+                Err(e) => {
+                    tracing::warn!("llm page read failed, using the parser: {e:#}");
+                    let mut i = parse(id, &page.url, &page.title, &page.text);
+                    i.source = format!("pricelab parser ({} failed: {})", cfg.llm_model, crate::pricing::short_err(&e));
+                    i
+                }
+            }
         }
         None => {
             let mut i = parse(id, &page.url, &page.title, &page.text);

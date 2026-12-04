@@ -523,7 +523,7 @@ pub async fn generate(
 pub fn host(url: &str) -> String {
     url.split("//").nth(1).unwrap_or(url).split('/').next().unwrap_or(url).to_string()
 }
-fn short_err(e: &anyhow::Error) -> String {
+pub(crate) fn short_err(e: &anyhow::Error) -> String {
     let s = e.to_string();
     s.chars().take(80).collect()
 }
