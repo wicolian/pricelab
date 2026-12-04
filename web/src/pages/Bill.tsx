@@ -101,11 +101,13 @@ export default function Bill() {
     <>
       {nav}
       <div className="page enter">
-        <p className="lead">pricelab costs {t.pct}% of your Stripe revenue.</p>
-        <p className="lead-sub">
-          Never less than {usd(t.floor_cents, 0)} a month, never more than {usd(t.cap_cents, 0)}. When your revenue goes down, so does the bill. Stripe meters
-          your paid invoices once a month and bills the share through a tiered price, so the floor and the cap are enforced by Stripe, not by us.
-        </p>
+        <div className="page-intro">
+          <p className="lead">pricelab costs {t.pct}% of your Stripe revenue.</p>
+          <p className="lead-sub">
+            Never less than {usd(t.floor_cents, 0)} a month, never more than {usd(t.cap_cents, 0)}. A Stripe meter and a tiered price bill it, so Stripe enforces
+            the floor and the cap.
+          </p>
+        </div>
         {err && (
           <div style={{ marginTop: 24 }}>
             <ErrorBox error={err} />
@@ -117,7 +119,7 @@ export default function Bill() {
           </div>
         )}
 
-        <div className="figures">
+        <div className="figures three">
           <div className="card figure">
             <div className="label">Your Stripe revenue</div>
             <div className={'value' + (r ? '' : ' faint')}>{r ? usd(r.cents) : 'None yet'}</div>
@@ -127,13 +129,6 @@ export default function Bill() {
             <div className="label">pricelab fee</div>
             <div className="value">{usd(r?.fee_cents ?? t.floor_cents)}</div>
             <div className="note">{!r || r.on_floor ? `The ${usd(t.floor_cents, 0)} floor` : r.at_cap ? `Capped at ${usd(t.cap_cents, 0)}` : `${t.pct}% of revenue`}</div>
-          </div>
-          <div className="card figure">
-            <div className="label">Status</div>
-            <div className={'value' + (lastPaid ? ' gain-t' : b.state?.has_card ? '' : ' faint')}>{lastPaid ? 'Paid' : b.state?.has_card ? 'Active' : 'Not started'}</div>
-            <div className="note">
-              {lastPaid ? `Last invoice ${money(lastPaid[1], cur)}, confirmed by a Stripe webhook` : b.state?.status ? `Subscription ${b.state.status}` : 'Start it with a test card'}
-            </div>
           </div>
           <div className="card figure">
             <div className="label">Next pricelab invoice</div>
@@ -166,12 +161,16 @@ export default function Bill() {
 
         <div className="grid-2" style={{ marginTop: 24 }}>
           <div className="card pad">
-            <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>Payment</h3>
+            <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>
+              Payment{' '}
+              <span className={'tag ' + (lastPaid ? 'gain' : b.state?.has_card ? 'blue' : '')}>{lastPaid ? 'Paid' : b.state?.has_card ? 'Active' : 'Not started'}</span>
+            </h3>
             {b.state?.has_card ? (
               <>
                 <p className="muted" style={{ margin: '8px 0 20px' }}>
                   Card {b.state.card ?? 'on file'}. Billed monthly in {cur.toUpperCase()}
                   {b.state.status ? `, subscription ${b.state.status}` : ''}.
+                  {lastPaid ? ` Last invoice ${money(lastPaid[1], cur)}, confirmed by a Stripe webhook.` : ''}
                 </p>
                 <div className="chips">
                   <button className="btn" disabled={!!busy || b.demo} onClick={() => act('portal', '/api/bill/portal')}>
@@ -207,7 +206,7 @@ export default function Bill() {
             <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>This month</h3>
             <p className="muted" style={{ margin: '8px 0 20px' }}>
               {b.state?.has_card
-                ? 'Send the month to the Stripe meter, then close it. In a sandbox the test clock moves past the month end and Stripe makes the invoice.'
+                ? 'Send the month to the Stripe meter, then close it. In a sandbox a test clock moves past the month end.'
                 : 'Once the plan is on, the month goes to a Stripe meter and Stripe makes the invoice.'}
               {' '}Tax: {b.tax ? 'Stripe Tax adds it.' : 'not added, Stripe Tax is off on this account.'}
             </p>
@@ -259,7 +258,7 @@ export default function Bill() {
                 <thead>
                   <tr>
                     <th>Invoice</th>
-                    <th>Period</th>
+                    <th className="hide-sm">Period</th>
                     <th>Status</th>
                     <th className="r">Amount</th>
                   </tr>
@@ -277,7 +276,7 @@ export default function Bill() {
                         )}
                         <span className="meta">{(inv.lines ?? []).map((l) => l.description).filter(Boolean).join(', ')}</span>
                       </td>
-                      <td className="muted">
+                      <td className="muted hide-sm nowrap">
                         {day(inv.period_start)} to {day(inv.period_end)}
                       </td>
                       <td>

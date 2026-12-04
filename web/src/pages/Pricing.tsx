@@ -67,11 +67,12 @@ export default function Pricing() {
     <>
       {nav}
       <div className="page enter">
-        <p className="lead">Pricing that follows your revenue.</p>
-        <p className="lead-sub">
-          pricelab finds the customers your AI costs more than they pay, and moves them to pricing that covers it. It costs {t.pct}% of your Stripe revenue, never
-          less than {usd(t.floor_cents, 0)} and never more than {usd(t.cap_cents, 0)} a month. A slow month costs you less.
-        </p>
+        <div className="page-intro">
+          <p className="lead">Pricing that follows your revenue.</p>
+          <p className="lead-sub">
+            {t.pct}% of your Stripe revenue, between {usd(t.floor_cents, 0)} and {usd(t.cap_cents, 0)} a month. A slow month costs you less.
+          </p>
+        </div>
 
         <div className="plan-grid">
           {plan(
@@ -195,8 +196,7 @@ export default function Pricing() {
             <div>
               <h2>Self-hosting</h2>
               <p>
-                pricelab is source available. Sandboxes, test mode, evaluation and companies under $100k revenue are free. Production on live Stripe data needs a
-                paid licence; self-hosted builds refuse live keys without one.{' '}
+                Source available. Free for sandboxes, test mode and companies under $100k revenue. Live Stripe data needs a paid licence.{' '}
                 <a className="link" href="https://github.com/wicolian/pricelab/blob/main/LICENSE" target="_blank" rel="noreferrer">
                   Read the licence
                 </a>
