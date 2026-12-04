@@ -1,26 +1,21 @@
 import { useEffect, useState } from 'react'
 import { ExternalLink, Receipt } from 'lucide-react'
-import { api, type Bill as BillT, type BillMonth } from '../api'
+import { api, type Bill as BillT } from '../api'
 import { useApp } from '../App'
-import { day, DemoLock, Empty, ErrorBox, Skeleton, Spin, SubNav, usd, useLoad } from '../ui'
+import { day, DemoLock, ErrorBox, Skeleton, Spin, SubNav, usd, useLoad } from '../ui'
 
 /** an amount in the invoice's own currency */
 export const money = (cents: number, currency = 'usd') =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.toUpperCase(), maximumFractionDigits: 2 }).format(cents / 100)
 
-const monthName = (m: string) => {
-  const [y, mo] = m.split('-').map(Number)
-  return new Date(Date.UTC(y, mo - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
-}
-
-/** pricelab's own bill: what it recovered for you, the 5% fee, and the stripe invoices behind each number */
+/** pricelab's own bill: a share of the account's stripe revenue, with a floor and a cap, billed by a stripe meter */
 export default function Bill() {
   const { toast, state, connect, go } = useApp()
   const { data, setData, error, loading, reload } = useLoad(() => api<BillT>('/api/bill'), [state?.account?.id])
   const [busy, setBusy] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
 
-  // back from stripe checkout (setup mode): save the card and start the outcome subscription
+  // back from stripe checkout: confirm the subscription and save the card
   useEffect(() => {
     const sid = new URLSearchParams(location.search).get('setup')
     if (!sid) return
@@ -28,12 +23,25 @@ export default function Bill() {
     api<{ currency: string; card: string | null }>('/api/bill/confirm', { method: 'POST', body: { session_id: sid } })
       .then(async (r) => {
         history.replaceState(null, '', '/bill')
-        toast(`Card saved${r.card ? ` (${r.card})` : ''}. You are billed in ${r.currency.toUpperCase()}.`)
+        toast(`Plan started${r.card ? ` with ${r.card}` : ''}. Billed in ${r.currency.toUpperCase()}.`)
         setData(await api<BillT>('/api/bill'))
       })
       .catch((e) => setErr(e.message))
       .finally(() => setBusy(null))
   }, [setData, toast])
+
+  // after the month closes stripe charges the card on its own time; the webhook marks it paid
+  const watchPaid = (before: number) => {
+    let n = 0
+    const tick = async () => {
+      n += 1
+      const next = await api<BillT>('/api/bill').catch(() => null)
+      if (next) setData(next)
+      if (next && (next.state?.paid ?? []).length > before) return toast('Paid. Stripe sent the invoice.paid webhook.')
+      if (n < 20) setTimeout(tick, 3000)
+    }
+    setTimeout(tick, 3000)
+  }
 
   const act = async (what: string, path: string, done?: (v: Record<string, unknown>) => void) => {
     setBusy(what)
@@ -81,22 +89,22 @@ export default function Bill() {
 
   const b = data
   const cur = b.state?.currency ?? 'usd'
-  const months = b.months.slice().sort((x, y) => y.month.localeCompare(x.month))
-  const latest: BillMonth | undefined = months[0]
-  const real = b.moved.filter((m) => !m.simulated).length
-  const twins = b.moved.length - real
-  const recoveredAll = b.months.reduce((s, m) => s + m.recovered_cents, 0)
-  const feeAll = b.months.reduce((s, m) => s + m.fee_cents, 0)
-  const unreported = b.months.filter((m) => !m.reported && m.fee_cents > 0).length
+  const t = b.share
+  const r = b.revenue
+  const paid = b.state?.paid ?? []
+  const lastPaid = paid[paid.length - 1]
+  // where this month sits on the scale from the floor to the cap, for the bar
+  const span = t.cap_revenue_cents - t.floor_revenue_cents
+  const at = r ? Math.min(1, Math.max(0, (r.cents - t.floor_revenue_cents) / span)) : 0
 
   return (
     <>
       {nav}
       <div className="page enter">
-        <p className="lead">You pay when pricelab earns you more.</p>
+        <p className="lead">pricelab costs {t.pct}% of your Stripe revenue.</p>
         <p className="lead-sub">
-          {b.fee_pct}% of the extra revenue from customers you moved with pricelab, for {b.months_covered} months after each move. Measured from your real
-          Stripe invoices: the new bill minus the old one, never below zero. At most {usd(b.cap_cents, 0)} a month. Margin checks and replays are free.
+          Never less than {usd(t.floor_cents, 0)} a month, never more than {usd(t.cap_cents, 0)}. When your revenue goes down, so does the bill. Stripe meters
+          your paid invoices once a month and bills the share through a tiered price, so the floor and the cap are enforced by Stripe, not by us.
         </p>
         {err && (
           <div style={{ marginTop: 24 }}>
@@ -105,33 +113,55 @@ export default function Bill() {
         )}
         {busy === 'confirm' && (
           <div className="card pad" style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 24 }}>
-            <Spin /> Saving the card with Stripe
+            <Spin /> Confirming the payment with Stripe
           </div>
         )}
 
         <div className="figures">
           <div className="card figure">
-            <div className="label">Recovered so far</div>
-            <div className="value">{usd(recoveredAll)}</div>
+            <div className="label">Your Stripe revenue</div>
+            <div className={'value' + (r ? '' : ' faint')}>{r ? usd(r.cents) : 'None yet'}</div>
+            <div className="note">{r ? `${r.label}, ${r.invoices} paid ${r.invoices === 1 ? 'invoice' : 'invoices'}` : 'No paid invoices in the last 30 days'}</div>
+          </div>
+          <div className="card figure">
+            <div className="label">pricelab fee</div>
+            <div className="value">{usd(r?.fee_cents ?? t.floor_cents)}</div>
+            <div className="note">{!r || r.on_floor ? `The ${usd(t.floor_cents, 0)} floor` : r.at_cap ? `Capped at ${usd(t.cap_cents, 0)}` : `${t.pct}% of revenue`}</div>
+          </div>
+          <div className="card figure">
+            <div className="label">Status</div>
+            <div className={'value' + (lastPaid ? ' gain-t' : b.state?.has_card ? '' : ' faint')}>{lastPaid ? 'Paid' : b.state?.has_card ? 'Active' : 'Not started'}</div>
             <div className="note">
-              {b.moved.length ? `${real} moved ${real === 1 ? 'customer' : 'customers'}${twins ? `, ${twins} test-clock ${twins === 1 ? 'twin' : 'twins'}` : ''}` : 'Nobody moved yet'}
+              {lastPaid ? `Last invoice ${money(lastPaid[1], cur)}, confirmed by a Stripe webhook` : b.state?.status ? `Subscription ${b.state.status}` : 'Start it with a test card'}
             </div>
-          </div>
-          <div className="card figure">
-            <div className="label">Fee so far</div>
-            <div className="value">{usd(feeAll)}</div>
-            <div className="note">{b.fee_pct}% of what was recovered</div>
-          </div>
-          <div className="card figure">
-            <div className="label">This month</div>
-            <div className="value">{latest ? usd(latest.fee_cents) : usd(0)}</div>
-            <div className="note">{latest?.capped ? `Capped at ${usd(b.cap_cents, 0)}` : latest ? monthName(latest.month) : 'No paid invoices yet'}</div>
           </div>
           <div className="card figure">
             <div className="label">Next pricelab invoice</div>
             <div className={'value' + (b.next ? '' : ' faint')}>{b.next ? money(b.next.total, b.next.currency) : 'None'}</div>
-            <div className="note">{b.next ? `Stripe preview, due ${day(b.next.period_end)}` : b.state?.has_card ? 'Nothing due yet' : 'After you add a card'}</div>
+            <div className="note">{b.next ? `Stripe preview, due ${day(b.next.period_end)}` : b.state?.has_card ? 'After the month is sent to the meter' : 'After you start the plan'}</div>
           </div>
+        </div>
+
+        <div className="card pad" style={{ marginTop: 24 }}>
+          <div className="share-scale" aria-label={`Fee scale from ${usd(t.floor_cents, 0)} to ${usd(t.cap_cents, 0)}`}>
+            <div className="share-track">
+              <div className="share-fill" style={{ width: `${at * 100}%` }} />
+              {r && <div className="share-dot" style={{ left: `${at * 100}%` }} title={usd(r.cents)} />}
+            </div>
+            <div className="share-ticks">
+              <span>
+                Up to {usd(t.floor_revenue_cents, 0)} revenue
+                <b>{usd(t.floor_cents, 0)} flat</b>
+              </span>
+              <span className="r">
+                {usd(t.cap_revenue_cents, 0)} and above
+                <b>{usd(t.cap_cents, 0)} cap</b>
+              </span>
+            </div>
+          </div>
+          <p className="sub" style={{ margin: '16px 0 0' }}>
+            Between the two, {t.pct}% of each dollar. Your own pricelab invoices are not counted as revenue.
+          </p>
         </div>
 
         <div className="grid-2" style={{ marginTop: 24 }}>
@@ -159,50 +189,42 @@ export default function Bill() {
               <>
                 <p className="muted" style={{ margin: '8px 0 20px' }}>
                   {b.live
-                    ? 'Your switch needs a card on file first. Nothing is charged until a moved customer pays more.'
-                    : 'Add a card to see the outcome fee bill end to end. In a sandbox, use a Stripe test card.'}
+                    ? 'Start the plan with Stripe Checkout. The first invoice comes at the end of the month.'
+                    : 'Start the plan with Stripe Checkout. In a sandbox, pay with the test card 4242 4242 4242 4242.'}
                 </p>
                 {b.demo ? (
-                  <DemoLock what="add a card and see your own bill" onConnect={connect} />
+                  <DemoLock what="start the plan and pay with a test card" onConnect={connect} />
                 ) : (
                   <button className="btn primary" disabled={!!busy} onClick={() => act('setup', '/api/bill/setup')}>
                     {busy === 'setup' ? <Spin /> : null}
-                    Add a card
+                    Start with Stripe Checkout
                   </button>
                 )}
               </>
             )}
           </div>
           <div className="card pad">
-            <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>Your currency</h3>
-            <p className="muted" style={{ margin: '8px 0 12px' }}>
-              The fee is set in US dollars. Stripe bills cards from India in INR and from the UK in GBP, at fixed prices pricelab sets:
+            <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>This month</h3>
+            <p className="muted" style={{ margin: '8px 0 20px' }}>
+              {b.state?.has_card
+                ? 'Send the month to the Stripe meter, then close it. In a sandbox the test clock moves past the month end and Stripe makes the invoice.'
+                : 'Once the plan is on, the month goes to a Stripe meter and Stripe makes the invoice.'}
+              {' '}Tax: {b.tax ? 'Stripe Tax adds it.' : 'not added, Stripe Tax is off on this account.'}
             </p>
-            <div className="sub" style={{ lineHeight: 1.9 }}>
-              {b.local.map((l) => (
-                <div key={l.currency}>
-                  {l.label}: a {usd(5_000, 0)} fee is {money(Math.round(5_000 * l.per_usd), l.currency)} (1 USD = {l.per_usd} {l.label})
-                </div>
-              ))}
-              <div>Tax: {b.tax ? 'Stripe Tax adds it on each invoice.' : 'not added yet. Stripe Tax is not active on this account.'}</div>
-            </div>
-          </div>
-        </div>
-
-        <div className="section">
-          <div className="section-h">
-            <div>
-              <h2>Recovered revenue</h2>
-              <p>Each number links to the Stripe invoices it comes from.</p>
-            </div>
             {b.state && !b.demo && (
               <div className="chips">
-                <button className="btn" disabled={!!busy || !unreported || !b.state.has_card} onClick={() => act('report', '/api/bill/report', (v) => toast(`Sent ${v.sent} ${v.sent === 1 ? 'month' : 'months'} to the meter`))}>
+                <button className="btn" disabled={!!busy || !b.state.has_card} onClick={() => act('report', '/api/bill/report', (v) => {
+                  const s = v.sent as { revenue_cents: number } | null
+                  toast(s ? `Sent ${usd(s.revenue_cents)} of revenue to the meter` : 'This period was already sent')
+                })}>
                   {busy === 'report' ? <Spin /> : null}
-                  Send to the meter{unreported ? ` (${unreported})` : ''}
+                  Send to the meter
                 </button>
                 {b.sandbox && b.state.test_clock && (
-                  <button className="btn" disabled={!!busy || !b.state.has_card} onClick={() => act('close', '/api/bill/close-month', () => toast('Test clock moved past the month end. Stripe made the invoice.'))}>
+                  <button className="btn" disabled={!!busy || !b.state.has_card} onClick={() => act('close', '/api/bill/close-month', () => {
+                  toast('Month closed. Waiting for Stripe to charge the card.')
+                  watchPaid((b.state?.paid ?? []).length)
+                })}>
                     {busy === 'close' ? <Spin /> : null}
                     Close the month
                   </button>
@@ -210,66 +232,6 @@ export default function Bill() {
               </div>
             )}
           </div>
-          {!b.months.length ? (
-            <Empty
-              title={b.moved.length ? 'No new invoices yet' : 'Nothing to pay yet'}
-              action={
-                <button className="btn primary" onClick={() => go('/switch')}>
-                  Go to the switch
-                </button>
-              }
-            >
-              {b.moved.length
-                ? `${b.moved.length} moved ${b.moved.length === 1 ? 'customer is' : 'customers are'} on new prices. The fee starts when their first new invoice is paid.`
-                : 'You pay only after a switch moves customers and their new invoices bring in more than their old ones.'}
-            </Empty>
-          ) : (
-            months.map((m) => (
-                <div className="card table-wrap" key={m.month} style={{ marginBottom: 20 }}>
-                  <table className="ledger">
-                    <thead>
-                      <tr>
-                        <th>{monthName(m.month)}</th>
-                        <th className="r">Old bill</th>
-                        <th className="r">New bill</th>
-                        <th className="r">Recovered</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {m.lines.map((l) => (
-                        <tr key={l.customer}>
-                          <td className="name">
-                            {l.name}
-                            <span className="meta">{l.simulated ? 'Simulated on a test clock' : 'Moved by pricelab'}</span>
-                          </td>
-                          <td className="r num">{usd(l.baseline_cents)}</td>
-                          <td className="r num">
-                            {l.invoices.map((inv, i) => (
-                              <a key={inv.id} className="link" href={inv.url} target="_blank" rel="noreferrer" title={inv.id}>
-                                {i ? ', ' : ''}
-                                {usd(inv.cents)}
-                              </a>
-                            ))}
-                          </td>
-                          <td className={'r num ' + (l.recovered_cents > 0 ? 'gain-t' : 'faint')}>{usd(l.recovered_cents)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr>
-                        <td colSpan={3}>
-                          Fee: {b.fee_pct}% of {usd(m.counted_cents)}
-                          {m.capped ? ` (capped at ${usd(b.cap_cents, 0)})` : ''}. {m.reported ? 'Sent to the meter.' : 'Not sent yet.'}
-                        </td>
-                        <td className="r num" style={{ fontWeight: 600 }}>
-                          {usd(m.fee_cents)}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-              ))
-          )}
         </div>
 
         <div className="section">

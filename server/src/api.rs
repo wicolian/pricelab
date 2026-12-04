@@ -250,6 +250,7 @@ pub fn router(app: App) -> Router {
         .route("/api/playground/data", get(playground_data))
         .route("/api/playground/check", post(playground_check))
         .route("/api/stripe/webhook", post(webhook))
+        .route("/api/stripe/webhook/{ws}", post(workspace_webhook))
         .with_state(app)
 }
 
@@ -828,12 +829,23 @@ async fn bill(State(app): State<App>, W(ws): W) -> R<Value> {
         Some(outcome::ensure(&st, &db, &ws.id, &account_name(&ws.account)).await?)
     };
     let invoices = if state.is_some() { outcome::invoices(&st, &db, &ws.id).await? } else { json!({"invoices": [], "next": null}) };
+    // this account's own revenue, and the fee it would pay on it
+    let own = state.as_ref().map(|s| s.customer.clone());
+    let revenue = match outcome::revenue_month(&ws.st, &ws.db, own.as_deref()).await {
+        Ok((cents, n, label)) => {
+            let (fee, floor, cap) = outcome::share_fee(cents);
+            json!({"cents": cents, "invoices": n, "label": label, "fee_cents": fee, "on_floor": floor, "at_cap": cap})
+        }
+        Err(e) => json!({"error": format!("{e:#}")}),
+    };
     let local: Vec<Value> = outcome::LOCAL.iter().map(|(c, r, l)| json!({"currency": c, "per_usd": r, "label": l})).collect();
     Ok(Json(json!({
         "demo": demo,
         "live": ws.st.is_live(),
         "sandbox": st.key_mode() == "test",
         "billed_by": if app.billing.is_some() && ws.visitor { "pricelab" } else { "this sandbox" },
+        "share": share_terms(),
+        "revenue": revenue,
         "fee_pct": outcome::FEE_PCT,
         "cap_cents": outcome::CAP_CENTS,
         "months_covered": outcome::MONTHS,
@@ -841,7 +853,7 @@ async fn bill(State(app): State<App>, W(ws): W) -> R<Value> {
         "months": months,
         "state": state.map(|s| json!({
             "has_card": s.subscription.is_some(), "card": s.card, "currency": s.currency, "status": s.status,
-            "test_clock": s.test_clock.is_some(), "reported": s.reported,
+            "test_clock": s.test_clock.is_some(), "reported": s.reported, "paid": s.paid,
             "customer_url": st.dashboard_url(&format!("customers/{}", s.customer)),
             "subscription_url": s.subscription.as_ref().map(|x| st.dashboard_url(&format!("subscriptions/{x}"))),
             "meter_url": st.dashboard_url(&format!("billing/meters/{}", s.meter)),
@@ -857,6 +869,12 @@ async fn bill_setup(State(app): State<App>, W(ws): W) -> R<Value> {
     writable(&app, &ws, "add a card")?;
     let (st, db) = app.billing_for(&ws);
     outcome::ensure(&st, &db, &ws.id, &account_name(&ws.account)).await?;
+    if app.billing.is_none() {
+        // billed in the visitor's own sandbox: point its payment events at this server
+        if let Err(e) = outcome::workspace_webhook(&st, &db, &app.base.public_url, &ws.id).await {
+            tracing::warn!("no webhook in {}'s sandbox: {e:#}", ws.id);
+        }
+    }
     let url = outcome::checkout(&st, &ws.cfg, &db, &ws.id).await?;
     Ok(Json(json!({"url": url})))
 }
@@ -876,16 +894,17 @@ async fn bill_confirm(State(app): State<App>, W(ws): W, Json(req): Json<ConfirmR
 
 /// send measured months to the outcome meter (also runs on its own each day)
 async fn bill_report(State(app): State<App>, W(ws): W) -> R<Value> {
-    writable(&app, &ws, "report recovered revenue")?;
+    writable(&app, &ws, "report your revenue")?;
     let (st, db) = app.billing_for(&ws);
-    let months = outcome::measure(&ws.st, &ws.db, &db, &ws.id).await?;
-    let sent = outcome::report(&st, &db, &ws.id, &months).await?;
-    Ok(Json(json!({"sent": sent})))
+    let sent = outcome::report(&st, &ws.st, &ws.db, &db, &ws.id).await?;
+    Ok(Json(json!({"sent": sent.map(|(cents, n)| json!({"revenue_cents": cents, "invoices": n}))})))
 }
 
 async fn bill_close_month(State(app): State<App>, W(ws): W) -> R<Value> {
     writable(&app, &ws, "close the month")?;
     let (st, db) = app.billing_for(&ws);
+    // the month's revenue goes to the meter first, so the closing invoice carries the share
+    outcome::report(&st, &ws.st, &ws.db, &db, &ws.id).await?;
     outcome::close_month(&st, &db, &ws.id).await?;
     Ok(Json(json!({"ok": true})))
 }
@@ -894,6 +913,11 @@ async fn bill_portal(State(app): State<App>, W(ws): W) -> R<Value> {
     writable(&app, &ws, "open the billing portal")?;
     let (st, db) = app.billing_for(&ws);
     Ok(Json(json!({"url": outcome::portal(&st, &ws.cfg, &db, &ws.id).await?})))
+}
+
+fn share_terms() -> Value {
+    json!({"pct": outcome::SHARE_PCT, "floor_cents": outcome::FLOOR_CENTS, "cap_cents": outcome::SHARE_CAP_CENTS,
+           "floor_revenue_cents": outcome::FLOOR_REVENUE_CENTS, "cap_revenue_cents": outcome::CAP_REVENUE_CENTS})
 }
 
 /// the public pricing page: plans, the enterprise payment links, and the licence terms in short
@@ -908,7 +932,28 @@ async fn public_pricing(State(app): State<App>) -> R<Value> {
         }),
         None => json!(null),
     };
+    // a live example from the demo business: its last 30 days of stripe revenue and the fee on it
+    let example = match &demo {
+        Some(ws) => match ws.db.get::<Value>("share_example")? {
+            Some(v) => Some(v),
+            None => match outcome::revenue_month(&ws.st, &ws.db, None).await {
+                Ok((cents, n, label)) => {
+                    let (fee, floor, cap) = outcome::share_fee(cents);
+                    let business = ws.cfg.scope.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(|| "the demo".into());
+                    let v = json!({"business": business, "label": label, "revenue_cents": cents, "invoices": n, "fee_cents": fee, "on_floor": floor, "at_cap": cap});
+                    if ws.db.get::<Snapshot>("snapshot")?.is_some() {
+                        ws.db.put("share_example", &v)?;
+                    }
+                    Some(v)
+                }
+                Err(_) => None,
+            },
+        },
+        None => None,
+    };
     Ok(Json(json!({
+        "share": share_terms(),
+        "example": example,
         "fee_pct": outcome::FEE_PCT,
         "cap_cents": outcome::CAP_CENTS,
         "months": outcome::MONTHS,
@@ -1549,17 +1594,35 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     if !crate::webhook::verify_webhook(secret, sig, &body) {
         return Err(bad(StatusCode::BAD_REQUEST, "Bad signature"));
     }
-    let ev: Value = serde_json::from_slice(&body).map_err(|_| bad(StatusCode::BAD_REQUEST, "Bad JSON"))?;
+    on_event(app, &body, None).await
+}
+
+/// events from a visitor's own sandbox, signed with the secret of the endpoint made in that sandbox.
+/// they only ever touch that one workspace
+async fn workspace_webhook(State(app): State<App>, Path(ws_id): Path<String>, headers: HeaderMap, body: Bytes) -> Result<StatusCode, ApiError> {
+    let ws = app.get(&ws_id).ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such workspace"))?;
+    let (_, db) = app.billing_for(&ws);
+    let secret = db.get::<String>("share_webhook_secret").ok().flatten().ok_or_else(|| bad(StatusCode::NOT_FOUND, "No webhook for this workspace"))?;
+    let sig = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !crate::webhook::verify_webhook(&secret, sig, &body) {
+        return Err(bad(StatusCode::BAD_REQUEST, "Bad signature"));
+    }
+    on_event(app, &body, Some(ws_id)).await
+}
+
+async fn on_event(app: App, body: &[u8], only: Option<String>) -> Result<StatusCode, ApiError> {
+    let ev: Value = serde_json::from_slice(body).map_err(|_| bad(StatusCode::BAD_REQUEST, "Bad JSON"))?;
     let obj = &ev["data"]["object"];
     // pricelab bills in the server's account, or (on a public demo) in the workspace's own sandbox.
     // every handler reads the object back from stripe or matches it to stored ids, so an event
     // from another account changes nothing
     let target = |ws_id: &str| match &app.billing {
+        _ if only.as_deref().is_some_and(|o| o != ws_id) => None,
         Some((st, db)) => Some((st.clone(), db.clone())),
         None => app.get(ws_id).map(|ws| app.billing_for(&ws)),
     };
     match ev["type"].as_str() {
-        Some("checkout.session.completed") if obj["metadata"]["pricelab_role"].as_str() == Some("outcome_setup") => {
+        Some("checkout.session.completed") if matches!(obj["metadata"]["pricelab_role"].as_str(), Some("outcome_setup" | "share_checkout")) => {
             if let (Some(id), Some(ws_id)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str()) {
                 if let Some((st, db)) = target(ws_id) {
                     if let Err(e) = outcome::confirm(&st, &db, ws_id, id).await {
@@ -1577,6 +1640,20 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         }
         Some("invoice.paid") => {
             tracing::info!("invoice paid: {} {} {}", obj["id"].as_str().unwrap_or(""), obj["total"], obj["currency"].as_str().unwrap_or(""));
+            // pricelab's own invoice: the subscription carries the workspace, so the bill page shows it paid
+            let ws_id = obj["parent"]["subscription_details"]["metadata"]["pricelab_workspace"]
+                .as_str()
+                .or(obj["subscription_details"]["metadata"]["pricelab_workspace"].as_str())
+                .map(String::from);
+            if let (Some(ws_id), Some(id)) = (ws_id, obj["id"].as_str()) {
+                if let Some((st, db)) = target(&ws_id) {
+                    match outcome::on_invoice_paid(&st, &db, &ws_id, id).await {
+                        Ok(true) => tracing::info!("pricelab invoice {id} paid for {ws_id}"),
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("paid invoice {id} not recorded: {e:#}"),
+                    }
+                }
+            }
         }
         _ => {}
     }

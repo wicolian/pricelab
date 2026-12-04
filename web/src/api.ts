@@ -284,7 +284,10 @@ export type Bill = {
     customer_url: string
     subscription_url: string | null
     meter_url: string
+    paid?: [string, number, string, number][]
   } | null
+  share: ShareTerms
+  revenue: { cents: number; invoices: number; label: string; fee_cents: number; on_floor: boolean; at_cap: boolean } | null
   invoices: OwnInvoice[]
   next: { total: number; currency: string; period_end: number } | null
   local: { currency: string; per_usd: number; label: string }[]
@@ -299,7 +302,11 @@ export type AuthStatus = {
   licence: { ok: boolean; licensee?: string; expires_at?: number; error?: string } | null
 }
 
+export type ShareTerms = { pct: number; floor_cents: number; cap_cents: number; floor_revenue_cents: number; cap_revenue_cents: number }
+
 export type PublicPricing = {
+  share: ShareTerms
+  example: { business: string; revenue_cents: number; fee_cents: number; label: string } | null
   fee_pct: number
   cap_cents: number
   months: number

@@ -117,6 +117,25 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
+        "setup" => {
+            // everything pricelab needs in a fresh sandbox, idempotent: the revenue-share meter and price,
+            // the enterprise payment links, and the webhook endpoint for its own billing
+            let (meter, price) = outcome::catalog(&st).await?;
+            println!("revenue share: meter {meter}, price {price}");
+            let links = enterprise::links(&st, &db).await?;
+            println!("payment links: monthly {} annual {}", links["monthly"].as_str().unwrap_or(""), links["annual"].as_str().unwrap_or(""));
+            if cfg.public_url.starts_with("https://") {
+                let url = format!("{}/api/stripe/webhook", cfg.public_url.trim_end_matches('/'));
+                let (id, secret) = outcome::webhook(&st, &url, false).await?;
+                match secret {
+                    Some(w) => println!("webhook {id} created. set STRIPE_WEBHOOK_SECRET={w} on the server"),
+                    None => println!("webhook {id} updated with {} events", outcome::WEBHOOK_EVENTS.len()),
+                }
+            } else {
+                println!("webhook skipped: PUBLIC_URL is not https ({})", cfg.public_url);
+            }
+            Ok(())
+        }
         "sync" => {
             let snap = sync::run(&st, &cfg, &db).await?;
             let a = margin::analyse(&snap, &db)?;
@@ -141,7 +160,7 @@ async fn main() -> Result<()> {
             println!("mirrored {n} cost events into the metronome cost ledger");
             Ok(())
         }
-        other => anyhow::bail!("unknown command {other}. use: serve | init | licence | seed | sync | mirror | enterprise"),
+        other => anyhow::bail!("unknown command {other}. use: serve | init | licence | setup | seed | sync | mirror | enterprise"),
     }
 }
 
