@@ -2,7 +2,7 @@ import { Database, KeyRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, type WorkspaceInfo } from '../api'
 import { useApp } from '../App'
-import { ago, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, useLoad, usePoll } from '../ui'
+import { ago, Empty, ErrorBox, Fold, Logo, n, Skeleton, Spin, SubNav, useLoad, usePoll } from '../ui'
 import Code from '../Code'
 
 type Seed = { status: string; lines: string[]; started_at: number }
@@ -49,7 +49,7 @@ export default function Workspace() {
   if (!state?.connected)
     return (
       <>
-        <SubNav title="Workspace" />
+        <SubNav title="Connections" />
         <div className="page enter">
           <Empty title="Connect a Stripe sandbox to start" action={<button className="btn primary big" onClick={connect}>Connect Stripe</button>}>
             Paste a sandbox secret key. pricelab imports your products, prices, meters, customers and invoices. Add Metronome and an OpenAI key if you have them.
@@ -84,7 +84,7 @@ export default function Workspace() {
   const empty = data && data.catalogue.length === 0 && !data.customers
   return (
     <>
-      <SubNav title="Workspace">
+      <SubNav title="Connections">
         {data?.synced_at ? (
           <button className="btn primary" onClick={() => go('/')}>
             See margin
@@ -103,7 +103,7 @@ export default function Workspace() {
         {err && <ErrorBox error={err} />}
         {data && (
           <>
-            <div>
+            <div className="page-intro">
               <h2 className="lead">{data.account.name}</h2>
               <p className="lead-sub">
                 {n(data.catalogue.length)} products, {n(data.meters.length)} meters
@@ -116,12 +116,14 @@ export default function Workspace() {
               <div className="section-h">
                 <div>
                   <h2>Connected</h2>
-                  <p>What pricelab reads and writes, and where.</p>
+                  <p>What pricelab reads and writes.</p>
                 </div>
-                <button className="btn" onClick={connect}>
-                  <KeyRound size={14} strokeWidth={1.8} />
-                  {state?.demo ? 'Use your own Stripe sandbox' : 'Change keys'}
-                </button>
+                {!state?.demo && (
+                  <button className="btn" onClick={connect}>
+                    <KeyRound size={14} strokeWidth={1.8} />
+                    Change keys
+                  </button>
+                )}
               </div>
               <div className="card">
                 <div className="src-group">Billing</div>
@@ -129,10 +131,7 @@ export default function Workspace() {
                   <Logo kind="stripe" />
                   <div>
                     <h4>Stripe</h4>
-                    <p>
-                      Reads products, prices, customers, subscriptions, invoices and meter usage. Changes prices and subscriptions only when you switch: products,
-                      prices, meters, subscription schedules, credit grants, one test clock.
-                    </p>
+                    <p>Reads customers, invoices and usage. Writes only when you switch, and the switch lists every object first.</p>
                   </div>
                   <span className="status on">{data.account.id}</span>
                 </div>
@@ -140,7 +139,7 @@ export default function Workspace() {
                   <Logo kind="metronome" />
                   <div>
                     <h4>Metronome</h4>
-                    <p>Keeps token-level AI cost in a cost ledger, reads cost by model back, and holds rate cards for contract deals.</p>
+                    <p>Keeps AI cost per token and model, and rate cards for contract deals.</p>
                   </div>
                   <span className={'status' + (data.metronome ? ' on' : '')}>{data.metronome ? 'Connected' : 'Not connected'}</span>
                 </div>
@@ -149,7 +148,7 @@ export default function Workspace() {
                   <Logo kind="ai" />
                   <div>
                     <h4>OpenAI</h4>
-                    <p>Reads your unit costs and usage, tunes three pricing models inside guard rails, explains each in plain words.</p>
+                    <p>Tunes three pricing models inside guard rails and explains each one.</p>
                   </div>
                   <span className={'status' + (data.llm ? ' on' : '')}>{data.llm ? data.llm.model : 'Drafts without AI'}</span>
                 </div>
@@ -158,7 +157,7 @@ export default function Workspace() {
                   <Logo kind="slack" />
                   <div>
                     <h4>Slack</h4>
-                    <p>Reads the finance channels you pick for price locks, custom deals and renewal dates, so the switch skips those customers.</p>
+                    <p>Reads price locks and deals, so the switch skips those customers.</p>
                   </div>
                   <a className="status link" href="/finance">
                     Set up
@@ -212,13 +211,7 @@ export default function Workspace() {
             )}
 
             {data.catalogue.length > 0 && (
-              <div className="section">
-                <div className="section-h">
-                  <div>
-                    <h2>Your catalogue</h2>
-                    <p>Products and prices, straight from Stripe.</p>
-                  </div>
-                </div>
+              <Fold title="Your catalogue" hint={`${n(data.catalogue.length)} products and their prices, straight from Stripe.`}>
                 <div className="card table-wrap">
                   <table className="ledger">
                     <thead>
@@ -244,27 +237,19 @@ export default function Workspace() {
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </Fold>
             )}
 
             {data.meters.length > 0 && (
-              <div className="section">
-                <div className="section-h">
-                  <div>
-                    <h2>AI cost per unit</h2>
-                    <p>
-                      {data.cost_events > 0
-                        ? `${n(data.cost_events)} cost events reported. Set a cost here only for meters your app does not report.`
-                        : 'No cost events yet. Tell pricelab what one unit of each meter costs you, or send cost events from your app.'}
-                    </p>
-                  </div>
-                  {!state?.demo && (
-                    <button className="btn" onClick={saveCosts} disabled={saving}>
-                      {saving ? <Spin /> : null}
-                      Save costs
-                    </button>
-                  )}
-                </div>
+              <Fold
+                open={data.cost_events === 0}
+                title="AI cost per unit"
+                hint={
+                  data.cost_events > 0
+                    ? `${n(data.cost_events)} cost events reported. Set a cost here only for meters your app does not report.`
+                    : 'No cost events yet. Tell pricelab what one unit of each meter costs you, or send cost events from your app.'
+                }
+              >
                 <div className="card">
                   {data.meters.map((m) => (
                     <div className="row-item" key={m.id}>
@@ -291,7 +276,15 @@ export default function Workspace() {
 curl -X POST ${location.origin}/api/cost-events \\
   -H 'content-type: application/json'${data.ingest_token ? " \\\n  -H 'authorization: Bearer $PRICELAB_INGEST_TOKEN'" : ''} \\
   -d '[{"id":"call_123","customer":"cus_...","feature":"${data.meters[0]?.event_name ?? 'your_meter'}","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":${Math.floor(Date.now() / 1000)}}]'`} />
-              </div>
+                {!state?.demo && (
+                  <div style={{ marginTop: 16 }}>
+                    <button className="btn primary" onClick={saveCosts} disabled={saving}>
+                      {saving ? <Spin /> : null}
+                      Save costs
+                    </button>
+                  </div>
+                )}
+              </Fold>
             )}
           </>
         )}

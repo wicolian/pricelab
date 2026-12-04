@@ -118,18 +118,19 @@ export default function Finance() {
     <>
       {nav}
       <div className="page enter">
-        <p className="lead">What your finance team already agreed.</p>
-        <p className="lead-sub">
-          pricelab reads the Slack channels you pick and lists the price locks, custom deals, discounts and renewal dates pricing must respect. The switch skips
-          customers under a running price lock or deal, and explanations cite the message. Nothing is posted to Slack, and no message text is kept.
-        </p>
+        <div className="page-intro">
+          <p className="lead">What your finance team already agreed.</p>
+          <p className="lead-sub">
+            Price locks, deals and renewal dates from the Slack channels you pick. The switch skips those customers. Read only, and no message text is kept.
+          </p>
+        </div>
         {err && (
           <div style={{ marginTop: 24 }}>
             <ErrorBox error={err} />
           </div>
         )}
 
-        <div className="card pad" style={{ marginTop: 32 }}>
+        <div className="card pad" style={{ marginTop: 24 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
             <div>
               <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>Slack</h3>
@@ -223,7 +224,7 @@ export default function Finance() {
           </div>
           {fictional && (
             <div className="note-bar" role="note" style={{ marginBottom: 16 }}>
-              Fictional example. pricelab wrote these Slack messages about the demo's own customers and ran the same extraction on them. No real workspace was read.
+              Fictional example. pricelab wrote these Slack messages about the demo customers and read them the same way. No real workspace was read.
             </div>
           )}
           {busy === 'example' || busy === 'read' ? (
@@ -251,7 +252,7 @@ export default function Finance() {
                     <th>Kind</th>
                     <th>What was agreed</th>
                     <th>Until</th>
-                    <th>Source</th>
+                    <th className="hide-sm">Source</th>
                     <th />
                   </tr>
                 </thead>
@@ -289,8 +290,8 @@ export default function Finance() {
                       <td style={{ minWidth: 240 }}>
                         {f.demo ? n.summary : <input type="text" aria-label="What was agreed" value={n.summary} onChange={(e) => edit(i, { summary: e.target.value })} />}
                       </td>
-                      <td>{f.demo ? n.until ?? 'No end date' : <input type="date" aria-label="Until" value={n.until ?? ''} onChange={(e) => edit(i, { until: e.target.value || null })} />}</td>
-                      <td className="muted">
+                      <td className="nowrap">{f.demo ? n.until ?? 'No end date' : <input type="date" aria-label="Until" value={n.until ?? ''} onChange={(e) => edit(i, { until: e.target.value || null })} />}</td>
+                      <td className="muted hide-sm">
                         {n.link ? (
                           <a className="link" href={n.link} target="_blank" rel="noreferrer">
                             #{n.channel} <ExternalLink size={12} />

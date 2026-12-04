@@ -1,8 +1,8 @@
-import { ArrowRight, Play } from 'lucide-react'
+import { ArrowRight, Play, RotateCcw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, ApiError, type Proposals, type Replay as ReplayT } from '../api'
 import { useApp } from '../App'
-import { Count, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, SubNav, usd, usdK, useLoad, usePoll } from '../ui'
+import { Count, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, SubNav, usd, usdK, useLoad, usePoll } from '../ui'
 
 const sum = (v: number[] = []) => v.reduce((a, b) => a + b, 0)
 const ZERO = new Set(['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'])
@@ -79,9 +79,11 @@ export default function Replay() {
   const nav = (
     <SubNav title="Replay">
       {r?.status === 'done' && !state?.demo && (
-        <button className="btn" onClick={start}>
-          Replay again
-        </button>
+        <More>
+          <MenuItem icon={RotateCcw} onClick={start}>
+            Replay again
+          </MenuItem>
+        </More>
       )}
       {r?.status === 'done' && (
         <button className="btn primary" onClick={() => go(`/switch?model=${model}`)}>
@@ -241,10 +243,44 @@ export default function Replay() {
         <div className="section">
           <div className="section-h">
             <div>
-              <h2>Side by side</h2>
-              <p>Current is what Stripe actually invoiced.</p>
+              <h2>Customer by customer</h2>
+              <p>
+                Biggest change first, priced by Stripe invoice previews.
+                {rows.some((x) => x.currency && x.currency !== 'usd') && ' Customers who pay in another currency are replayed in it, at the local price pricelab suggests; totals above count them in dollars at Stripe\'s rate.'}
+              </p>
             </div>
           </div>
+          <div className="card table-wrap">
+            <table className="ledger">
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th className="r">Paid</th>
+                  <th className="r">Would pay</th>
+                  <th className="r hide-sm">Change</th>
+                  <th className="r hide-sm">Margin before</th>
+                  <th className="r">After</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.customer} title={(row.previews[model] ?? []).filter(Boolean).join('\n')}>
+                    <td className="name">
+                      {row.name}
+                      <span className="meta">{row.plan}</span>
+                    </td>
+                    <td className="r num">{money(row.actual, row.currency)}</td>
+                    <td className="r num">{money(row.next, row.currency)}</td>
+                    <td className={'r num hide-sm ' + (row.change < -2 ? 'gain-t' : row.change > 2 ? '' : 'muted')}>{pct(row.change, true)}</td>
+                    <td className={'r num hide-sm ' + (row.before < 0 ? 'loss-t' : '')}>{pct(row.before)}</td>
+                    <td className={'r num ' + (row.after < 0 ? 'loss-t' : row.after > 55 ? 'gain-t' : '')}>{pct(row.after)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <Fold title="All three models side by side" hint="Revenue, margin and who still loses money. Current is what Stripe actually invoiced.">
           <div className="card table-wrap">
             <table className="ledger">
               <thead>
@@ -271,48 +307,7 @@ export default function Replay() {
               </tbody>
             </table>
           </div>
-        </div>
-
-        <div className="section">
-          <div className="section-h">
-            <div>
-              <h2>Customer by customer</h2>
-              <p>
-                Biggest change first. Hover a row for its Stripe preview IDs.
-                {rows.some((x) => x.currency && x.currency !== 'usd') && ' Customers who pay in another currency are replayed in it, at the local price pricelab suggests; totals above count them in dollars at Stripe\'s rate.'}
-              </p>
-            </div>
-          </div>
-          <div className="card table-wrap">
-            <table className="ledger">
-              <thead>
-                <tr>
-                  <th>Customer</th>
-                  <th className="r">Paid</th>
-                  <th className="r">Would pay</th>
-                  <th className="r">Change</th>
-                  <th className="r">Margin before</th>
-                  <th className="r">After</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <tr key={row.customer} title={(row.previews[model] ?? []).filter(Boolean).join('\n')}>
-                    <td className="name">
-                      {row.name}
-                      <span className="meta">{row.plan}</span>
-                    </td>
-                    <td className="r num">{money(row.actual, row.currency)}</td>
-                    <td className="r num">{money(row.next, row.currency)}</td>
-                    <td className={'r num ' + (row.change < -2 ? 'gain-t' : row.change > 2 ? '' : 'muted')}>{pct(row.change, true)}</td>
-                    <td className={'r num ' + (row.before < 0 ? 'loss-t' : '')}>{pct(row.before)}</td>
-                    <td className={'r num ' + (row.after < 0 ? 'loss-t' : row.after > 55 ? 'gain-t' : '')}>{pct(row.after)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        </Fold>
       </div>
     </>
   )

@@ -2,7 +2,7 @@ import { ChevronDown, Play, Terminal } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, type SourcesData, type SourcesReport, type SourceView } from '../api'
 import { useApp } from '../App'
-import { ago, DemoLock, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, useLoad } from '../ui'
+import { ago, DemoLock, Empty, ErrorBox, Fold, Logo, n, Skeleton, Spin, SubNav, useLoad } from '../ui'
 import Code, { CopyButton, Tokens } from '../Code'
 
 const INIT = 'npx github:wicolian/pricelab init'
@@ -115,13 +115,7 @@ function Mapping({ r }: { r: SourcesReport }) {
   const total = r.coverage_all.total_micros
   if (!r.rules.length && !r.unmatched.length && !tagCost) return null
   return (
-    <div className="section">
-      <div className="section-h">
-        <div>
-          <h2>How cost is tied to customers</h2>
-          <p>Best first: a tag on the request, then a key or project of its own. Anything else is shared.</p>
-        </div>
-      </div>
+    <Fold title="How cost is tied to customers" hint="Best first: a tag on the request, then a key or project of its own. Anything else is shared.">
       <div className="card table-wrap">
         <table className="ledger map">
           <thead>
@@ -194,7 +188,7 @@ function Mapping({ r }: { r: SourcesReport }) {
           )}
         </table>
       </div>
-    </div>
+    </Fold>
   )
 }
 
@@ -287,7 +281,7 @@ export default function Sources() {
   if (!state?.connected)
     return (
       <>
-        <SubNav title="Data sources" />
+        <SubNav title="AI cost sources" />
         <div className="page enter">
           <Empty title="Connect a Stripe sandbox first" action={<button className="btn primary big" onClick={connect}>Connect Stripe</button>}>
             Data sources ties your AI provider cost to Stripe customers, so pricelab needs the customers first.
@@ -309,7 +303,7 @@ export default function Sources() {
 
   return (
     <>
-      <SubNav title="Data sources">
+      <SubNav title="AI cost sources">
         {r && r.coverage.total_micros > 0 && (
           <button className="btn primary" onClick={() => go('/')}>
             See margin
@@ -321,13 +315,9 @@ export default function Sources() {
         {error && <ErrorBox error={error} retry={reload} />}
         {data && (
           <>
-            <div className="section-h" style={{ marginBottom: 32 }}>
-              <div>
-                <h2 className="lead">Where your AI cost per customer comes from.</h2>
-                <p className="lead-sub">
-                  pricelab reads cost from your AI providers' own usage APIs and ties each dollar to a Stripe customer. Read only, and every call shows under the hood.
-                </p>
-              </div>
+            <div className="page-intro">
+              <h2 className="lead">Where your AI cost per customer comes from.</h2>
+              <p className="lead-sub">Read from each AI provider's usage API and tied to a Stripe customer. Read only.</p>
             </div>
 
             {state.demo && r && (
@@ -389,30 +379,11 @@ export default function Sources() {
                   </div>
                 </div>
 
-                <Mapping r={r} />
-
-                <div className="section">
-                  <div className="section-h">
-                    <div>
-                      <h2>Close the gap in your code</h2>
-                      <p>Tag each AI call with the Stripe customer id. Shared cost then becomes exact cost.</p>
-                    </div>
-                  </div>
-                  {r.gaps.length > 0 && (
-                    <ol className="gaps">
-                      {r.gaps.map((g) => (
-                        <li key={g}>{g}</li>
-                      ))}
-                    </ol>
-                  )}
-                  <Snippets r={r} />
-                </div>
-
                 <div className="section">
                   <div className="section-h">
                     <div>
                       <h2>Set it up on your machine</h2>
-                      <p>One command finds your keys, writes a config you can review (no keys in it) and backfills 90 days.</p>
+                      <p>One command finds your keys, writes a config with no keys in it, and backfills 90 days.</p>
                     </div>
                   </div>
                   <div className="card pad cmd">
@@ -429,6 +400,20 @@ export default function Sources() {
                     </details>
                   )}
                 </div>
+                <Mapping r={r} />
+
+                {r.gaps.length > 0 || r.snippets.length > 0 ? (
+                  <Fold title="Close the gap in your code" hint="Tag each AI call with the Stripe customer id. Shared cost then becomes exact cost.">
+                    {r.gaps.length > 0 && (
+                      <ol className="gaps">
+                        {r.gaps.map((g) => (
+                          <li key={g}>{g}</li>
+                        ))}
+                      </ol>
+                    )}
+                    <Snippets r={r} />
+                  </Fold>
+                ) : null}
               </>
             )}
           </>

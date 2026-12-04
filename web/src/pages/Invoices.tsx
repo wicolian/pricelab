@@ -154,8 +154,7 @@ function Detail({ id, onChange }: { id: string; onChange: () => void }) {
         </h3>
         {p.questions.length === 0 ? (
           <p className="muted">
-            No questions yet. Send the customer link: they see this invoice with every line explained, and can ask about any line before{' '}
-            {longDay(p.bills_at)}.
+            No questions yet. Send the customer link: they see every line explained and can ask before {longDay(p.bills_at)}.
           </p>
         ) : (
           <ul className="inv-q-list">

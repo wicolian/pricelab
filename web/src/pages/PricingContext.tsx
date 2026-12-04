@@ -213,7 +213,7 @@ function UrlForm({ initial, busy, onRead, onCancel }: { initial: { page_url: str
   )
 }
 
-export default function PricingContextPanel({ demo, onConnect, onChanged }: { demo: boolean; onConnect: () => void; onChanged: () => void }) {
+export default function PricingContextPanel({ demo, onConnect, onChanged, bare }: { demo: boolean; onConnect: () => void; onChanged: () => void; bare?: boolean }) {
   const { data, setData, error, loading, reload } = useLoad(() => api<ContextResponse>('/api/context'), [])
   const [mode, setMode] = useState<'view' | 'form' | 'edit'>('view')
   const [jobs, setJobs] = useState<Job[] | null>(null)
@@ -413,6 +413,7 @@ export default function PricingContextPanel({ demo, onConnect, onChanged }: { de
     )
   }
 
+  if (bare) return <div className="ctx">{body}</div>
   return (
     <div className="section ctx">
       <div className="section-h">

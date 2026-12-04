@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse, type AuthStatus, type Proposals, type Replay, type SwitchRun } from '../api'
 import { useApp } from '../App'
-import { ArrowRightLeft, Check, ExternalLink, Info, Lock, Mail, ShieldCheck } from 'lucide-react'
+import { ArrowRightLeft, Check, ClipboardCheck, ExternalLink, Info, Lock, Mail, ShieldCheck } from 'lucide-react'
 import EmailsSheet from '../Emails'
-import { Count, day, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
+import { Count, day, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
 import Code from '../Code'
 
 const count = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
@@ -115,6 +115,11 @@ export default function Switch() {
           Plan another switch
         </button>
       )}
+      <More>
+        <MenuItem icon={ClipboardCheck} onClick={() => go('/crash')}>
+          Crash test the billing first
+        </MenuItem>
+      </More>
     </SubNav>
   )
 
@@ -322,9 +327,9 @@ export default function Switch() {
     <>
       {nav}
       <div className="page enter with-bar">
-        <div>
+        <div className="page-intro">
           <h2 className="lead">Move the customers who cost you money.</h2>
-          <p className="lead-sub">They finish the month they paid for. The new price starts at the first renewal after 30 days notice, and locked rules keep every switch safe.</p>
+          <p className="lead-sub">The new price starts at their first renewal after 30 days notice.</p>
         </div>
         {err && <ErrorBox error={err} />}
         <div style={{ display: 'flex', gap: 16, alignItems: 'center', margin: '32px 0 20px', flexWrap: 'wrap' }}>
@@ -349,13 +354,19 @@ export default function Switch() {
         </div>
 
         {plan.data?.rules && (
-          <div className="card guard-rules" aria-label="Locked rules">
-            <div className="guard-h">
-              <Lock size={15} strokeWidth={1.7} aria-hidden />
-              <b>Locked rules</b>
-              <span className="sub">Checked by the server against Stripe before anything is written. They cannot be turned off here.</span>
-            </div>
-            <ul>
+          <Fold
+            className="guard-fold"
+            title={
+              <span className="rule-line">
+                <ShieldCheck size={16} strokeWidth={1.7} aria-hidden />
+                <span>
+                  <b>{plan.data.rules.length} locked rules</b> keep every switch safe
+                </span>
+              </span>
+            }
+            hint="Checked by the server against Stripe before anything is written. They cannot be turned off here."
+          >
+            <ul className="guard-list">
               {plan.data.rules.map((r) => (
                 <li key={r.id}>
                   <b>{r.title}</b>
@@ -363,18 +374,25 @@ export default function Switch() {
                 </li>
               ))}
             </ul>
-          </div>
+            <p className="sub" style={{ margin: '16px 0 0' }}>
+              Want proof on Stripe first?{' '}
+              <a className="link" href="/crash" onClick={(e) => { e.preventDefault(); go('/crash') }}>
+                Run a crash test
+              </a>
+              : six test customers live three months on Stripe test clocks.
+            </p>
+          </Fold>
         )}
 
         <div className="card table-wrap">
-          <table className="ledger">
+          <table className="ledger sw-table">
             <thead>
               <tr>
                 <th style={{ width: 40 }} />
                 <th>Customer</th>
-                <th className="r">Last bill</th>
+                <th className="r hide-sm">Last bill</th>
                 <th className="r">New bill</th>
-                <th className="r">First bill</th>
+                <th className="r hide-sm">First bill</th>
                 <th className="r">Margin after</th>
               </tr>
             </thead>
@@ -437,9 +455,9 @@ export default function Switch() {
                       </span>
                     )}
                   </td>
-                  <td className="r num">{usd(x.old, 0)}</td>
+                  <td className="r num hide-sm">{usd(x.old, 0)}</td>
                   <td className="r num">{usd(x.next, 0)}</td>
-                  <td className="r num">{x.capped !== null ? <span className="gain-t">{usd(x.capped, 0)}</span> : <span className="faint">Same</span>}</td>
+                  <td className="r num hide-sm">{x.capped !== null ? <span className="gain-t">{usd(x.capped, 0)}</span> : <span className="faint">Same</span>}</td>
                   <td className={'r num ' + (x.margin_after < 0 ? 'loss-t' : '')}>{x.margin_after ? pct(x.margin_after) : ''}</td>
                 </tr>
               ))}
@@ -447,25 +465,18 @@ export default function Switch() {
           </table>
         </div>
 
-        <div className="section">
-          <div className="section-h">
-            <div>
-              <h2>Blocked by the rules</h2>
-              <p>Every switch the locked rules refused, with the rule that refused it.</p>
-            </div>
-          </div>
-          {glog.error ? (
+        {glog.error ? (
+          <div className="section">
             <ErrorBox error={glog.error} retry={glog.reload} />
-          ) : !glog.data ? (
-            <Skeleton rows={3} />
-          ) : !glog.data.log.length ? (
-            <div className="card">
-              <div className="empty" style={{ padding: '32px 28px' }}>
-                <Lock size={20} strokeWidth={1.5} className="faint" />
-                <p>Nothing blocked yet. Press Try to switch on a locked customer to see a rule refuse it.</p>
+          </div>
+        ) : glog.data?.log.length ? (
+          <div className="section">
+            <div className="section-h">
+              <div>
+                <h2>Blocked by the rules</h2>
+                <p>Every switch the locked rules refused, with the rule that refused it.</p>
               </div>
             </div>
-          ) : (
             <div className="card table-wrap">
               <table className="ledger">
                 <thead>
@@ -493,8 +504,12 @@ export default function Switch() {
                 </tbody>
               </table>
             </div>
-          )}
-        </div>
+          </div>
+        ) : glog.data ? (
+          <p className="sub" style={{ marginTop: 20 }}>
+            <Lock size={12} strokeWidth={1.8} aria-hidden /> Nothing blocked yet. Press Try to switch on a locked customer to see a rule refuse it.
+          </p>
+        ) : null}
       </div>
 
       <div className="action-bar">
