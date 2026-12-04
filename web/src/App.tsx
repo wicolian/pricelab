@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { api, type AppState } from './api'
-import { ArrowRightLeft, Building2, ClipboardCheck, Eye, FlaskConical, History, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { ArrowRightLeft, Building2, ClipboardCheck, Eye, FileText, FlaskConical, History, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Toast } from './ui'
 import Nav, { type Group, type Theme } from './Nav'
 import McpSheet from './Mcp'
@@ -13,6 +13,7 @@ import Replay from './pages/Replay'
 import Switch from './pages/Switch'
 import Crash from './pages/Crash'
 import Bill from './pages/Bill'
+import Invoices from './pages/Invoices'
 import Pricing from './pages/Pricing'
 import Finance from './pages/Finance'
 import Playground from './pages/Playground'
@@ -162,6 +163,7 @@ export default function App() {
     path === '/switch' ? <Switch /> :
     path === '/crash' ? <Crash /> :
     path === '/bill' || path === '/billing' ? <Bill /> :
+    path === '/invoices' ? <Invoices /> :
     path === '/pricing' ? <Pricing /> :
     path === '/finance' ? <Finance /> :
     path === '/playground' ? <Playground /> :
@@ -175,7 +177,7 @@ export default function App() {
   const groups: Group[] = [
     { title: 'Find', items: [step('/workspace'), step('/sources'), step('/')] },
     { title: 'Fix', items: [step('/models'), step('/replay'), step('/switch'), step('/crash')] },
-    { title: 'Get paid', items: [{ path: '/bill', label: 'Bill', icon: Receipt }, { path: '/finance', label: 'Finance', icon: NotebookPen }] },
+    { title: 'Get paid', items: [{ path: '/bill', label: 'Bill', icon: Receipt }, { path: '/invoices', label: 'Invoices', icon: FileText }, { path: '/finance', label: 'Finance', icon: NotebookPen }] },
     {
       title: 'Tools',
       items: [
