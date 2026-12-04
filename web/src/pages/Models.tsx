@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { api, ApiError, type AiSource, type AnalysisResponse, type Claim, type Component, type PricingModel, type Proposals } from '../api'
 import { useApp } from '../App'
 import { ArrowRight, Coins, Globe2, RefreshCw, Tags, Target, TriangleAlert, Users, type LucideIcon } from 'lucide-react'
-import { ago, DemoLock, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, unitPrice, usd, useLoad } from '../ui'
+import { ago, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, n, Skeleton, Spin, SubNav, unitPrice, usd, useLoad } from '../ui'
 import { aborted, AiClaims, AiFoot, revealAll, streamPost, Thinking, useReplay, Workings, type AiStatus } from '../ai'
 import PricingContextPanel from './PricingContext'
 import LocalPricesSheet from '../LocalPrices'
@@ -38,7 +38,18 @@ function ModelCard({ m, text, rec, meters, i, sources, status, writing }: { m?: 
         <h3>{text.name || NAMES[text.id]}</h3>
         <p className="hl">{text.headline || (status === 'done' ? '' : '\u00a0')}</p>
       </div>
-      {claims.length ? <AiClaims claims={claims} sources={sources} status={status === 'streaming' && !writing ? 'done' : status} /> : status !== 'done' ? <Thinking label="Waiting for its turn" /> : null}
+      {claims.length ? (
+        status === 'done' && claims.length > 1 ? (
+          <>
+            <AiClaims claims={claims.slice(0, 1)} sources={sources} status="done" />
+            <Fold className="bare claims-more" title={`${claims.length - 1} more ${claims.length === 2 ? 'reason' : 'reasons'}`}>
+              <AiClaims claims={claims.slice(1)} sources={sources} status="done" />
+            </Fold>
+          </>
+        ) : (
+          <AiClaims claims={claims} sources={sources} status={status === 'streaming' && !writing ? 'done' : status} />
+        )
+      ) : status !== 'done' ? <Thinking label="Waiting for its turn" /> : null}
       {m && status === 'done' && Object.keys(m.credit_rates).length > 0 && (
         <div className="rates">
           {Object.entries(m.credit_rates).map(([k, v]) => (
@@ -189,17 +200,17 @@ export default function Models() {
   const nav = (
     <SubNav title="Pricing">
       {p && <span className="sub">{ago(p.generated_at)}</span>}
-      {p && !demo && (
-        <button className="btn" onClick={generate} disabled={!!live}>
-          {live ? <Spin /> : <RefreshCw size={14} strokeWidth={1.8} />}
-          {live ? 'Writing' : 'Ask again'}
-        </button>
-      )}
       {p && (
-        <button className="btn" onClick={() => setLocal(true)}>
-          <Globe2 size={14} strokeWidth={1.8} />
-          Local prices
-        </button>
+        <More>
+          {!demo && (
+            <MenuItem icon={RefreshCw} onClick={generate} disabled={!!live}>
+              {live ? 'Writing' : 'Ask the AI again'}
+            </MenuItem>
+          )}
+          <MenuItem icon={Globe2} onClick={() => setLocal(true)}>
+            Local prices by country
+          </MenuItem>
+        </More>
       )}
       {p && (
         <button className="btn primary" onClick={() => go('/replay')}>
@@ -311,7 +322,7 @@ export default function Models() {
       <div className="page enter">
         {stale && !run && !demo && (
           <div className="note-bar action">
-            The business context changed. Use <b>Ask again</b> above to explain the models against it.
+            The business context changed. Open the menu next to <b>Replay on real customers</b> and pick <b>Ask the AI again</b> to explain the models against it.
           </div>
         )}
         <div className="card pad rec-card">
@@ -337,18 +348,14 @@ export default function Models() {
         {p && !run && (
           <Workings facts={p.facts ?? []} sources={sources} dropped={p.dropped} model={p.source.includes(' via ') ? p.source : undefined} />
         )}
-        {context}
         {p && (
-          <div className="section">
-            <div className="section-h">
-              <div>
-                <h2>Price lists</h2>
-                <p>What each plan becomes under each model. These go into Stripe when you switch.</p>
-              </div>
-            </div>
+          <Fold title="Price lists" hint="What each plan becomes under each model. These go into Stripe when you switch.">
             <PriceTable models={p.models} meters={meters} rec={p.recommended} />
-          </div>
+          </Fold>
         )}
+        <Fold title="Business context" hint="Your pricing page and competitors, read by AI. The models are explained against it.">
+          <PricingContextPanel demo={demo} onConnect={connect} onChanged={() => setStale(true)} bare />
+        </Fold>
         <p className="sub" style={{ marginTop: 32 }}>
           Drafted at about 3x your cost per unit, then tuned by AI inside guard rails. Why credits and outputs beat token passthrough:{' '}
           <a href="https://stripe.com/blog/where-pricing-is-headed" target="_blank" rel="noreferrer">

@@ -1,8 +1,8 @@
 import { AlertTriangle, ArrowRight, Check, Play, X } from 'lucide-react'
 import { useState } from 'react'
-import { api, type Crash as CrashT } from '../api'
+import { api, type Crash as CrashT, type CrashCase } from '../api'
 import { useApp } from '../App'
-import { ago, ErrorBox, Logo, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
+import { ago, ErrorBox, Fold, Logo, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
 
 // the run's steps as the server names them, so progress can show where it is
 const STEPS = [
@@ -20,6 +20,33 @@ const STEPS = [
 ]
 
 const cents = (v: number) => usd(v, v % 100 === 0 ? 0 : 2)
+
+function Checks({ c }: { c: CrashCase }) {
+  return (
+    <table className="crash-table">
+      <thead>
+        <tr>
+          <th scope="col">Invoice</th>
+          <th scope="col" className="num">Plan says</th>
+          <th scope="col" className="num">Stripe billed</th>
+          <th scope="col"><span className="sr">Result</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {c.checks.map((k, n) => (
+          <tr key={n} className={k.ok ? '' : 'bad'}>
+            <td>{k.label}</td>
+            <td className="num">{cents(k.expected_cents)}</td>
+            <td className="num">{k.actual_cents == null ? 'None' : cents(k.actual_cents)}</td>
+            <td className="res">
+              {k.ok ? <Check size={14} strokeWidth={2.2} aria-label="Matches" /> : <X size={14} strokeWidth={2.2} aria-label="Differs" />}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
 
 export default function Crash() {
   const { go, toast, state } = useApp()
@@ -96,8 +123,8 @@ export default function Crash() {
               <div>
                 <h2>{running ? r.step || 'Starting' : 'Crash test your billing before customers do'}</h2>
                 <p>
-                  Six simulated customers live through three months of billing on Stripe test clocks: a trial, an upgrade, a price rise two ways, a
-                  coupon and a cancel. pricelab writes down what every invoice should be, then flags each one Stripe bills differently.
+                  Six test customers live three months on Stripe test clocks: a trial, an upgrade, two price rises, a coupon and a cancel. Every
+                  invoice Stripe bills differently from the plan is flagged.
                 </p>
               </div>
             </div>
@@ -137,8 +164,8 @@ export default function Crash() {
               : `All ${r.cases.length} billing flows billed what the plan says`}
           </h2>
           <p>
-            {r.customers} simulated customers lived three months on {r.clocks} Stripe test clocks. Every amount below is from a real Stripe invoice,
-            checked against the plan. Plans used: {r.plans.map(([n, c]) => `${n} ${cents(c)}`).join(' and ')}.
+            Every amount is from a real Stripe invoice, checked against the plan. {r.customers} test customers, {r.clocks} test clocks, plans{' '}
+            {r.plans.map(([n, c]) => `${n} ${cents(c)}`).join(' and ')}.
           </p>
           <div className="crash-meta">
             <span>Ran {ago(r.finished_at)}</span>
@@ -165,28 +192,13 @@ export default function Crash() {
                   <span>{c.risk}</span>
                 </div>
               )}
-              <table className="crash-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Invoice</th>
-                    <th scope="col" className="num">Plan says</th>
-                    <th scope="col" className="num">Stripe billed</th>
-                    <th scope="col"><span className="sr">Result</span></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {c.checks.map((k, n) => (
-                    <tr key={n} className={k.ok ? '' : 'bad'}>
-                      <td>{k.label}</td>
-                      <td className="num">{cents(k.expected_cents)}</td>
-                      <td className="num">{k.actual_cents == null ? 'None' : cents(k.actual_cents)}</td>
-                      <td className="res">
-                        {k.ok ? <Check size={14} strokeWidth={2.2} aria-label="Matches" /> : <X size={14} strokeWidth={2.2} aria-label="Differs" />}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              {c.ok ? (
+                <Fold className="bare" title={`${c.checks.length} invoices checked`}>
+                  <Checks c={c} />
+                </Fold>
+              ) : (
+                <Checks c={c} />
+              )}
             </section>
           ))}
         </div>
