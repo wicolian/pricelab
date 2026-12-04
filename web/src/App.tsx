@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { api, type AppState } from './api'
-import { Activity, ArrowRightLeft, BadgeDollarSign, Building2, Info, KeyRound, ListChecks, MessageSquare, SunMoon, ClipboardCheck, Eye, FileText, FlaskConical, History, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, BadgeDollarSign, Building2, Info, KeyRound, ListChecks, MessageSquare, SunMoon, ClipboardCheck, Eye, FileText, FlaskConical, History, NotebookPen, Plug, PlayCircle, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Toast } from './ui'
 import Nav, { type Group, type Theme } from './Nav'
 import McpSheet from './Mcp'
@@ -224,6 +224,7 @@ export default function App() {
     ),
     { id: 'plans', label: 'Plans and pricing', group: 'Go to', keywords: 'pricing page fee', icon: <BadgeDollarSign size={15} strokeWidth={1.7} />, run: () => go('/pricing') },
     { id: 'connect', label: 'Use your own Stripe sandbox', group: 'Do', keywords: 'connect keys sign in', icon: <KeyRound size={15} strokeWidth={1.7} />, run: () => setConnectOpen(true) },
+    { id: 'tour', label: 'Watch the 6 minute tour', group: 'Do', keywords: 'video tour help how', icon: <PlayCircle size={15} strokeWidth={1.7} />, run: () => setAboutOpen(true) },
     { id: 'about', label: 'What is pricelab?', group: 'Do', keywords: 'about help judges', icon: <Info size={15} strokeWidth={1.7} />, run: () => setAboutOpen(true) },
     { id: 'theme', label: `Switch theme to ${nextTheme}`, group: 'Do', keywords: 'dark light auto appearance', icon: <SunMoon size={15} strokeWidth={1.7} />, run: () => setTheme(nextTheme) },
     {

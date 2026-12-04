@@ -866,6 +866,7 @@ body { overflow-x: clip; }
 .about-lede { margin: 12px 0 0; font-size: 17px; line-height: 1.5; color: var(--ink-2); max-width: 60ch; }
 .about-sec { padding: 28px 0; border-top: 1px solid var(--hairline-2); }
 .about-sec:first-of-type { margin-top: 28px; }
+.about-video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; border: 1px solid var(--hairline); background: var(--inset); }
 .about-sec h3 { margin: 0 0 8px; font: 600 19px/1.25 var(--display); letter-spacing: -0.015em; color: var(--ink); }
 .about-sec p { margin: 0; color: var(--ink-2); font-size: 15px; line-height: 1.55; }
 .about-sub { color: var(--ink-3) !important; font-size: 14px !important; margin: 4px 0 12px !important; }

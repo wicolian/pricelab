@@ -1,0 +1,350 @@
+WEBVTT
+
+00:00:00.800 --> 00:00:01.310
+Hi.
+
+00:00:01.360 --> 00:00:03.070
+This is pricelab.
+
+00:00:03.120 --> 00:00:04.990
+Think of a lemonade stand.
+
+00:00:05.040 --> 00:00:08.510
+Most kids pay one dollar and drink one cup.
+
+00:00:08.560 --> 00:00:12.510
+But one kid pays one dollar and drinks ten cups.
+
+00:00:12.560 --> 00:00:16.190
+You lose money on that kid, and you may not notice.
+
+00:00:16.240 --> 00:00:18.750
+AI apps have the same problem.
+
+00:00:18.800 --> 00:00:21.710
+Every time a customer asks the AI something,
+
+00:00:21.760 --> 00:00:23.230
+you pay for it.
+
+00:00:23.280 --> 00:00:26.670
+Some customers on a cheap plan use so much AI that
+
+00:00:26.720 --> 00:00:28.910
+they cost more than they pay.
+
+00:00:28.960 --> 00:00:32.190
+pricelab finds them, picks a fairer price,
+
+00:00:32.240 --> 00:00:34.830
+proves it is safe, and moves them,
+
+00:00:34.880 --> 00:00:36.750
+inside your own Stripe.
+
+00:00:36.800 --> 00:00:41.320
+Let's walk through it with tutorly, a made-up AI tutoring app.
+
+00:00:41.389 --> 00:00:44.699
+When you open pricelab, you land in the demo.
+
+00:00:44.749 --> 00:00:48.859
+It is a real Stripe sandbox with forty-five pretend customers,
+
+00:00:48.909 --> 00:00:51.499
+so nothing you click can hurt anyone.
+
+00:00:51.549 --> 00:00:53.699
+On the left is the path you follow,
+
+00:00:53.749 --> 00:00:59.099
+from top to bottom: Margin, Pricing, Replay and Switch.
+
+00:00:59.149 --> 00:01:02.379
+Then Invoices and Your bill, to get paid.
+
+00:01:02.429 --> 00:01:05.739
+Setup things you rarely need wait under Tools.
+
+00:01:05.789 --> 00:01:08.979
+And this Getting started list ticks off each step as you
+
+00:01:09.029 --> 00:01:10.068
+go.
+
+00:01:10.118 --> 00:01:12.388
+Step one is Margin.
+
+00:01:12.438 --> 00:01:17.508
+This page answers one question: who costs more than they pay?
+
+00:01:17.558 --> 00:01:20.868
+Seven customers cost more in AI than they pay,
+
+00:01:20.918 --> 00:01:24.868
+and $1,470 a month leaks out.
+
+00:01:24.918 --> 00:01:27.508
+Look at Yewbridge International School.
+
+00:01:27.558 --> 00:01:32.068
+Over ninety days they paid $2,697.
+
+00:01:32.118 --> 00:01:36.868
+But their AI use cost $5,389.
+
+00:01:36.918 --> 00:01:39.508
+When the cost bar runs past the little tick,
+
+00:01:39.558 --> 00:01:41.908
+you are paying to serve them.
+
+00:01:41.958 --> 00:01:46.868
+Overall, tutorly keeps 46.7% of every dollar.
+
+00:01:46.918 --> 00:01:49.678
+Software usually keeps seventy to eighty.
+
+00:01:49.741 --> 00:01:50.891
+Step two is Pricing.
+
+00:01:50.941 --> 00:01:56.491
+Press Fix the pricing, and the AI drafts three new plans.
+
+00:01:56.541 --> 00:02:00.171
+It reads your Stripe prices, your AI costs and your own
+
+00:02:00.221 --> 00:02:01.531
+pricing page.
+
+00:02:01.581 --> 00:02:06.091
+Here it recommends seat plus overage: keep the plan price,
+
+00:02:06.141 --> 00:02:08.811
+but charge fairly for heavy AI use.
+
+00:02:08.861 --> 00:02:10.251
+And it shows why.
+
+00:02:10.301 --> 00:02:14.811
+The School plan promises unlimited AI, but one heavy school used
+
+00:02:14.861 --> 00:02:20.571
+about 14,500 tutor sessions, and the plan includes 12,000.
+
+00:02:20.621 --> 00:02:23.811
+Every reason has a tag that says where it came from:
+
+00:02:23.861 --> 00:02:27.371
+the pricing page, Stripe, or AI cost.
+
+00:02:27.421 --> 00:02:29.691
+Two other ideas sit next to it,
+
+00:02:29.741 --> 00:02:33.701
+unified credits and pay per output, to compare.
+
+00:02:33.752 --> 00:02:36.022
+Step three is Replay.
+
+00:02:36.072 --> 00:02:39.862
+pricelab asks Stripe to price every past month again,
+
+00:02:39.912 --> 00:02:41.542
+under each new plan.
+
+00:02:41.592 --> 00:02:46.062
+That is 405 invoice previews in 14 seconds,
+
+00:02:46.112 --> 00:02:49.022
+and every number is Stripe's own math.
+
+00:02:49.072 --> 00:02:56.422
+Under seat plus overage, gross margin goes from 46.7% to 61.9%.
+
+00:02:56.472 --> 00:02:59.862
+Customers losing you money go from seven to zero.
+
+00:02:59.912 --> 00:03:03.942
+And 24 of the 45 bills stay exactly the same.
+
+00:03:03.992 --> 00:03:06.182
+Only the heavy users pay more.
+
+00:03:06.232 --> 00:03:08.822
+Below, you see it customer by customer,
+
+00:03:08.872 --> 00:03:11.072
+with the biggest change first.
+
+00:03:11.128 --> 00:03:13.478
+Step four is Switch.
+
+00:03:13.528 --> 00:03:16.918
+Now you move only the customers who cost you money.
+
+00:03:16.968 --> 00:03:19.478
+The new price starts at their first renewal,
+
+00:03:19.528 --> 00:03:21.638
+after thirty days notice.
+
+00:03:21.688 --> 00:03:24.758
+Five locked rules keep every switch safe.
+
+00:03:24.808 --> 00:03:27.558
+The server checks them before anything is written,
+
+00:03:27.608 --> 00:03:29.558
+and nobody can turn them off.
+
+00:03:29.608 --> 00:03:34.318
+For example, Bluefin Lessons would jump 195%,
+
+00:03:34.368 --> 00:03:38.198
+but the limit is 50%, so that switch is held.
+
+00:03:38.248 --> 00:03:41.558
+Fernhill's new bill would be above the $2,000 cap,
+
+00:03:41.608 --> 00:03:43.558
+so that one is held too.
+
+00:03:43.608 --> 00:03:47.318
+Price locks your finance team agreed in Slack are kept.
+
+00:03:47.368 --> 00:03:48.838
+Want more proof first?
+
+00:03:48.888 --> 00:03:50.438
+Run a crash test.
+
+00:03:50.488 --> 00:03:54.518
+Six test customers live three months ahead on Stripe test clocks,
+
+00:03:54.568 --> 00:03:57.558
+and pricelab flags any bill that is not what the plan
+
+00:03:57.608 --> 00:03:58.928
+says.
+
+00:03:58.979 --> 00:04:00.689
+Next, Invoices.
+
+00:04:00.739 --> 00:04:03.809
+Nobody likes a surprise bill.
+
+00:04:03.859 --> 00:04:07.569
+So for each customer, pricelab shows the next invoice,
+
+00:04:07.619 --> 00:04:11.569
+line by line, and the AI explains each line in plain
+
+00:04:11.619 --> 00:04:12.609
+words.
+
+00:04:12.659 --> 00:04:15.329
+You can copy a customer link and send it.
+
+00:04:15.379 --> 00:04:18.369
+The customer sees only their own invoice.
+
+00:04:18.419 --> 00:04:22.209
+If a line looks wrong, they press Ask about this line,
+
+00:04:22.259 --> 00:04:23.809
+before the charge.
+
+00:04:23.859 --> 00:04:25.969
+You answer, and if they are right,
+
+00:04:26.019 --> 00:04:28.369
+you add a credit with one click.
+
+00:04:28.419 --> 00:04:32.059
+Stripe changes the invoice before it is final.
+
+00:04:32.123 --> 00:04:34.393
+The last step is Your bill.
+
+00:04:34.443 --> 00:04:36.713
+This is how pricelab gets paid.
+
+00:04:36.763 --> 00:04:39.913
+It costs 1% of your Stripe revenue.
+
+00:04:39.963 --> 00:04:45.353
+Never less than $9 a month, and never more than $499.
+
+00:04:45.403 --> 00:04:54.513
+For tutorly, $14,766 of revenue means a fee of $147.66.
+
+00:04:54.563 --> 00:04:57.673
+A Stripe meter and a tiered price do that math,
+
+00:04:57.723 --> 00:05:01.353
+so Stripe itself enforces the floor and the cap.
+
+00:05:01.403 --> 00:05:03.833
+You start the plan with Stripe Checkout.
+
+00:05:03.883 --> 00:05:06.633
+In a sandbox, pay with the test card:
+
+00:05:06.683 --> 00:05:10.083
+four, two, four, two, four times over.
+
+00:05:10.152 --> 00:05:11.862
+Ready for your own data?
+
+00:05:11.912 --> 00:05:14.822
+Press Use your own Stripe sandbox.
+
+00:05:14.872 --> 00:05:18.742
+pricelab reads your customers, invoices and usage.
+
+00:05:18.792 --> 00:05:22.422
+It only writes when you switch, and the switch lists every
+
+00:05:22.472 --> 00:05:23.942
+object first.
+
+00:05:23.992 --> 00:05:27.542
+Under Tools, Connections shows what is plugged in:
+
+00:05:27.592 --> 00:05:31.702
+Stripe, Metronome for AI cost, your AI provider,
+
+00:05:31.752 --> 00:05:34.272
+and Slack for finance notes.
+
+00:05:34.336 --> 00:05:35.646
+One more trick.
+
+00:05:35.696 --> 00:05:39.646
+Press Command K, or Control K, from anywhere.
+
+00:05:39.696 --> 00:05:42.766
+Type a few letters, like r e p,
+
+00:05:42.816 --> 00:05:46.126
+press Enter, and you are on Replay.
+
+00:05:46.176 --> 00:05:47.606
+So, in short.
+
+00:05:47.656 --> 00:05:50.766
+pricelab shows who costs more than they pay.
+
+00:05:50.816 --> 00:05:54.046
+It picks a fairer price, proves it with Stripe,
+
+00:05:54.096 --> 00:05:57.366
+switches safely, and explains every bill.
+
+00:05:57.416 --> 00:06:00.726
+Find the leak, fix the price, get paid.
+
+00:06:00.776 --> 00:06:02.456
+Thanks for watching.
+

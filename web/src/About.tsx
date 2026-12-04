@@ -9,6 +9,8 @@ export const FEE = { pct: 1, floor: 9, cap: 499 }
 
 const REPO = 'https://github.com/wicolian/pricelab'
 const LIVE = 'https://pricelab.kelashik.workers.dev'
+// the narrated tour (voice made with ElevenLabs), served from web/public/tour
+const TOUR = { video: '/tour/pricelab-tour.mp4', captions: '/tour/pricelab-tour.vtt', poster: '/tour/poster.jpg' }
 
 const KEY = 'pricelab-about'
 export function aboutSeen(): boolean {
@@ -109,6 +111,15 @@ export default function About({ onClose, go }: { onClose: () => void; go: (path:
           For AI products. pricelab finds the customers who cost more than they pay and moves them to a price that covers it, safely. It earns only when you
           earn: {FEE.pct}% of your Stripe revenue, ${FEE.floor} to ${FEE.cap} a month.
         </p>
+
+        <section className="about-sec about-tour" aria-labelledby="about-tour-h">
+          <h3 id="about-tour-h">Watch the tour</h3>
+          <p className="about-sub">Six minutes, in plain words: what pricelab does, shown step by step on the demo. Captions are on.</p>
+          <video className="about-video" controls preload="none" playsInline poster={TOUR.poster}>
+            <source src={TOUR.video} type="video/mp4" />
+            <track kind="captions" src={TOUR.captions} srcLang="en" label="English" default />
+          </video>
+        </section>
 
         <section className="about-sec">
           <h3>Three things to check</h3>
