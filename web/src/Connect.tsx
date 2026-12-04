@@ -77,7 +77,7 @@ export default function Connect({ onClose }: { onClose: () => void }) {
           </span>
         </div>
         <span className="hint fee-note">
-          Free to check your margin. After a switch, pricelab charges 5% of the extra revenue it brings in.{' '}
+          Free to check your margin. To switch prices, pricelab costs 1% of your Stripe revenue, $9 to $499 a month.{' '}
           <a className="link" href="/pricing">
             See plans
           </a>

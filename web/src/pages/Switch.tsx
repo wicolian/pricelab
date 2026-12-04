@@ -434,8 +434,8 @@ export default function Switch() {
           <div className="sheet-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-labelledby="card-h">
             <h2 id="card-h">Add a card first</h2>
             <p>
-              On a live account, pricelab charges 5% of the extra revenue the switch brings in, measured from your real invoices, for 12 months. Nothing is charged
-              if revenue does not go up. Add a card, then come back and press Switch.
+              On a live account, pricelab costs 1% of your Stripe revenue a month, at least $9 and at most $499. Start the plan with a card, then come back and
+              press Switch.
             </p>
             <div className="sheet-actions">
               <button className="btn plain" onClick={() => setNeedsCard(false)}>
