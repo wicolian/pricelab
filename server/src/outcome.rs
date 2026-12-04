@@ -354,7 +354,11 @@ pub async fn checkout(st: &Stripe, cfg: &Config, db: &Db, ws: &str) -> Result<St
         .set("metadata[pricelab_workspace]", ws)
         .set("subscription_data[metadata][pricelab_role]", "outcome")
         .set("subscription_data[metadata][pricelab_workspace]", ws)
-        .set("custom_text[submit][message]", "Nothing is charged today. Each month pricelab bills 1% of your Stripe revenue: at least $9, at most $499.");
+        .set("custom_text[submit][message]", "Nothing is charged today. Each month pricelab bills 1% of your Stripe revenue: at least $9, at most $499, plus $1 per crash test run.");
+    // the per run crash test price rides on the same subscription; it bills only months with runs
+    if let Ok((_, run_price)) = crate::crash::run_catalog(st).await {
+        f.push("line_items[1][price]", run_price);
+    }
     if tax_ready(st).await {
         f.push("automatic_tax[enabled]", "true");
     }

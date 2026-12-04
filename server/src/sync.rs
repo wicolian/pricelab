@@ -130,7 +130,9 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
     // customers: the plain list skips customers that live on test clocks,
     // so also walk each clock
     let mut raw: Vec<Value> = st.list_all("/v1/customers", &Form::new()).await?;
-    let clocks = st.list_all("/v1/test_helpers/test_clocks", &Form::new()).await?;
+    let mut clocks = st.list_all("/v1/test_helpers/test_clocks", &Form::new()).await?;
+    // a crash test's simulated customers are not customers
+    clocks.retain(|c| !s(&c["name"]).starts_with("pricelab crash test"));
     count(2 + clocks.len() as u32);
     let mut clock_time: HashMap<String, i64> = HashMap::new();
     for c in &clocks {

@@ -2,6 +2,7 @@ mod activity;
 mod alert;
 mod api;
 mod config;
+mod crash;
 mod context;
 mod db;
 mod emails;
@@ -123,6 +124,8 @@ async fn main() -> Result<()> {
             // the enterprise payment links, and the webhook endpoint for its own billing
             let (meter, price) = outcome::catalog(&st).await?;
             println!("revenue share: meter {meter}, price {price}");
+            let (run_meter, run_price) = crash::run_catalog(&st).await?;
+            println!("crash test runs: meter {run_meter}, price {run_price}");
             let links = enterprise::links(&st, &db).await?;
             println!("payment links: monthly {} annual {}", links["monthly"].as_str().unwrap_or(""), links["annual"].as_str().unwrap_or(""));
             if cfg.public_url.starts_with("https://") {
