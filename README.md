@@ -1,6 +1,8 @@
 # pricelab
 
-A pricing guard for AI products. It finds the customers who cost more in AI than they pay, replays your real customers under three new pricing models with Stripe's own invoice math, and switches the ones you pick without bill shock.
+Pricing that follows the customer's revenue, for AI products.
+
+pricelab finds the customers who cost more in AI than they pay, replays your real customers under three new pricing models with Stripe's own invoice math, and switches the ones you pick. Locked guardrails block a bad switch before Stripe sees it, a crash test runs simulated customers three months ahead on test clocks, and every customer can read their next invoice line by line and question it before it is final. pricelab charges the same way it tells you to price: 1% of your Stripe revenue, never under $9 or over $499 a month.
 
 ![pricelab margin page](docs/img/margin.png)
 
@@ -11,7 +13,7 @@ AI providers: ![OpenAI](https://img.shields.io/badge/OpenAI-000000) ![Anthropic]
 Coding agents: ![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?logo=claude&logoColor=white) ![Codex](https://img.shields.io/badge/Codex-000000)<br>
 Finance context: ![Slack](https://img.shields.io/badge/Slack-4A154B)
 
-**Live demo:** https://pricelab.kelashik.workers.dev. Open the link and the demo data loads, view only. Bring your own Stripe sandbox key to run the switch (it stays in server memory only, never on disk, and is dropped after 6 idle hours), or sign in with **Continue with Stripe**. Pricing: free to find the leak, then 5% of the revenue pricelab recovers ([details](#pricing)).
+**Live demo:** https://pricelab.kelashik.workers.dev. Open the link and the demo data loads, view only. Bring your own Stripe sandbox key to run the switch (it stays in server memory only, never on disk, and is dropped after 6 idle hours), or sign in with **Continue with Stripe**. Pricing: free to find the leak, then 1% of your Stripe revenue, $9 to $499 a month ([details](#pricing)).
 
 ## Try it
 
@@ -41,8 +43,11 @@ Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --re
 2. **Margin** lines up what each customer paid with the AI cost they created, by feature and by plan, and flags losses every week.
 3. **Pricing** drafts seat plus overage, unified credits and pay per output from your unit costs. An LLM then tunes and explains them.
 4. **Replay** asks Stripe to price every customer, month and model with an invoice preview.
-5. **Switch** creates the prices in Stripe, moves customers at renewal with subscription schedules, caps the first new bill with a credit grant, and shows that first bill on a test clock.
-6. **Customer emails** drafts one price change email per customer you move, from their own bills. Every money amount is checked against the customer's numbers; a draft that quotes any other amount falls back to a plain template. pricelab never sends them: download each as an .eml draft or all of them as a CSV.
+5. **Guardrails** are rules the server checks before it writes anything to Stripe: the first new bill is at most 50% above the last one, no bill goes above $2,000 a month, the new price starts at the first renewal at least 30 days away, and no customer with an open dispute or an unpaid invoice is moved. A blocked customer is skipped and the block is logged with its rule.
+6. **Switch** creates the prices in Stripe, moves customers at renewal with subscription schedules, caps the first new bill with a credit grant, and shows that first bill on a test clock.
+7. **Crash test** runs six simulated customers three months ahead on two Stripe test clocks (trial, mid-month upgrade, list price change, scheduled change, coupon, cancel) and checks every invoice against what the plan says. A bill that differs is flagged with the amount it should have been. Each run is $1 on the pricelab bill.
+8. **Invoices** shows each customer's next invoice from Stripe's invoice preview, with a plain note under every line written by the LLM. A link gives the customer the same page with no app around it. They ask about a line; you answer with a credit (a negative invoice item on the subscription) before Stripe makes the invoice final, and both pages show the new total at once.
+9. **Customer emails** drafts one price change email per customer you move, from their own bills. Every money amount is checked against the customer's numbers; a draft that quotes any other amount falls back to a plain template. pricelab never sends them: download each as an .eml draft or all of them as a CSV.
 
 **Playground** puts any business in three SQL tables (customers, bills, usage) in your browser. Pick a business (the live demo, an AI call logger billed per event, an agent platform on seats, an AI writer that moved to a bigger model, exam prep with a busy season, an image generator on discounted deals), change it with SQL, upload your own CSV, or press **Copy for agent** to have any AI agent write one. Each change runs the same margin check and pricing drafts, without touching Stripe.
 
@@ -67,11 +72,12 @@ claude mcp add --transport http pricelab https://pricelab.kelashik.workers.dev/m
 | Products, prices (licensed, graduated tiers, metered) | The new pricing, plus licensed twins for previews |
 | Subscriptions, `subscription_schedules` | Move customers at renewal, with no mid-month change |
 | `billing/credit_grants`, `credit_balance_summary`, `credit_balance_transactions` | The first-bill guard rail, and pricelab's own credits |
-| `test_helpers/test_clocks` | The seed's 90 days of history, and the first bill after a switch |
+| `test_helpers/test_clocks` | The seed's 90 days of history, the first bill after a switch, and the crash test |
 | Coupons | Kept through previews and schedules |
 | `oauth/token` (Stripe Apps) | Continue with Stripe: read-only sign-in, and write access only for a switch |
-| `checkout/sessions` (setup mode), `billing_portal/sessions` | pricelab's own bill: save a card, manage it in the Customer Portal |
-| Billing Meters, `billing/meter_events`, metered prices with `currency_options` | The outcome fee: 5% of recovered revenue, invoiced monthly in USD, INR or GBP |
+| `checkout/sessions` (subscription mode), `billing_portal/sessions` | pricelab's own bill: start the subscription with a card, manage it in the Customer Portal |
+| Billing Meters, `billing/meter_events`, graduated tiered prices | pricelab's own fee: 1% of Stripe revenue with a $9 floor and a $499 cap, plus $1 per crash test run |
+| `invoiceitems` (negative) | A credit on a customer's next invoice, after they question a line |
 | `payment_links` | Enterprise, monthly or annual |
 | `fx_quotes` (preview) | Live rates for Local prices: what Adaptive Pricing would charge in each currency |
 | Webhooks | `checkout.session.completed`, `invoice.paid`, `customer.subscription.*`, with signature checks |
@@ -131,10 +137,10 @@ On the demo business, Stripe ran 405 invoice previews in 25 seconds. Unified cre
 | Plan | Price | What you get |
 |---|---|---|
 | Free | $0 | Unlimited margin checks and replays. Sandboxes and test keys need no account. Live accounts connect read only with Continue with Stripe. |
-| Pay when it works | 5% of recovered revenue | For 12 months after each customer moves, at most $1,500 a month. |
+| Revenue share | 1% of your Stripe revenue | At least $9 and at most $499 a month. Guardrails, switch and invoices included; crash tests are $1 a run. |
 | Enterprise | from $499 a month, or $4,990 a year | Slack finance context, several Stripe accounts, Metronome contracts, priority support. SSO later. |
 
-**How the fee is counted.** When a switch moves a customer on a live account, pricelab records their last monthly bill as the baseline. Each month it reads that customer's paid Stripe invoices and counts the new bill minus the baseline, never below zero. That total, counted up to $30,000 a month, is reported once a month to a Stripe Billing Meter (`pricelab_recovered_revenue`, value in cents recovered). A metered price of 0.05 cents per recovered cent bills it at the end of the month in USD, INR or GBP, by the country of the card. The **Your bill** page shows each month's recovered revenue and fee, and every number links to the invoice it came from. In a sandbox, pricelab's own billing customer sits on a test clock, and **Close the month** moves it forward so you can see the fee invoice. Stripe Tax is added when it is active on the billing account.
+**How the fee is counted.** Once a month pricelab adds up the paid invoices on your Stripe account (in US cents) and sends that total as one event to a Stripe Billing Meter (`pricelab_stripe_revenue`). A graduated tiered price turns it into the fee: a flat $9 for the first $900, then 1 cent per dollar up to $49,900, then nothing more. So the floor and the cap are Stripe rules, not pricelab code. Each crash test run sends one event to a second meter (`pricelab_crash_test_runs`, $1 a run) on the same subscription. You start the subscription with Stripe Checkout and manage the card in the Customer Portal; the `invoice.paid` webhook marks the month Paid on the **Your bill** page. pricelab still measures recovered revenue (what moved customers now pay above their old bill) and shows it next to the fee. In a sandbox, pricelab's own billing customer sits on a test clock, and **Close the month** moves it forward so you can see the fee invoice.
 
 **Continue with Stripe.** Sign-in uses Stripe Apps OAuth with read permissions only. Tokens are stored server side, encrypted with ChaCha20-Poly1305 (`PRICELAB_TOKEN_KEY`, 32 bytes, base64), refreshed every 5 minutes, and never sent to the browser. A switch asks once for write access, through a second app, after a consent screen that lists what it creates. Set `PRICELAB_STRIPE_READER_APP_URL` and `PRICELAB_STRIPE_SWITCH_APP_URL` to each app's install link, and `PRICELAB_STRIPE_APP_OWNER_KEY` to the secret key of the account that owns the apps.
 

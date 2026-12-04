@@ -97,7 +97,7 @@ export default function Pricing() {
             [
               'Counted once a month from your paid Stripe invoices',
               'Billed by a Stripe meter and a tiered price, so the floor and cap are Stripe rules',
-              'The switch, its guardrails and the crash test included',
+              'The switch, its guardrails and customer invoices included; crash tests $1 a run',
               'Pay with Stripe Checkout; cancel in the Stripe portal',
             ],
             <button className="btn primary" onClick={signIn}>
