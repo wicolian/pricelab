@@ -49,7 +49,7 @@ const STEPS = [
   { icon: Plug, title: 'Connect Stripe', body: 'Sign in with Stripe. pricelab reads customers, invoices and usage. Read only.' },
   { icon: Sparkles, title: 'AI finds the leaks', body: 'It puts AI cost next to what each customer pays, and drafts better prices.' },
   { icon: History, title: 'Replay real customers', body: 'Stripe prices every past month again under each new plan (invoice preview).' },
-  { icon: ShieldCheck, title: 'Guardrails check', body: 'Fixed rules block unsafe changes: too big a jump, no notice, open disputes.' },
+  { icon: ShieldCheck, title: 'Guardrails and a crash test', body: 'Fixed rules block unsafe changes, and simulated customers run 3 months ahead first.' },
   { icon: Wallet, title: 'Switch, then pay', body: `Customers move at renewal. pricelab bills ${FEE.pct}% of your Stripe revenue by meter.` },
 ]
 
@@ -103,9 +103,9 @@ export default function About({ onClose, go }: { onClose: () => void; go: (path:
           </button>
         </div>
 
-        <h2 id="about-h">An AI pricing guard for AI products.</h2>
+        <h2 id="about-h">Pricing that follows your customer's revenue.</h2>
         <p className="about-lede">
-          It finds the customers who cost you more than they pay, and fixes their price safely. It earns only when you earn: {FEE.pct}% of your Stripe revenue, never under ${FEE.floor} or over ${FEE.cap} a month.
+          For AI products. pricelab finds the customers who cost you more than they pay and moves them to a price that covers it, behind guardrails and a crash test. Customers can question any invoice line before it is final. It earns only when you earn: {FEE.pct}% of your Stripe revenue, never under ${FEE.floor} or over ${FEE.cap} a month.
         </p>
 
         <section className="about-sec about-problem">
