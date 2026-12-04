@@ -3,7 +3,7 @@ import { api, type PublicPricing } from '../api'
 import { useApp } from '../App'
 import { ErrorBox, Skeleton, SubNav, usd, useLoad } from '../ui'
 
-/** the public pricing page: free to find the leak, a share of what it recovers, and enterprise */
+/** the public pricing page: free to find the leak, a share of stripe revenue with a floor and a cap, and enterprise */
 export default function Pricing() {
   const { go, connect } = useApp()
   const { data, error, loading, reload } = useLoad(() => api<PublicPricing>('/api/pricing'))
@@ -29,6 +29,10 @@ export default function Pricing() {
   const p = data
   const signIn = () => (p.stripe_sign_in ? (location.href = '/auth/stripe/start') : connect())
   const e = p.enterprise
+  const t = p.share
+  const ex = p.example
+  const rev = ex?.revenue_cents ?? 1_476_560
+  const fee = ex?.fee_cents ?? Math.min(t.cap_cents, Math.max(t.floor_cents, Math.round(rev * (t.pct / 100))))
 
   const plan = (
     name: string,
@@ -62,8 +66,11 @@ export default function Pricing() {
     <>
       {nav}
       <div className="page enter">
-        <p className="lead">See your leak for free. Pay only when pricelab fixes it.</p>
-        <p className="lead-sub">pricelab finds the customers your AI costs more than they pay, and moves them to pricing that covers it. You pay a share of the revenue it recovers, nothing before.</p>
+        <p className="lead">Pricing that follows your revenue.</p>
+        <p className="lead-sub">
+          pricelab finds the customers your AI costs more than they pay, and moves them to pricing that covers it. It costs {t.pct}% of your Stripe revenue, never
+          less than {usd(t.floor_cents, 0)} and never more than {usd(t.cap_cents, 0)} a month. A slow month costs you less.
+        </p>
 
         <div className="plan-grid">
           {plan(
@@ -82,15 +89,15 @@ export default function Pricing() {
             </button>,
           )}
           {plan(
-            'Pay when it works',
-            `${p.fee_pct}%`,
-            ' of recovered revenue',
-            `For ${p.months} months after each customer moves, at most ${usd(p.cap_cents, 0)} a month.`,
+            'Revenue share',
+            `${t.pct}%`,
+            ' of your Stripe revenue',
+            `${usd(t.floor_cents, 0)} a month at least, ${usd(t.cap_cents, 0)} at most.`,
             [
-              'Measured monthly from your real Stripe invoices: new bill minus old bill, never below zero',
-              'Billed through a Stripe meter, in your currency (USD, INR or GBP)',
-              'Every number on your bill links to the invoice it came from',
-              'Nothing is charged if a switch does not raise revenue',
+              'Counted once a month from your paid Stripe invoices',
+              'Billed by a Stripe meter and a tiered price, so the floor and cap are Stripe rules',
+              'The switch, its guardrails and the crash test included',
+              'Pay with Stripe Checkout; cancel in the Stripe portal',
             ],
             <button className="btn primary" onClick={signIn}>
               Continue with Stripe
@@ -130,27 +137,43 @@ export default function Pricing() {
           <div className="section-h">
             <div>
               <h2>How the fee is counted</h2>
-              <p>A worked example for one customer you move.</p>
+              <p>{ex ? `A live example: the demo business, ${ex.business}, from its Stripe sandbox.` : 'A worked example.'}</p>
             </div>
           </div>
           <div className="card receipt">
             <div className="rl">
-              <span>Old monthly bill (last month before the move)</span>
-              <span>$400.00</span>
+              <span>Stripe revenue{ex ? `, ${ex.label}` : ', one month'}</span>
+              <span>{usd(rev)}</span>
             </div>
             <div className="rl">
-              <span>New monthly bill (paid Stripe invoice)</span>
-              <span>$520.00</span>
+              <span>
+                {t.pct}% share
+              </span>
+              <span>{usd(Math.round(rev * (t.pct / 100)))}</span>
+            </div>
+            <div className="rl">
+              <span>Floor and cap</span>
+              <span>
+                {usd(t.floor_cents, 0)} to {usd(t.cap_cents, 0)}
+              </span>
             </div>
             <div className="rule" />
-            <div className="rl">
-              <span>Recovered</span>
-              <span>$120.00</span>
-            </div>
             <div className="rl tot">
-              <span>pricelab fee, {p.fee_pct}%</span>
-              <span>{usd(12_000 * (p.fee_pct / 100))}</span>
+              <span>pricelab fee</span>
+              <span>{usd(fee)}</span>
             </div>
+          </div>
+          <div className="share-tiers">
+            {[
+              [`Up to ${usd(t.floor_revenue_cents, 0)}`, `${usd(t.floor_cents, 0)} flat`],
+              [`${usd(t.floor_revenue_cents, 0)} to ${usd(t.cap_revenue_cents, 0)}`, `${t.pct}% of revenue`],
+              [`Above ${usd(t.cap_revenue_cents, 0)}`, `${usd(t.cap_cents, 0)}, no more`],
+            ].map(([a, b]) => (
+              <div key={a} className="card">
+                <span className="sub">{a}</span>
+                <b>{b}</b>
+              </div>
+            ))}
           </div>
         </div>
 
