@@ -1,11 +1,10 @@
-import { ArrowRight, Bell, Cpu, Percent, Receipt, RefreshCw, UserX } from 'lucide-react'
+import { ArrowRight, Bell, Cpu, MessageSquare, Percent, Receipt, RefreshCw, UserX } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
 import AlertSheet from '../Alert'
 import McpSheet from '../Mcp'
-import { Mark } from '../brand'
-import { ago, Count, DemoLock, Empty, ErrorBox, flag, Logo, MarginBar, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
+import { ago, Count, DemoLock, Empty, ErrorBox, flag, Logo, MarginBar, MenuItem, More, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
 
 /** lower-case the first word for use mid-sentence, but keep acronyms like AI */
 const lowerFirst = (t: string) => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t)
@@ -57,27 +56,21 @@ export default function Margin() {
   const nav = (
     <SubNav title="Margin">
       {data && <span className="sub">Checked {ago(data.synced_at)}</span>}
-      {state?.connected && (
-        <button className="btn" onClick={() => setAlertOpen(true)}>
-          <Bell size={14} strokeWidth={1.8} />
-          Weekly alert
-        </button>
-      )}
-      {state?.connected && (
-        <button className="btn mcp-open" onClick={() => setMcp(true)} aria-label="Connect to Claude or ChatGPT" title="Claude and ChatGPT">
-          <span className="mark-pair" aria-hidden>
-            <Mark kind="claude" />
-            <Mark kind="chatgpt" />
-          </span>
-          <span className="long">Connect to AI chat</span>
-          <span className="short">AI chat</span>
-        </button>
-      )}
       {state?.connected && !state.demo && (
         <button className={'btn' + (a ? '' : ' primary')} onClick={check} disabled={syncing}>
           {syncing ? <Spin /> : <RefreshCw size={14} strokeWidth={1.8} />}
           {syncing ? 'Reading Stripe' : a ? 'Check again' : 'Check margin'}
         </button>
+      )}
+      {state?.connected && (
+        <More>
+          <MenuItem icon={Bell} onClick={() => setAlertOpen(true)}>
+            Weekly alert
+          </MenuItem>
+          <MenuItem icon={MessageSquare} onClick={() => setMcp(true)}>
+            Ask in Claude or ChatGPT
+          </MenuItem>
+        </More>
       )}
       {mcp && <McpSheet onClose={() => setMcp(false)} toast={toast} />}
       {alertOpen && (
@@ -232,8 +225,81 @@ export default function Margin() {
         <div className="section">
           <div className="section-h">
             <div>
-              <h2>Where the margin goes</h2>
-              <p>Red is AI spent on customers who lose you money.</p>
+              <h2>Customers</h2>
+              <p>Biggest loss first. When the cost bar runs past the tick, you pay to serve them.</p>
+            </div>
+            <div className="chips" role="group" aria-label="Filter customers">
+              {([
+                ['all', 'All', a.customers.length],
+                ['loss', 'Losing money', lossCount],
+                ['week', 'Over this week', weekCount],
+                ['failed', 'Payment failed', failedCount],
+              ] as [Filter, string, number][]).map(([k, label, count]) => (
+                <button key={k} className={'chip' + (filter === k ? ' on' : '')} onClick={() => setFilter(k)}>
+                  {label}
+                  <span className="n">{count}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="card table-wrap">
+            <table className="ledger">
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th className="r">Paid, 90 days</th>
+                  <th className="r hide-sm">AI cost</th>
+                  <th className="hide-sm">Pay against cost</th>
+                  <th className="r">Margin</th>
+                  <th className="hide-sm" />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="muted" style={{ padding: 32 }}>
+                      Nobody here. That is good news.
+                    </td>
+                  </tr>
+                )}
+                {rows.map((c) => {
+                  const tags = (
+                    <>
+                      {c.loss && <span className="tag loss">Losing {usd(c.cost_cents - c.billed_cents, 0)}</span>}
+                      {c.failed_payment && <span className="tag warn">Payment failed</span>}
+                      {c.schedule_id && <span className="tag blue">Moves at renewal</span>}
+                    </>
+                  )
+                  return (
+                    <tr key={c.id}>
+                      <td className="name">
+                        {c.name}
+                        <span className="meta">
+                          {flag(c.country)} {c.plan_name || c.plan}, {c.seats} {c.seats === 1 ? 'seat' : 'seats'}
+                        </span>
+                        <span className="row-tags show-sm">{tags}</span>
+                      </td>
+                      <td className="r num">{usd(c.billed_cents, 0)}</td>
+                      <td className="r num muted hide-sm">{usd(c.cost_cents, 0)}</td>
+                      <td className="hide-sm">
+                        <MarginBar paid={c.billed_cents} cost={c.cost_cents} scale={scale} />
+                      </td>
+                      <td className={'r num ' + (c.loss ? 'loss-t' : c.margin_pct > 60 ? 'gain-t' : '')}>{c.billed_cents === 0 ? 'Free' : pct(c.margin_pct)}</td>
+                      <td className="hide-sm">
+                        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>{tags}</div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div className="section">
+          <div className="section-h">
+            <div>
+              <h2>Where the AI cost goes</h2>
+              <p>By feature, plan and model. Red is AI spent on customers who lose you money.</p>
             </div>
           </div>
           <div className="grid-2">
@@ -305,73 +371,6 @@ export default function Margin() {
           </div>
         </div>
 
-        <div className="section">
-          <div className="section-h">
-            <div>
-              <h2>Customers</h2>
-              <p>Grey is what they paid. When the cost bar runs past the tick, you pay to serve them.</p>
-            </div>
-            <div className="chips" role="group" aria-label="Filter customers">
-              {([
-                ['all', 'All', a.customers.length],
-                ['loss', 'Losing money', lossCount],
-                ['week', 'Over this week', weekCount],
-                ['failed', 'Payment failed', failedCount],
-              ] as [Filter, string, number][]).map(([k, label, count]) => (
-                <button key={k} className={'chip' + (filter === k ? ' on' : '')} onClick={() => setFilter(k)}>
-                  {label}
-                  <span className="n">{count}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="card table-wrap">
-            <table className="ledger">
-              <thead>
-                <tr>
-                  <th>Customer</th>
-                  <th className="r">Paid, 90 days</th>
-                  <th className="r">AI cost</th>
-                  <th>Pay against cost</th>
-                  <th className="r">Margin</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="muted" style={{ padding: 32 }}>
-                      Nobody here. That is good news.
-                    </td>
-                  </tr>
-                )}
-                {rows.map((c) => (
-                  <tr key={c.id}>
-                    <td className="name">
-                      {c.name}
-                      <span className="meta">
-                        {flag(c.country)} {c.plan_name || c.plan}, {c.seats} {c.seats === 1 ? 'seat' : 'seats'}
-                      </span>
-                    </td>
-                    <td className="r num">{usd(c.billed_cents, 0)}</td>
-                    <td className="r num muted">{usd(c.cost_cents, 0)}</td>
-                    <td>
-                      <MarginBar paid={c.billed_cents} cost={c.cost_cents} scale={scale} />
-                    </td>
-                    <td className={'r num ' + (c.loss ? 'loss-t' : c.margin_pct > 60 ? 'gain-t' : '')}>{c.billed_cents === 0 ? 'Free' : pct(c.margin_pct)}</td>
-                    <td>
-                      <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                        {c.loss && <span className="tag loss">Losing {usd(c.cost_cents - c.billed_cents, 0)}</span>}
-                        {c.failed_payment && <span className="tag warn">Payment failed</span>}
-                        {c.schedule_id && <span className="tag blue">Moves at renewal</span>}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
       </div>
     </>
   )
