@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { ProviderGroups, WORKS_WITH } from './brand'
 import { ArrowRight, Check, CreditCard, History, ShieldCheck, Sparkles, TrendingDown, Wallet, X, Plug } from 'lucide-react'
 
 // what a first-time visitor (often a judge) needs to check pricelab in under a minute.
@@ -63,6 +64,7 @@ const JUDGING = [
   { title: 'Stripe does real work', how: 'Invoice previews, meters, tiered prices, test clocks, subscription schedules, credit grants and Checkout. Every money number comes from Stripe.' },
   { title: 'End to end', how: 'Sign in with Stripe, find the leak, replay, switch, then pay the fee with a test card. It all runs on the live site.' },
 ]
+
 
 const PRODUCTS = ['Billing meters', 'Tiered prices', 'Invoice preview', 'Test clocks', 'Subscription Schedules', 'Credit grants', 'Credit notes', 'Checkout', 'Adaptive Pricing', 'Stripe Apps OAuth']
 
@@ -161,6 +163,11 @@ export default function About({ onClose, go }: { onClose: () => void; go: (path:
               <span key={p}>{p}</span>
             ))}
           </div>
+        </section>
+
+        <section className="about-sec">
+          <h3>Works with</h3>
+          <ProviderGroups groups={WORKS_WITH} compact />
         </section>
 
         <section className="about-sec">

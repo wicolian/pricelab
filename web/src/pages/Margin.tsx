@@ -1,9 +1,10 @@
-import { ArrowRight, Bell, Cpu, Percent, Plug, Receipt, RefreshCw, UserX } from 'lucide-react'
+import { ArrowRight, Bell, Cpu, Percent, Receipt, RefreshCw, UserX } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
 import AlertSheet from '../Alert'
 import McpSheet from '../Mcp'
+import { Mark } from '../brand'
 import { ago, Count, DemoLock, Empty, ErrorBox, flag, Logo, MarginBar, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
 
 /** lower-case the first word for use mid-sentence, but keep acronyms like AI */
@@ -63,10 +64,13 @@ export default function Margin() {
         </button>
       )}
       {state?.connected && (
-        <button className="btn mcp-open" onClick={() => setMcp(true)} aria-label="Connect to Claude or ChatGPT">
-          <Plug size={14} strokeWidth={1.8} />
-          <span className="long">Connect to Claude or ChatGPT</span>
-          <span className="short">Claude, ChatGPT</span>
+        <button className="btn mcp-open" onClick={() => setMcp(true)} aria-label="Connect to Claude or ChatGPT" title="Claude and ChatGPT">
+          <span className="mark-pair" aria-hidden>
+            <Mark kind="claude" />
+            <Mark kind="chatgpt" />
+          </span>
+          <span className="long">Connect to AI chat</span>
+          <span className="short">AI chat</span>
         </button>
       )}
       {state?.connected && !state.demo && (

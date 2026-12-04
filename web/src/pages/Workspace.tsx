@@ -124,6 +124,7 @@ export default function Workspace() {
                 </button>
               </div>
               <div className="card">
+                <div className="src-group">Billing</div>
                 <div className="conn">
                   <Logo kind="stripe" />
                   <div>
@@ -143,13 +144,25 @@ export default function Workspace() {
                   </div>
                   <span className={'status' + (data.metronome ? ' on' : '')}>{data.metronome ? 'Connected' : 'Not connected'}</span>
                 </div>
+                <div className="src-group">AI provider</div>
                 <div className="conn">
                   <Logo kind="ai" />
                   <div>
-                    <h4>AI</h4>
+                    <h4>OpenAI</h4>
                     <p>Reads your unit costs and usage, tunes three pricing models inside guard rails, explains each in plain words.</p>
                   </div>
                   <span className={'status' + (data.llm ? ' on' : '')}>{data.llm ? data.llm.model : 'Drafts without AI'}</span>
+                </div>
+                <div className="src-group">Finance context</div>
+                <div className="conn">
+                  <Logo kind="slack" />
+                  <div>
+                    <h4>Slack</h4>
+                    <p>Reads the finance channels you pick for price locks, custom deals and renewal dates, so the switch skips those customers.</p>
+                  </div>
+                  <a className="status link" href="/finance">
+                    Set up
+                  </a>
                 </div>
               </div>
             </div>

@@ -207,6 +207,7 @@ function Snippets({ r }: { r: SourcesReport }) {
       <div className="snip-tabs" role="tablist" aria-label="Your stack">
         {r.snippets.map((x) => (
           <button key={x.stack} role="tab" aria-selected={x.stack === s.stack} className={x.stack === s.stack ? 'on' : ''} onClick={() => setOn(x.stack)}>
+            <Logo kind={x.stack} sm />
             {x.title}
           </button>
         ))}

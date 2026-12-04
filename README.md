@@ -4,6 +4,13 @@ A pricing guard for AI products. It finds the customers who cost more in AI than
 
 ![pricelab margin page](docs/img/margin.png)
 
+**Works with**
+
+Billing: ![Stripe](https://img.shields.io/badge/Stripe-635BFF?logo=stripe&logoColor=white) ![Metronome](https://img.shields.io/badge/Metronome-111111)<br>
+AI providers: ![OpenAI](https://img.shields.io/badge/OpenAI-000000) ![Anthropic](https://img.shields.io/badge/Anthropic-191919?logo=anthropic&logoColor=white) ![OpenRouter](https://img.shields.io/badge/OpenRouter-94A3B8?logo=openrouter&logoColor=white) ![Vercel AI Gateway](https://img.shields.io/badge/Vercel_AI_Gateway-000000?logo=vercel&logoColor=white) ![LiteLLM](https://img.shields.io/badge/LiteLLM-0117BE)<br>
+Coding agents: ![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?logo=claude&logoColor=white) ![Codex](https://img.shields.io/badge/Codex-000000)<br>
+Finance context: ![Slack](https://img.shields.io/badge/Slack-4A154B)
+
 **Live demo:** https://pricelab.kelashik.workers.dev. Open the link and the demo data loads, view only. Bring your own Stripe sandbox key to run the switch (it stays in server memory only, never on disk, and is dropped after 6 idle hours), or sign in with **Continue with Stripe**. Pricing: free to find the leak, then 5% of the revenue pricelab recovers ([details](#pricing)).
 
 ## Try it
