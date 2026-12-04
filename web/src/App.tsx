@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { api, type AppState } from './api'
-import { ArrowRightLeft, Building2, ClipboardCheck, Eye, FileText, FlaskConical, History, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, BadgeDollarSign, Building2, Info, KeyRound, ListChecks, MessageSquare, SunMoon, ClipboardCheck, Eye, FileText, FlaskConical, History, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Toast } from './ui'
 import Nav, { type Group, type Theme } from './Nav'
 import McpSheet from './Mcp'
 import Hood from './Hood'
 import Connect from './Connect'
+import Palette, { type Command } from './Palette'
+import GettingStarted from './Start'
 import Workspace from './pages/Workspace'
 import Margin from './pages/Margin'
 import Models from './pages/Models'
@@ -32,8 +34,8 @@ const AppCtx = createContext<Ctx>({ state: null, refresh: () => {}, go: () => {}
 export const useApp = () => useContext(AppCtx)
 
 const steps: { path: string; label: string; icon: LucideIcon; done: (s: AppState) => boolean }[] = [
-  { path: '/workspace', label: 'Workspace', icon: Building2, done: (s) => !!s.connected && !!s.synced_at },
-  { path: '/sources', label: 'Data', icon: Plug, done: (s) => !!s.has_sources },
+  { path: '/workspace', label: 'Connections', icon: Building2, done: (s) => !!s.connected && !!s.synced_at },
+  { path: '/sources', label: 'AI cost sources', icon: Plug, done: (s) => !!s.has_sources },
   { path: '/', label: 'Margin', icon: TrendingDown, done: (s) => !!s.synced_at },
   { path: '/models', label: 'Pricing', icon: Tags, done: (s) => !!s.has_proposals },
   { path: '/replay', label: 'Replay', icon: History, done: (s) => s.replay_status === 'done' },
@@ -77,6 +79,9 @@ export default function App() {
   const [rail, setRail] = useState(readRail)
   const [drawer, setDrawer] = useState(false)
   const [mcp, setMcp] = useState(false)
+  const [palette, setPalette] = useState(false)
+  // bumping this remounts the getting started list after it is asked for again
+  const [startKey, setStartKey] = useState(0)
 
   // old links and the stripe sign-in's return paths
   useEffect(() => {
@@ -149,6 +154,18 @@ export default function App() {
     }
   }, [state?.demo])
 
+  // cmd+k (ctrl+k) opens the command palette from anywhere
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPalette((o) => !o)
+      }
+    }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  }, [])
+
   const go = useCallback((p: string) => {
     history.pushState(null, '', p)
     setPath(p.split('?')[0])
@@ -173,17 +190,56 @@ export default function App() {
     const st = steps.find((x) => x.path === path)!
     return { path, label: st.label, icon: st.icon, done: state ? st.done(state) : false }
   }
-  // the nav follows the story: find the leak, fix the pricing, get paid
+  // the nav follows the journey: who loses money, a better price, replay it, switch, get paid.
+  // setup and rare tools sit in one folded group, still one click away
   const groups: Group[] = [
-    { title: 'Find', items: [step('/workspace'), step('/sources'), step('/')] },
-    { title: 'Fix', items: [step('/models'), step('/replay'), step('/switch'), step('/crash')] },
-    { title: 'Get paid', items: [{ path: '/bill', label: 'Bill', icon: Receipt }, { path: '/invoices', label: 'Invoices', icon: FileText }, { path: '/finance', label: 'Finance', icon: NotebookPen }] },
+    { title: 'Your pricing', items: [step('/'), step('/models'), step('/replay'), step('/switch')] },
+    { title: 'Get paid', items: [{ path: '/invoices', label: 'Invoices', icon: FileText }, { path: '/bill', label: 'Your bill', icon: Receipt }] },
     {
       title: 'Tools',
+      fold: true,
       items: [
+        step('/workspace'),
+        step('/sources'),
+        step('/crash'),
+        { path: '/finance', label: 'Finance notes', icon: NotebookPen },
         { path: '/playground', label: 'Playground', icon: FlaskConical },
         { path: '#ai-chat', label: 'AI chat', brand: ['claude', 'chatgpt'], onClick: () => setMcp(true) },
+        { path: '#hood', label: 'Under the hood', icon: Activity, onClick: () => setHood(!hood), active: hood },
       ],
+    },
+  ]
+
+  const nextTheme: Theme = theme === 'auto' ? 'light' : theme === 'light' ? 'dark' : 'auto'
+  const commands: Command[] = [
+    ...groups.flatMap((g) =>
+      g.items.map((it) => ({
+        id: it.path + it.label,
+        label: it.label,
+        group: 'Go to',
+        keywords: g.title,
+        icon: it.icon ? <it.icon size={15} strokeWidth={1.7} /> : <MessageSquare size={15} strokeWidth={1.7} />,
+        run: () => (it.onClick ? it.onClick() : go(it.path)),
+      })),
+    ),
+    { id: 'plans', label: 'Plans and pricing', group: 'Go to', keywords: 'pricing page fee', icon: <BadgeDollarSign size={15} strokeWidth={1.7} />, run: () => go('/pricing') },
+    { id: 'connect', label: 'Use your own Stripe sandbox', group: 'Do', keywords: 'connect keys sign in', icon: <KeyRound size={15} strokeWidth={1.7} />, run: () => setConnectOpen(true) },
+    { id: 'about', label: 'What is pricelab?', group: 'Do', keywords: 'about help judges', icon: <Info size={15} strokeWidth={1.7} />, run: () => setAboutOpen(true) },
+    { id: 'theme', label: `Switch theme to ${nextTheme}`, group: 'Do', keywords: 'dark light auto appearance', icon: <SunMoon size={15} strokeWidth={1.7} />, run: () => setTheme(nextTheme) },
+    {
+      id: 'start',
+      label: 'Show getting started',
+      group: 'Do',
+      keywords: 'checklist onboarding steps',
+      icon: <ListChecks size={15} strokeWidth={1.7} />,
+      run: () => {
+        try {
+          localStorage.setItem('pricelab-start', 'open')
+        } catch {
+          /* private mode */
+        }
+        setStartKey((k) => k + 1)
+      },
     },
   ]
 
@@ -198,10 +254,10 @@ export default function App() {
         setRail={setRail}
         drawer={drawer}
         setDrawer={setDrawer}
-        hood={hood}
-        setHood={setHood}
         theme={theme}
         setTheme={setTheme}
+        onPalette={() => setPalette(true)}
+        start={<GettingStarted key={startKey} state={state} path={path} go={go} connect={() => setConnectOpen(true)} />}
         onAbout={() => {
           setAboutOpen(true)
           setAboutBar(false)
@@ -232,7 +288,7 @@ export default function App() {
               <Eye size={15} strokeWidth={1.7} aria-hidden />
               <span>
                 <b>Demo data, view only.</b>{' '}
-                <span className="demo-why">tutorly is a made-up AI tutoring app in a Stripe sandbox. Bring your own sandbox to run the switch.</span>
+                <span className="demo-why">tutorly is a made-up AI tutoring app.</span>
               </span>
               <button className="btn" onClick={() => setConnectOpen(true)}>
                 Use your own Stripe sandbox
@@ -247,6 +303,7 @@ export default function App() {
       {mcp && <McpSheet onClose={() => setMcp(false)} toast={setToast} />}
       {aboutOpen && <About onClose={() => setAboutOpen(false)} go={go} />}
       {connectOpen && <Connect onClose={() => setConnectOpen(false)} />}
+      {palette && <Palette commands={commands} onClose={() => setPalette(false)} />}
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}
     </AppCtx.Provider>
   )

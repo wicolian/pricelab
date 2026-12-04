@@ -1,10 +1,12 @@
-import { useEffect, useRef } from 'react'
-import { Activity, Info, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Sun, X, type LucideIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, Info, Search, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, SlidersHorizontal, Sun, X, type LucideIcon } from 'lucide-react'
 import { Logo } from './ui'
 import { Mark as Brand } from './brand'
+import { MOD } from './Palette'
 
-export type Item = { path: string; label: string; icon?: LucideIcon; brand?: [string, string]; done?: boolean; onClick?: () => void }
-export type Group = { title: string; items: Item[] }
+export type Item = { path: string; label: string; icon?: LucideIcon; brand?: [string, string]; done?: boolean; onClick?: () => void; active?: boolean }
+/** a group with fold set starts closed, and opens by itself when the current page is in it */
+export type Group = { title: string; items: Item[]; fold?: boolean }
 export type Theme = 'auto' | 'light' | 'dark'
 
 export function AppMark() {
@@ -25,10 +27,10 @@ type Props = {
   setRail: (v: boolean) => void
   drawer: boolean
   setDrawer: (v: boolean) => void
-  hood: boolean
-  setHood: (v: boolean) => void
   theme: Theme
   setTheme: (t: Theme) => void
+  onPalette: () => void
+  start: ReactNode
   onAbout: () => void
   account: { connected: boolean; name?: string; mode: string; onClick: () => void }
 }
@@ -57,9 +59,26 @@ function Account({ account, compact }: { account: Props['account']; compact?: bo
 }
 
 /** the app's navigation: a sidebar on wide screens (it folds to an icon rail), a drawer behind a top bar on small ones */
+function readTools(): boolean {
+  try {
+    return localStorage.getItem('pricelab-tools') === 'open'
+  } catch {
+    return false
+  }
+}
+
 export default function Nav(p: Props) {
   const panel = useRef<HTMLElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
+  const [tools, setTools] = useState(readTools)
+  const toggleTools = () => {
+    setTools(!tools)
+    try {
+      localStorage.setItem('pricelab-tools', tools ? 'closed' : 'open')
+    } catch {
+      /* private mode */
+    }
+  }
 
   // the drawer: esc closes it, focus stays inside, focus goes back to the menu button
   useEffect(() => {
@@ -92,13 +111,15 @@ export default function Nav(p: Props) {
   }, [p.drawer]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const link = (it: Item) => {
-    const on = p.path === it.path
+    const on = it.active ?? p.path === it.path
     return (
       <a
         key={it.path + it.label}
         href={it.path}
         className={'side-link' + (on ? ' on' : '')}
-        aria-current={on ? 'page' : undefined}
+        aria-current={on && it.active === undefined ? 'page' : undefined}
+        aria-pressed={it.active}
+        role={it.active === undefined ? undefined : 'button'}
         title={p.rail ? it.label : undefined}
         onClick={(e) => {
           e.preventDefault()
@@ -127,6 +148,7 @@ export default function Nav(p: Props) {
 
   const cycle = () => p.setTheme(p.theme === 'auto' ? 'light' : p.theme === 'light' ? 'dark' : 'auto')
   const ThemeIcon = THEMES.find((t) => t.id === p.theme)?.icon ?? Monitor
+  const themeLabel = THEMES.find((t) => t.id === p.theme)?.label ?? 'Auto'
 
   return (
     <>
@@ -162,38 +184,52 @@ export default function Nav(p: Props) {
           </button>
         </div>
 
+        <button className="side-link side-search" onClick={() => { p.setDrawer(false); p.onPalette() }} title={p.rail ? `Search (${MOD} K)` : undefined} aria-keyshortcuts={MOD === 'Ctrl' ? 'Control+K' : 'Meta+K'}>
+          <span className="ico" aria-hidden>
+            <Search size={16} strokeWidth={1.6} />
+          </span>
+          <span className="t">Search</span>
+          <kbd className="t">{MOD} K</kbd>
+        </button>
+        <div className="side-start">{p.start}</div>
+
         <nav className="side-groups">
-          {p.groups.map((g) => (
-            <div key={g.title} className="side-group">
-              <div className="side-h">{g.title}</div>
-              {g.items.map(link)}
-            </div>
-          ))}
+          {p.groups.map((g) => {
+            if (!g.fold)
+              return (
+                <div key={g.title} className="side-group">
+                  <div className="side-h">{g.title}</div>
+                  {g.items.map(link)}
+                </div>
+              )
+            const open = tools || g.items.some((it) => it.path === p.path || it.active)
+            return (
+              <div key={g.title} className="side-group side-fold-group">
+                <button className="side-link side-fold-h" aria-expanded={open} onClick={toggleTools} title={p.rail ? g.title : undefined}>
+                  <span className="ico" aria-hidden>
+                    <SlidersHorizontal size={16} strokeWidth={1.6} />
+                  </span>
+                  <span className="t">{g.title}</span>
+                  <ChevronDown size={14} strokeWidth={1.7} className="chev" aria-hidden />
+                </button>
+                {open && <div className="side-fold-items">{g.items.map(link)}</div>}
+              </div>
+            )
+          })}
         </nav>
 
         <div className="side-foot">
-          <button className={'side-link' + (p.hood ? ' on' : '')} onClick={() => { p.setDrawer(false); p.setHood(!p.hood) }} aria-pressed={p.hood} title={p.rail ? 'Under the hood' : undefined}>
-            <span className="ico" aria-hidden>
-              <Activity size={16} strokeWidth={1.6} />
-            </span>
-            <span className="t">Under the hood</span>
-          </button>
           <button className="side-link" onClick={() => { p.setDrawer(false); p.onAbout() }} title={p.rail ? 'About pricelab' : undefined}>
             <span className="ico" aria-hidden>
               <Info size={16} strokeWidth={1.6} />
             </span>
             <span className="t">About</span>
           </button>
-          <div className="side-theme" role="group" aria-label="Theme">
-            {THEMES.map((t) => (
-              <button key={t.id} className={p.theme === t.id ? 'on' : ''} onClick={() => p.setTheme(t.id)} aria-pressed={p.theme === t.id} title={t.label}>
-                <t.icon size={13} strokeWidth={1.7} aria-hidden />
-                <span>{t.label}</span>
-              </button>
-            ))}
-          </div>
-          <button className="icon-btn side-theme-rail" onClick={cycle} aria-label={`Theme: ${p.theme}`} title={`Theme: ${p.theme}`}>
-            <ThemeIcon size={16} strokeWidth={1.6} />
+          <button className="side-link" onClick={cycle} aria-label={`Theme: ${themeLabel}. Change it`} title={p.rail ? `Theme: ${themeLabel}` : undefined}>
+            <span className="ico" aria-hidden>
+              <ThemeIcon size={16} strokeWidth={1.6} />
+            </span>
+            <span className="t">Theme: {themeLabel}</span>
           </button>
           <Account account={p.account} compact={p.rail} />
         </div>
