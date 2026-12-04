@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react'
 import { api, type PublicPricing } from '../api'
 import { useApp } from '../App'
+import { ProviderGroups, WORKS_WITH } from '../brand'
 import { ErrorBox, Skeleton, SubNav, usd, useLoad } from '../ui'
 
 /** the public pricing page: free to find the leak, a share of stripe revenue with a floor and a cap, and enterprise */
@@ -174,6 +175,18 @@ export default function Pricing() {
                 <b>{b}</b>
               </div>
             ))}
+          </div>
+        </div>
+
+        <div className="section">
+          <div className="section-h">
+            <div>
+              <h2>Works with</h2>
+              <p>Every plan reads the same providers. Costs come from your AI providers; prices and invoices stay in Stripe.</p>
+            </div>
+          </div>
+          <div className="card pad">
+            <ProviderGroups groups={WORKS_WITH} />
           </div>
         </div>
 

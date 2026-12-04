@@ -6,7 +6,7 @@ import { Check, Copy, KeyRound, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from './api'
-import { ago, ErrorBox, Skeleton, Spin, useLoad } from './ui'
+import { ago, ErrorBox, Skeleton, Spin, useLoad, Logo } from './ui'
 import { Tokens } from './Code'
 
 type Status = {
@@ -214,6 +214,7 @@ export default function McpSheet({ onClose, toast }: { onClose: () => void; toas
                 <div className="seg" role="tablist" aria-label="AI app">
                   {CLIENTS.map((c) => (
                     <button key={c.id} role="tab" aria-selected={client === c.id} className={client === c.id ? 'on' : ''} onClick={() => setClient(c.id)}>
+                      <Logo kind={c.id} sm />
                       {c.label}
                     </button>
                   ))}

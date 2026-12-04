@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { siStripe } from 'simple-icons'
+import { brandOf, Mark } from './brand'
 import { Lock, Plug } from 'lucide-react'
 
 export const usd = (cents: number, digits?: number) => {
@@ -26,52 +26,33 @@ export const ago = (t: number) => {
 export const flag = (cc: string) =>
   cc && cc.length === 2 ? String.fromCodePoint(...[...cc.toUpperCase()].map((c) => 127397 + c.charCodeAt(0))) : ''
 
-/** official marks: stripe (simple-icons), metronome and openai (their own site icons) */
 /** marks we do not ship a logo file for: the first letters of the name, plainly */
 const initials: Record<string, [string, string]> = {
-  anthropic: ['An', 'Anthropic'],
-  openrouter: ['OR', 'OpenRouter'],
-  vercel: ['AI', 'Vercel AI Gateway'],
-  vercel_ai_gateway: ['AI', 'Vercel AI Gateway'],
-  litellm: ['Li', 'LiteLLM'],
   bedrock: ['Br', 'AWS Bedrock'],
-  vertex: ['Vx', 'Google Vertex AI'],
 }
 
+/** a provider's official mark in a small tile (see brand.tsx for where each comes from) */
 export function Logo({ kind, sm }: { kind: string; sm?: boolean }) {
-  if (kind === 'openai') kind = 'ai'
   if (kind === 'providers')
     return (
       <span className={`logo-mark letter${sm ? ' sm' : ''}`} aria-label="AI providers" role="img">
         <Plug strokeWidth={1.6} />
       </span>
     )
-  if (initials[kind]) {
-    const [t, label] = initials[kind]
+  const [id, b] = brandOf(kind)
+  if (!b) {
+    const [t, label] = initials[kind] ?? [kind.slice(0, 2), kind]
     return (
       <span className={`logo-mark letter${sm ? ' sm' : ''}`} aria-label={label} role="img">
         {t}
       </span>
     )
   }
-  const cls = `logo-mark ${kind}${sm ? ' sm' : ''}`
-  if (kind === 'stripe')
-    return (
-      <span className={cls} aria-label="Stripe">
-        <svg viewBox="0 0 24 24" role="img">
-          <path d={siStripe.path} />
-        </svg>
-      </span>
-    )
-  if (kind === 'metronome')
-    return (
-      <span className={cls} aria-label="Metronome">
-        <img src="/brand/metronome.png" alt="" />
-      </span>
-    )
+  // stripe keeps its purple tile and openai its black one; the rest sit on the quiet inset tile
+  const tile = id === 'stripe' ? 'stripe' : id === 'openai' || id === 'chatgpt' || id === 'codex' ? 'ai' : id === 'metronome' ? 'metronome' : 'brand'
   return (
-    <span className={cls} aria-label="OpenAI">
-      <img src="/brand/openai.svg" alt="" style={{ filter: 'invert(1)' }} />
+    <span className={`logo-mark ${tile}${sm ? ' sm' : ''}`} title={b.name}>
+      <Mark kind={id} />
     </span>
   )
 }

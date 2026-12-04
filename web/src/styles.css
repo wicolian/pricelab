@@ -975,3 +975,27 @@ body { overflow-x: clip; }
 .guard-rules li{display:flex;flex-direction:column;gap:2px;font-size:13px;padding-left:12px;border-left:1px solid var(--hairline-2)}
 .guard-rules li span{color:var(--ink-3)}
 .tag svg{vertical-align:-1px;margin-right:3px}
+
+/* provider logo chips, grouped by what they do */
+.pgroups{display:grid;gap:16px}
+.pgroup-h{font-size:12px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--ink-3);margin-bottom:8px}
+.pgroup ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.pchip{display:flex;align-items:center;gap:8px;padding:6px 12px 6px 6px;border:1px solid var(--hairline-2);border-radius:999px;background:var(--sheet);font-size:14px}
+.pchip-mark{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--inset);color:var(--ink)}
+.pchip-mark svg,.pchip-mark img{width:15px;height:15px;object-fit:contain}
+.pchip-name{display:flex;flex-direction:column;line-height:1.2}
+.pchip-note{font-size:12px;color:var(--ink-3)}
+.pchip .status.sm{font-size:12px;margin-left:4px}
+.pgroups.compact .pchip{font-size:13px;padding:4px 10px 4px 4px}
+.pgroups.compact .pchip-mark{width:22px;height:22px}
+.pgroups.compact .pchip-mark svg,.pgroups.compact .pchip-mark img{width:13px;height:13px}
+.logo-mark.ai { color: #fff; }
+.logo-mark.brand { background: var(--inset); color: var(--ink); padding: 6px; }
+.logo-mark.brand.sm { padding: 4px; }
+.conn .logo-mark.brand, .src-row .logo-mark.brand { padding: 9px; }
+.snip-tabs button { display: inline-flex; align-items: center; gap: 8px; }
+.snip-tabs button .logo-mark.sm, .mcp-tabs button .logo-mark.sm { width: 18px; height: 18px; border-radius: 5px; padding: 3px; }
+.seg button { display: inline-flex; align-items: center; gap: 6px; } .seg button .logo-mark.sm { width: 18px; height: 18px; border-radius: 5px; padding: 3px; }
+.logo-mark[title="LiteLLM"], .pchip-mark:has(img[alt="LiteLLM"]) { background: #fff; }
+.mark-pair { display: inline-flex; align-items: center; gap: 4px; }
+.mark-pair svg, .mark-pair img { width: 14px; height: 14px; display: block; }
