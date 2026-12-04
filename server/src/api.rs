@@ -65,6 +65,8 @@ pub struct Ws {
     pub last_seen: std::sync::atomic::AtomicI64,
     /// the public demo's start-up step ("margin", "pricing", "replay"), empty when ready
     pub warm: Mutex<String>,
+    /// the last warm-up problem in a few words, so a broken demo says why
+    pub warm_error: Mutex<String>,
     /// signed in with Stripe: the connected account and which app it granted
     pub link: Option<(String, oauth::AppKind)>,
 }
@@ -137,6 +139,7 @@ pub async fn make_ws(
         visitor,
         last_seen: std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp()),
         warm: Default::default(),
+        warm_error: Default::default(),
         link,
     })
 }
@@ -304,6 +307,7 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
         "account": account_view(&app, &ws),
         "demo": is_demo(&app, &ws),
         "warming": ws.warm.lock().unwrap().clone(),
+        "warm_error": ws.warm_error.lock().unwrap().clone(),
         "mode": ws.st.key_mode(),
         "scope": ws.cfg.scope.as_ref().map(|(k, v)| format!("{k}={v}")),
         "llm": ws.cfg.llm_key.as_ref().map(|_| json!({"model": ws.cfg.llm_model, "base_url": ws.cfg.llm_base_url})),
@@ -1507,6 +1511,7 @@ pub async fn warm_up(ws: Arc<Ws>) {
             }
             Err(e) => {
                 tracing::error!("demo warm-up failed (try {attempt} of 3): {e:#}");
+                *ws.warm_error.lock().unwrap() = crate::pricing::short_err(&e);
                 tokio::time::sleep(std::time::Duration::from_secs(30 * attempt)).await;
             }
         }
@@ -1535,11 +1540,18 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
     step("context");
     let ctx = match ws.db.get::<Context>("pricing_context")? {
         Some(c) => c,
-        None => {
-            let c = context::demo(&ws.id, &ws.cfg, &ws.cfg.public_url).await?;
-            ws.db.put("pricing_context", &c)?;
-            c
-        }
+        // the context only sharpens the proposals: when it cannot be read, the demo goes on without it
+        None => match context::demo(&ws.id, &ws.cfg, &ws.cfg.public_url).await {
+            Ok(c) => {
+                ws.db.put("pricing_context", &c)?;
+                c
+            }
+            Err(e) => {
+                tracing::warn!("demo context skipped: {e:#}");
+                *ws.warm_error.lock().unwrap() = crate::pricing::short_err(&e);
+                Context::default()
+            }
+        },
     };
     step("pricing");
     let p = match ws.db.get::<Proposals>("proposals")?.filter(|p| p.with_context) {
@@ -2115,6 +2127,7 @@ fn owner_view(app: &App) -> anyhow::Result<Value> {
         "demo": true,
         "business": ws.cfg.scope.as_ref().map(|(_, v)| v.clone()),
         "warming": ws.warm.lock().unwrap().clone(),
+        "warm_error": ws.warm_error.lock().unwrap().clone(),
         "synced_at": snap.map(|s| s.synced_at),
         "last": last,
     }))
