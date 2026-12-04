@@ -6,6 +6,7 @@ import { api, type Analysis, type Proposals } from '../api'
 import { useApp } from '../App'
 import { Count, ErrorBox, n, pct, Skeleton, SubNav, usd, usdK } from '../ui'
 import { AGENT_PROMPT, BUSINESSES, fromCsv, toCsv, type Tables } from '../playground/data'
+import Code from '../Code'
 
 type Engine = typeof import('../playground/engine')
 type Checked = { analysis: Analysis; proposals: Proposals }
@@ -360,9 +361,7 @@ export default function Playground() {
 
         <details className="card pad" style={{ marginTop: 32 }}>
           <summary style={{ cursor: 'pointer', fontWeight: 600 }}>The CSV format, and the prompt Copy for agent gives you</summary>
-          <pre className="code" style={{ marginTop: 16 }}>
-            {AGENT_PROMPT}
-          </pre>
+          <Code code={AGENT_PROMPT} lang="text" label="prompt" style={{ marginTop: 16 }} />
         </details>
       </div>
     </>

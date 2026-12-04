@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { api, type WorkspaceInfo } from '../api'
 import { useApp } from '../App'
 import { ago, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, useLoad, usePoll } from '../ui'
+import Code from '../Code'
 
 type Seed = { status: string; lines: string[]; started_at: number }
 
@@ -273,10 +274,10 @@ export default function Workspace() {
                     </div>
                   ))}
                 </div>
-                <pre className="code" style={{ marginTop: 16 }}>{`# send real ai cost from your app (one row per call or per batch)
+                <Code lang="bash" label="command" style={{ marginTop: 16 }} code={`# send real ai cost from your app (one row per call or per batch)
 curl -X POST ${location.origin}/api/cost-events \\
   -H 'content-type: application/json'${data.ingest_token ? " \\\n  -H 'authorization: Bearer $PRICELAB_INGEST_TOKEN'" : ''} \\
-  -d '[{"id":"call_123","customer":"cus_...","feature":"${data.meters[0]?.event_name ?? 'your_meter'}","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":${Math.floor(Date.now() / 1000)}}]'`}</pre>
+  -d '[{"id":"call_123","customer":"cus_...","feature":"${data.meters[0]?.event_name ?? 'your_meter'}","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":${Math.floor(Date.now() / 1000)}}]'`} />
               </div>
             )}
           </>

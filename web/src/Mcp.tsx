@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from './api'
 import { ago, ErrorBox, Skeleton, Spin, useLoad } from './ui'
+import { Tokens } from './Code'
 
 type Status = {
   demo: boolean
@@ -40,7 +41,9 @@ function CopyLine({ text, label, toast, secret }: { text: string; label: string;
   const [done, setDone] = useState(false)
   return (
     <div className={'mcp-line' + (secret ? ' secret' : '')}>
-      <code>{text}</code>
+      <code className="code-tokens">
+        <Tokens code={text} />
+      </code>
       <button
         className="btn plain small"
         aria-label={`Copy ${label}`}

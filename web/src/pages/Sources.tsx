@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { api, type SourcesData, type SourcesReport, type SourceView } from '../api'
 import { useApp } from '../App'
 import { ago, DemoLock, Empty, ErrorBox, Logo, n, Skeleton, Spin, SubNav, useLoad } from '../ui'
+import Code, { CopyButton, Tokens } from '../Code'
 
 const INIT = 'npx github:wicolian/pricelab init'
 
@@ -211,7 +212,7 @@ function Snippets({ r }: { r: SourcesReport }) {
         ))}
       </div>
       <div className="snip-body">
-        <pre className="code">{s.code}</pre>
+        <Code code={s.code} lang="ts" label={`${s.title} code`} />
         <p className="sub">{s.note}</p>
       </div>
     </div>
@@ -415,12 +416,15 @@ export default function Sources() {
                   </div>
                   <div className="card pad cmd">
                     <Terminal size={16} strokeWidth={1.6} aria-hidden />
-                    <code>{INIT}</code>
+                    <code className="code-tokens">
+                      <Tokens code={INIT} lang="bash" />
+                    </code>
+                    <CopyButton text={INIT} label="command" />
                   </div>
                   {r.config && (
                     <details className="cfg">
                       <summary>pricelab.config.json from the last run</summary>
-                      <pre className="code">{r.config}</pre>
+                      <Code code={r.config} lang="json" label="config" />
                     </details>
                   )}
                 </div>

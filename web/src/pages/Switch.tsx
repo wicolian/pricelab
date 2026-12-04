@@ -4,6 +4,7 @@ import { useApp } from '../App'
 import { ArrowRightLeft, Check, ExternalLink, Info, Mail, ShieldCheck } from 'lucide-react'
 import EmailsSheet from '../Emails'
 import { Count, day, DemoLock, Empty, ErrorBox, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
+import Code from '../Code'
 
 const count = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
 
@@ -271,10 +272,10 @@ export default function Switch() {
                     <b>One thing for your app</b>
                   </div>
                   <p className="muted" style={{ margin: '0 0 12px' }}>From renewal, report credits to the new meter at the model's rates, or the credits price bills nothing.</p>
-                  <pre className="code">{`await stripe.billing.meterEvents.create({
+                  <Code lang="ts" label="code" code={`await stripe.billing.meterEvents.create({
   event_name: '${run.steps.find((s) => s.label === 'meter')?.detail.split(' ').pop() ?? 'credits'}',
   payload: { stripe_customer_id, value: credits },
-})`}</pre>
+})`} />
                 </div>
               )}
             </div>
