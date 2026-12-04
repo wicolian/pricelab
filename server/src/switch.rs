@@ -208,6 +208,9 @@ pub async fn run(
             }
         };
         let sched_id = s(&sched["id"]);
+        // guardrail: the new price waits for the first renewal at least 30 days away
+        let today = chrono::Utc::now().timestamp().clamp(c.period_end - 31 * 86_400, c.period_end);
+        let at = crate::guard::switch_at(c.period_end, today);
         let phase_start = sched["current_phase"]["start_date"]
             .as_i64()
             .or(sched["phases"][0]["start_date"].as_i64())
@@ -217,7 +220,7 @@ pub async fn run(
             .set("phases[0][items][0][price]", &c.price_id)
             .set("phases[0][items][0][quantity]", c.quantity.max(1))
             .set("phases[0][start_date]", phase_start)
-            .set("phases[0][end_date]", c.period_end)
+            .set("phases[0][end_date]", at)
             .set("phases[1][duration][interval]", "month")
             .set("phases[1][duration][interval_count]", 1)
             .set("phases[1][proration_behavior]", "none")
@@ -241,11 +244,16 @@ pub async fn run(
         log(
             &state,
             "schedule",
-            format!("{} moves to \"{}\" on renewal", c.name, tier.name),
+            format!(
+                "{} moves to \"{}\" on {}, after 30 days notice",
+                c.name,
+                tier.name,
+                chrono::DateTime::from_timestamp(at, 0).map(|d| d.format("%-d %b").to_string()).unwrap_or_default()
+            ),
             Some(sched_id.clone()),
             Some(st.dashboard_url(&format!("subscription_schedules/{sched_id}"))),
         );
-        state.lock().unwrap().schedules.push((c.id.clone(), sched_id, c.period_end));
+        state.lock().unwrap().schedules.push((c.id.clone(), sched_id, at));
         if let Some((old, projected, cap)) = ramp_for(replay.as_ref(), &model.id, c) {
             let usage_prices: Vec<String> = tier
                 .components
@@ -254,7 +262,7 @@ pub async fn run(
                 .filter(|(x, _)| x.kind == Kind::Usage)
                 .map(|(_, p)| p.clone())
                 .collect();
-            let grant = ramp_grant(&st, &c.id, projected - cap, &usage_prices, Some(c.period_end), &format!("{run_id}-ramp-{}", c.id)).await?;
+            let grant = ramp_grant(&st, &c.id, projected - cap, &usage_prices, Some(at), &format!("{run_id}-ramp-{}", c.id)).await?;
             log(
                 &state,
                 "guard rail",
