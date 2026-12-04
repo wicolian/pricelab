@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, type AppState } from './api'
-import { Activity, ArrowRightLeft, Building2, Eye, FlaskConical, History, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, Building2, Eye, FlaskConical, History, Info, NotebookPen, Plug, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
 import { Logo, Toast } from './ui'
 import Hood from './Hood'
 import Connect from './Connect'
@@ -15,6 +15,7 @@ import Finance from './pages/Finance'
 import Playground from './pages/Playground'
 import Sources from './pages/Sources'
 import Owner from './pages/Owner'
+import About, { AboutBanner, aboutSeen, markAboutSeen } from './About'
 
 type Ctx = {
   state: AppState | null
@@ -70,6 +71,8 @@ export default function App() {
   const [hood, setHood] = useState(readHood)
   // /connect opens the sheet (the stripe sign-in comes back there on an error)
   const [connectOpen, setConnectOpen] = useState(() => location.pathname === '/connect')
+  const [aboutOpen, setAboutOpen] = useState(false)
+  const [aboutBar, setAboutBar] = useState(() => !aboutSeen())
   const stepsRef = useRef<HTMLDivElement>(null)
   const [bar, setBar] = useState<{ x: number; w: number } | null>(null)
 
@@ -85,6 +88,10 @@ export default function App() {
     if (q.get('granted')) {
       setToast('Write access granted. You can run the switch now.')
       history.replaceState(null, '', location.pathname)
+    }
+    if (location.hash === '#about') {
+      setAboutOpen(true)
+      setAboutBar(false)
     }
     setPath(location.pathname)
   }, [])
@@ -124,6 +131,14 @@ export default function App() {
     const t = setTimeout(refresh, 2000)
     return () => clearTimeout(t)
   }, [state, refresh])
+
+  // first visit to the public demo: open the one-pager once
+  useEffect(() => {
+    if (state?.demo && !aboutSeen()) {
+      setAboutOpen(true)
+      setAboutBar(false)
+    }
+  }, [state?.demo])
 
   // the active-step underline slides between items
   useLayoutEffect(() => {
@@ -182,6 +197,20 @@ export default function App() {
             {nav('/playground', 'Playground', FlaskConical)}
             {nav('/finance', 'Finance', NotebookPen)}
             {nav('/bill', 'Bill', Receipt)}
+            <a
+              href="#about"
+              className={aboutOpen ? 'on-sheet' : ''}
+              onClick={(e) => {
+                e.preventDefault()
+                setAboutOpen(true)
+                setAboutBar(false)
+              }}
+              aria-label="About pricelab"
+              title="About pricelab"
+            >
+              <Info size={15} strokeWidth={1.6} aria-hidden />
+              <span className="t about-t">About</span>
+            </a>
             {bar && <span className="bar" style={{ width: bar.w, transform: `translateX(${bar.x}px)` }} />}
           </nav>
           <div className="gnav-right">
@@ -211,6 +240,18 @@ export default function App() {
         </div>
       </header>
       <main className={'main' + (hood ? ' shift' : '')}>
+        {aboutBar && (
+          <AboutBanner
+            onOpen={() => {
+              setAboutOpen(true)
+              setAboutBar(false)
+            }}
+            onDismiss={() => {
+              markAboutSeen()
+              setAboutBar(false)
+            }}
+          />
+        )}
         {state?.demo && (
           <div className="demo-bar" role="status">
             <div className="demo-bar-in">
@@ -228,6 +269,7 @@ export default function App() {
         {page}
       </main>
       <Hood open={hood} onClose={() => setHood(false)} />
+      {aboutOpen && <About onClose={() => setAboutOpen(false)} go={go} />}
       {connectOpen && <Connect onClose={() => setConnectOpen(false)} />}
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}
     </AppCtx.Provider>
