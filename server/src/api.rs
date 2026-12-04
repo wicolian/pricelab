@@ -3,7 +3,7 @@
 //! sheet. visitor keys live only in this process's memory, never on disk.
 
 use crate::{
-    alert, crash, emails, local, reset,
+    alert, crash, emails, invoice, local, reset,
     config::Config,
     context::{self, Context},
     db::{CostEvent, Db},
@@ -231,6 +231,12 @@ pub fn router(app: App) -> Router {
         .route("/api/switch", get(get_switch).post(start_switch))
         .route("/api/switch/plan", get(switch_plan))
         .route("/api/crash", get(get_crash).post(start_crash))
+        .route("/api/invoices", get(invoice_list))
+        .route("/api/invoices/{customer}", get(invoice_get))
+        .route("/api/invoices/{customer}/link", post(invoice_link))
+        .route("/api/invoices/{customer}/credit", post(invoice_credit))
+        .route("/api/i/{token}", get(public_invoice))
+        .route("/api/i/{token}/ask", post(public_ask))
         .route("/api/guardrails", get(guardrails))
         .route("/api/guardrails/try", post(guardrails_try))
         .route("/api/bill", get(bill))
@@ -624,6 +630,116 @@ async fn get_replay(W(ws): W) -> R<Replay> {
         }
     }
     Ok(Json(r))
+}
+
+fn customer_of(ws: &Ws, id: &str) -> Result<(Snapshot, sync::Customer), ApiError> {
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let c = snap.customers.iter().find(|c| c.id == id).cloned().ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such customer"))?;
+    Ok((snap, c))
+}
+
+fn company_of(app: &App, ws: &Ws, snap: &Snapshot) -> String {
+    if is_demo(app, ws) { ws.cfg.scope.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(|| "Your company".into()) } else { snap.account_name.clone() }
+}
+
+async fn invoice_list(W(ws): W) -> R<Value> {
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
+    let qs = invoice::questions(&ws.db, None);
+    let rows: Vec<Value> = snap
+        .customers
+        .iter()
+        .filter(|c| c.subscription_id.is_some() && matches!(c.sub_status.as_str(), "active" | "trialing" | "past_due"))
+        .map(|c| {
+            let open = qs.iter().filter(|q| q.customer == c.id && q.status == "open").count();
+            json!({"id": c.id, "name": c.name, "plan": c.plan_name, "mrr_cents": c.mrr_cents, "currency": c.currency, "period_end": c.period_end, "open_questions": open})
+        })
+        .collect();
+    Ok(Json(json!({"customers": rows, "open_questions": qs.iter().filter(|q| q.status == "open").count()})))
+}
+
+async fn build_preview(app: &App, ws: &Ws, id: &str) -> Result<invoice::Preview, ApiError> {
+    let (snap, c) = customer_of(ws, id)?;
+    let mut p = invoice::preview(&ws.st, &c).await.map_err(|e| bad(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    let demo = is_demo(app, ws);
+    let key = ws.cfg.llm_key.clone().filter(|_| !demo || emails::demo_budget());
+    invoice::explain(&mut p, &ws.id, &ws.cfg, key.as_deref(), &ws.db, &company_of(app, ws, &snap)).await;
+    p.questions = invoice::questions(&ws.db, Some(id));
+    p.link = ws.db.get::<String>(&format!("inv_link_for:{id}"))?;
+    Ok(p)
+}
+
+async fn invoice_get(State(app): State<App>, W(ws): W, Path(customer): Path<String>) -> R<invoice::Preview> {
+    Ok(Json(build_preview(&app, &ws, &customer).await?))
+}
+
+/// a private link for one customer's invoice page. the token is random and maps to this workspace and customer
+async fn invoice_link(State(app): State<App>, W(ws): W, Path(customer): Path<String>) -> R<Value> {
+    customer_of(&ws, &customer)?;
+    let key = format!("inv_link_for:{customer}");
+    let token = match ws.db.get::<String>(&key)? {
+        Some(t) => t,
+        None => {
+            let t = uuid::Uuid::new_v4().simple().to_string();
+            app.accounts.put(&format!("invlink:{t}"), &(ws.id.clone(), customer.clone()))?;
+            ws.db.put(&key, &t)?;
+            t
+        }
+    };
+    Ok(Json(json!({"token": token, "url": format!("{}/i/{token}", ws.cfg.public_url.trim_end_matches('/'))})))
+}
+
+#[derive(Deserialize)]
+struct CreditReq {
+    amount_cents: i64,
+    #[serde(default)]
+    reason: String,
+    question: Option<String>,
+}
+
+async fn invoice_credit(State(app): State<App>, W(ws): W, Path(customer): Path<String>, Json(req): Json<CreditReq>) -> R<invoice::Preview> {
+    writable(&app, &ws, "issue a credit")?;
+    let (_, c) = customer_of(&ws, &customer)?;
+    let cur = if c.currency.is_empty() { "usd".to_string() } else { c.currency.clone() };
+    invoice::credit(&ws.st, &ws.db, &c, req.amount_cents, &cur, &req.reason, req.question.as_deref())
+        .await
+        .map_err(|e| bad(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(build_preview(&app, &ws, &customer).await?))
+}
+
+fn link_target(app: &App, token: &str) -> Result<(Arc<Ws>, String), ApiError> {
+    let (ws_id, customer): (String, String) =
+        app.accounts.get(&format!("invlink:{token}"))?.ok_or_else(|| bad(StatusCode::NOT_FOUND, "This invoice link is not valid any more"))?;
+    let ws = app.get(&ws_id).ok_or_else(|| bad(StatusCode::NOT_FOUND, "This invoice link is not valid any more"))?;
+    Ok((ws, customer))
+}
+
+/// the customer's page: their next invoice and their questions, nothing else of the account
+async fn public_invoice(State(app): State<App>, Path(token): Path<String>) -> R<Value> {
+    let (ws, customer) = link_target(&app, &token)?;
+    let p = build_preview(&app, &ws, &customer).await?;
+    let (snap, _) = customer_of(&ws, &customer)?;
+    Ok(Json(json!({
+        "company": company_of(&app, &ws, &snap),
+        "name": p.name, "plan": p.plan, "currency": p.currency, "bills_at": p.bills_at,
+        "period_start": p.period_start, "period_end": p.period_end,
+        "lines": p.lines, "subtotal": p.subtotal, "discount": p.discount, "tax": p.tax, "total": p.total,
+        "explain_source": p.explain_source,
+        "questions": p.questions.iter().map(|q| json!({"line": q.line, "text": q.text, "at": q.at, "status": q.status, "reply": q.reply})).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct AskReq {
+    line_key: String,
+    text: String,
+}
+
+async fn public_ask(State(app): State<App>, Path(token): Path<String>, Json(req): Json<AskReq>) -> R<Value> {
+    let (ws, customer) = link_target(&app, &token)?;
+    let p = build_preview(&app, &ws, &customer).await?;
+    let line = p.lines.iter().find(|l| l.key == req.line_key).map(|l| l.description.clone()).unwrap_or_else(|| "The whole invoice".into());
+    let q = invoice::ask(&ws.db, &customer, &req.line_key, &line, &req.text).map_err(|e| bad(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true, "question": {"line": q.line, "text": q.text, "at": q.at, "status": q.status}})))
 }
 
 async fn get_crash(W(ws): W) -> R<crash::Run> {

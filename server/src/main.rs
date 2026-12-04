@@ -9,6 +9,7 @@ mod emails;
 mod explain;
 mod fetch;
 mod init;
+mod invoice;
 mod licence;
 mod llm;
 mod local;

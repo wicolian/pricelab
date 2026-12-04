@@ -515,3 +515,28 @@ export type Crash = {
   metered: string | null
   error: string | null
 }
+
+export type InvLine = { key: string; description: string; amount: number; quantity: number; period_start: number; period_end: number; kind: string; explain: string }
+export type InvQuestion = { id: string; customer: string; line_key: string; line: string; text: string; at: number; status: 'open' | 'credited'; credit_cents: number; credit_id: string | null; reply: string | null }
+export type InvPreview = {
+  customer: string
+  name: string
+  plan: string
+  currency: string
+  period_start: number
+  period_end: number
+  bills_at: number
+  lines: InvLine[]
+  subtotal: number
+  discount: number
+  tax: number
+  total: number
+  explain_source: string
+  questions: InvQuestion[]
+  link: string | null
+}
+export type InvCustomer = { id: string; name: string; plan: string; mrr_cents: number; currency: string; period_end: number; open_questions: number }
+export type PublicInvoice = Omit<InvPreview, 'customer' | 'questions' | 'link'> & {
+  company: string
+  questions: { line: string; text: string; at: number; status: string; reply: string | null }[]
+}
