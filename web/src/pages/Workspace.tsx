@@ -49,7 +49,7 @@ export default function Workspace() {
   if (!state?.connected)
     return (
       <>
-        <SubNav title="Workspace" />
+        <SubNav title="Connections" />
         <div className="page enter">
           <Empty title="Connect a Stripe sandbox to start" action={<button className="btn primary big" onClick={connect}>Connect Stripe</button>}>
             Paste a sandbox secret key. pricelab imports your products, prices, meters, customers and invoices. Add Metronome and an OpenAI key if you have them.
@@ -84,7 +84,7 @@ export default function Workspace() {
   const empty = data && data.catalogue.length === 0 && !data.customers
   return (
     <>
-      <SubNav title="Workspace">
+      <SubNav title="Connections">
         {data?.synced_at ? (
           <button className="btn primary" onClick={() => go('/')}>
             See margin

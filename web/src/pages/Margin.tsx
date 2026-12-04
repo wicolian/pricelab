@@ -1,10 +1,10 @@
-import { ArrowRight, Bell, Cpu, MessageSquare, Percent, Receipt, RefreshCw, UserX } from 'lucide-react'
+import { ArrowRight, Bell, Cpu, MessageSquare, Percent, Receipt, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
 import AlertSheet from '../Alert'
 import McpSheet from '../Mcp'
-import { ago, Count, DemoLock, Empty, ErrorBox, flag, Logo, MarginBar, MenuItem, More, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
+import { ago, Count, DemoLock, Empty, ErrorBox, flag, Fold, Logo, MarginBar, MenuItem, More, pct, Skeleton, Spin, SubNav, usd, usdK, useLoad } from '../ui'
 
 /** lower-case the first word for use mid-sentence, but keep acronyms like AI */
 const lowerFirst = (t: string) => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t)
@@ -190,7 +190,7 @@ export default function Margin() {
           </div>
         )}
 
-        <div className="figures">
+        <div className="figures three">
           <div className="card figure">
             <div className="label"><Receipt size={14} strokeWidth={1.7} /> Billed, 90 days</div>
             <div className="value">
@@ -211,14 +211,6 @@ export default function Margin() {
               <Count value={t.margin_pct} format={(v) => pct(v)} />
             </div>
             <div className="note">Software usually runs 70 to 80%</div>
-          </div>
-          <div className="card figure">
-            <div className="label"><UserX size={14} strokeWidth={1.7} /> Losing money</div>
-            <div className={'value' + (t.loss_customers ? ' loss' : '')}>
-              <Count value={t.loss_customers} format={(v) => String(Math.round(v))} />
-              <span className="faint" style={{ fontSize: 20, fontWeight: 400 }}> of {t.customers}</span>
-            </div>
-            <div className="note">{t.failed_payments} failed payments too</div>
           </div>
         </div>
 
@@ -295,13 +287,7 @@ export default function Margin() {
             </table>
           </div>
         </div>
-        <div className="section">
-          <div className="section-h">
-            <div>
-              <h2>Where the AI cost goes</h2>
-              <p>By feature, plan and model. Red is AI spent on customers who lose you money.</p>
-            </div>
-          </div>
+        <Fold title="Where the AI cost goes" hint="By feature, plan and model. Red is AI spent on customers who lose you money.">
           <div className="grid-2">
             <div className="card rows">
               {a.by_feature.map((f, i) => (
@@ -369,7 +355,7 @@ export default function Margin() {
               )}
             </div>
           </div>
-        </div>
+        </Fold>
 
       </div>
     </>

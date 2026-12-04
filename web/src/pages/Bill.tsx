@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ExternalLink, Receipt } from 'lucide-react'
 import { api, type Bill as BillT } from '../api'
 import { useApp } from '../App'
-import { day, DemoLock, ErrorBox, Skeleton, Spin, SubNav, usd, useLoad } from '../ui'
+import { day, DemoLock, ErrorBox, Fold, Skeleton, Spin, SubNav, usd, useLoad } from '../ui'
 
 /** an amount in the invoice's own currency */
 export const money = (cents: number, currency = 'usd') =>
@@ -137,29 +137,7 @@ export default function Bill() {
           </div>
         </div>
 
-        <div className="card pad" style={{ marginTop: 24 }}>
-          <div className="share-scale" aria-label={`Fee scale from ${usd(t.floor_cents, 0)} to ${usd(t.cap_cents, 0)}`}>
-            <div className="share-track">
-              <div className="share-fill" style={{ width: `${at * 100}%` }} />
-              {r && <div className="share-dot" style={{ left: `${at * 100}%` }} title={usd(r.cents)} />}
-            </div>
-            <div className="share-ticks">
-              <span>
-                Up to {usd(t.floor_revenue_cents, 0)} revenue
-                <b>{usd(t.floor_cents, 0)} flat</b>
-              </span>
-              <span className="r">
-                {usd(t.cap_revenue_cents, 0)} and above
-                <b>{usd(t.cap_cents, 0)} cap</b>
-              </span>
-            </div>
-          </div>
-          <p className="sub" style={{ margin: '16px 0 0' }}>
-            Between the two, {t.pct}% of each dollar. Your own pricelab invoices are not counted as revenue.
-          </p>
-        </div>
-
-        <div className="grid-2" style={{ marginTop: 24 }}>
+        <div style={{ marginTop: 24 }}>
           <div className="card pad">
             <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>
               Payment{' '}
@@ -202,13 +180,17 @@ export default function Bill() {
               </>
             )}
           </div>
+        </div>
+
+        <Fold
+          title="Month end"
+          hint="Send the month to the Stripe meter, then close it. In a sandbox a test clock moves past the month end."
+          open={!!b.state?.has_card && !paid.length && !b.demo}
+        >
           <div className="card pad">
-            <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>This month</h3>
-            <p className="muted" style={{ margin: '8px 0 20px' }}>
-              {b.state?.has_card
-                ? 'Send the month to the Stripe meter, then close it. In a sandbox a test clock moves past the month end.'
-                : 'Once the plan is on, the month goes to a Stripe meter and Stripe makes the invoice.'}
-              {' '}Tax: {b.tax ? 'Stripe Tax adds it.' : 'not added, Stripe Tax is off on this account.'}
+            <p className="muted" style={{ margin: '0 0 20px' }}>
+              {b.state?.has_card ? '' : 'Start the plan first. '}
+              Tax: {b.tax ? 'Stripe Tax adds it.' : 'not added, Stripe Tax is off on this account.'}
             </p>
             {b.state && !b.demo && (
               <div className="chips">
@@ -231,7 +213,32 @@ export default function Bill() {
               </div>
             )}
           </div>
+        </Fold>
+
+        <Fold title="How the fee is counted" hint={`${t.pct}% of each dollar between the floor and the cap.`}>
+        <div className="card pad">
+          <div className="share-scale" aria-label={`Fee scale from ${usd(t.floor_cents, 0)} to ${usd(t.cap_cents, 0)}`}>
+            <div className="share-track">
+              <div className="share-fill" style={{ width: `${at * 100}%` }} />
+              {r && <div className="share-dot" style={{ left: `${at * 100}%` }} title={usd(r.cents)} />}
+            </div>
+            <div className="share-ticks">
+              <span>
+                Up to {usd(t.floor_revenue_cents, 0)} revenue
+                <b>{usd(t.floor_cents, 0)} flat</b>
+              </span>
+              <span className="r">
+                {usd(t.cap_revenue_cents, 0)} and above
+                <b>{usd(t.cap_cents, 0)} cap</b>
+              </span>
+            </div>
+          </div>
+          <p className="sub" style={{ margin: '16px 0 0' }}>
+            Between the two, {t.pct}% of each dollar. Your own pricelab invoices are not counted as revenue.
+          </p>
         </div>
+
+        </Fold>
 
         <div className="section">
           <div className="section-h">

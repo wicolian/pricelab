@@ -8,7 +8,7 @@ import { ErrorBox, Skeleton, SubNav, usd, useLoad } from '../ui'
 export default function Pricing() {
   const { go, connect } = useApp()
   const { data, error, loading, reload } = useLoad(() => api<PublicPricing>('/api/pricing'))
-  const nav = <SubNav title="Pricing" />
+  const nav = <SubNav title="Plans" />
   if (loading)
     return (
       <>

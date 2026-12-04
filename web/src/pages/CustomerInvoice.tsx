@@ -1,4 +1,4 @@
-import { Check, MessageCircleQuestion, Sparkles } from 'lucide-react'
+import { Check, MessageCircleQuestion } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, type PublicInvoice } from '../api'
 import { KIND, longDay, money, span, Totals } from '../invoice-ui'
@@ -78,7 +78,7 @@ export default function CustomerInvoice({ token }: { token: string }) {
         <h1>Your next invoice</h1>
         <p className="cinv-total">{money(d.total, d.currency)}</p>
         <p className="muted">
-          {d.name}, {d.plan}. It is charged on {longDay(d.bills_at)}. Something looks wrong? Ask about the line before then.
+          {d.name}, {d.plan}. Charged on {longDay(d.bills_at)}. Something looks wrong? Ask about that line before then.
         </p>
       </header>
 
@@ -95,10 +95,7 @@ export default function CustomerInvoice({ token }: { token: string }) {
                   </span>
                   <span className="inv-amt-v">{money(l.amount, d.currency)}</span>
                 </div>
-                <p className="inv-explain">
-                  <Sparkles size={12} strokeWidth={1.8} aria-hidden />
-                  {l.explain}
-                </p>
+                <p className="inv-explain">{l.explain}</p>
                 {span(l) && <p className="inv-span">{span(l)}</p>}
                 {l.amount > 0 &&
                   (open ? (
@@ -138,7 +135,6 @@ export default function CustomerInvoice({ token }: { token: string }) {
           })}
         </ul>
         <Totals {...d} />
-        <p className="inv-source">Amounts come from Stripe. Line notes: {d.explain_source.charAt(0).toLowerCase() + d.explain_source.slice(1)}.</p>
       </section>
 
       {d.questions.length > 0 && (
@@ -164,7 +160,6 @@ export default function CustomerInvoice({ token }: { token: string }) {
           </ul>
         </section>
       )}
-      <footer className="cinv-foot muted">Invoice preview by pricelab, with Stripe</footer>
     </main>
   )
 }

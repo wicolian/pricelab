@@ -281,7 +281,7 @@ export default function Sources() {
   if (!state?.connected)
     return (
       <>
-        <SubNav title="Data sources" />
+        <SubNav title="AI cost sources" />
         <div className="page enter">
           <Empty title="Connect a Stripe sandbox first" action={<button className="btn primary big" onClick={connect}>Connect Stripe</button>}>
             Data sources ties your AI provider cost to Stripe customers, so pricelab needs the customers first.
@@ -303,7 +303,7 @@ export default function Sources() {
 
   return (
     <>
-      <SubNav title="Data sources">
+      <SubNav title="AI cost sources">
         {r && r.coverage.total_micros > 0 && (
           <button className="btn primary" onClick={() => go('/')}>
             See margin

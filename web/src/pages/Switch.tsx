@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError, type AnalysisResponse, type AuthStatus, type Proposals, type Replay, type SwitchRun } from '../api'
 import { useApp } from '../App'
-import { ArrowRightLeft, Check, ExternalLink, Info, Lock, Mail, ShieldCheck } from 'lucide-react'
+import { ArrowRightLeft, Check, ClipboardCheck, ExternalLink, Info, Lock, Mail, ShieldCheck } from 'lucide-react'
 import EmailsSheet from '../Emails'
-import { Count, day, DemoLock, Empty, ErrorBox, Fold, Logo, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
+import { Count, day, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
 import Code from '../Code'
 
 const count = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
@@ -115,6 +115,11 @@ export default function Switch() {
           Plan another switch
         </button>
       )}
+      <More>
+        <MenuItem icon={ClipboardCheck} onClick={() => go('/crash')}>
+          Crash test the billing first
+        </MenuItem>
+      </More>
     </SubNav>
   )
 
@@ -369,6 +374,13 @@ export default function Switch() {
                 </li>
               ))}
             </ul>
+            <p className="sub" style={{ margin: '16px 0 0' }}>
+              Want proof on Stripe first?{' '}
+              <a className="link" href="/crash" onClick={(e) => { e.preventDefault(); go('/crash') }}>
+                Run a crash test
+              </a>
+              : six test customers live three months on Stripe test clocks.
+            </p>
           </Fold>
         )}
 
