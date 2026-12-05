@@ -110,6 +110,11 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
         parts.extensions.insert(authorized);
         return next.run(Request::from_parts(parts, body)).await;
     };
+    // kept keys live in a SQLite table: on postgres they would be one server's memory, so a retry
+    // on another server would run the write twice. refused rather than half kept
+    if app.gov.pg().is_some() {
+        return V1Error::new(StatusCode::NOT_IMPLEMENTED, Code::Unavailable, "Idempotency-Key is kept in SQLite only today, and this server runs on Postgres. Send the write without it").into_response();
+    }
     let Ok(bytes) = to_bytes(body, MAX_BODY).await else {
         return V1Error::new(StatusCode::PAYLOAD_TOO_LARGE, Code::PayloadTooLarge, "The request body is over 1 MiB").into_response();
     };

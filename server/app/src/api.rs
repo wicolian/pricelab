@@ -2848,6 +2848,10 @@ async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Exte
         if needs_role && !role.is_some_and(|r| v1::scope_roles(*s).has(r)) {
             return Err(refusal(StatusCode::FORBIDDEN, "forbidden_role", format!("Only {who} can make a key with {}", s.as_str())));
         }
+        // who made such a key is kept in a SQLite table: on postgres it would live in one server's memory
+        if needs_role && app.gov.pg().is_some() {
+            return Err(refusal(StatusCode::NOT_IMPLEMENTED, "unavailable", format!("A key with {} needs its maker kept, which is SQLite only today, and this server runs on Postgres", s.as_str())));
+        }
     }
     let env = ws_env(&ws);
     if let Some(asked) = req.environment.as_deref() {

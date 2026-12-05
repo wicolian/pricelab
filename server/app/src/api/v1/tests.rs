@@ -413,7 +413,7 @@ async fn an_owner_cannot_be_the_second_pair_of_eyes_with_their_own_key() {
     let (s, b) = send(confirm(&fx, &id, Some(&own_key), &confirmation, "k1")).await;
     assert_eq!((s, code(&b)), (Http::FORBIDDEN, "second_approver_needed"), "a key is the person who made it");
     // a key made before pricelab kept its maker never counts as a second person either
-    let unknown = fx.app.keys.create(&crate::keys::WorkspaceId::new(&fx.b.id), crate::keys::Environment::Test, &[crate::keys::Scope::SwitchApprove], "old", 1).unwrap().0;
+    let unknown = fx.app.keys.create(&crate::keys::WorkspaceId::new(&fx.b.id), crate::keys::Environment::Test, &super::super::ws_account(&fx.b), false, &[crate::keys::Scope::SwitchApprove], "old", 1).unwrap().0;
     let (s, b) = send(confirm(&fx, &id, Some(&unknown), &confirmation, "k2")).await;
     assert_eq!((s, code(&b)), (Http::FORBIDDEN, "second_approver_needed"));
     // the other admin can
@@ -1179,4 +1179,38 @@ async fn round_three_a29_reports_ineligible_customers_and_refuses_an_all_past_du
     }
     assert!(refused["confirmation_id"].is_null());
     assert!(stripe.mutations.lock().unwrap().is_empty());
+}
+
+/// on postgres the stores that are SQLite tables today (switch proposals, webhooks, key makers,
+/// kept idempotency answers) are refused with a clear answer, never kept in one server's memory
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_postgres_the_sqlite_only_v1_stores_are_refused() {
+    let Some(pg) = crate::platform::pg_tests::app_pool().await else { return };
+    let mut fx = Fx::start(Opts::default()).await;
+    fx.app.gov = crate::platform::Gov::postgres(pg);
+    fx.base = fixture::serve(fx.app.clone()).await;
+    let put_flag = |name: &str| fx.req(M::PUT, &format!("/api/flags/{name}"), None).header("cookie", fx.cookie()).json(&json!({"on": true}));
+
+    // a flag whose store is SQLite only cannot be turned on, and reads off even when a row says on
+    let (s, b) = send(put_flag("approvals")).await;
+    assert_eq!(s, Http::NOT_IMPLEMENTED, "{b}");
+    flag(&fx, Flag::WebhooksOut).await;
+    assert!(!fx.app.gov.flag_on(Flag::WebhooksOut, &fx.b.id).await, "off on postgres whatever the row says");
+    // a flag with nothing in SQLite still turns on
+    let (s, b) = send(put_flag("what_if")).await;
+    assert_eq!(s, Http::OK, "{b}");
+    assert_eq!(b["flags"]["what_if"], json!(true));
+
+    // a key with a write scope needs its maker kept: refused. a read key is still made
+    let (s, b) = send(fx.req(M::POST, "/api/keys", None).header("cookie", fx.cookie()).json(&json!({"scopes": ["write"]}))).await;
+    assert_eq!((s, b["code"].as_str()), (Http::NOT_IMPLEMENTED, Some("unavailable")), "{b}");
+    let (s, b) = send(fx.req(M::POST, "/api/keys", None).header("cookie", fx.cookie()).json(&json!({"scopes": ["read"]}))).await;
+    assert_eq!(s, Http::OK, "{b}");
+
+    // a /v1 write with an Idempotency-Key is refused; without one it reaches the handler
+    let sync = || fx.req(M::POST, "/v1/sync", None).header("cookie", fx.cookie());
+    let (s, b) = send(sync().header("idempotency-key", "pg-1")).await;
+    assert_eq!((s, code(&b)), (Http::NOT_IMPLEMENTED, "unavailable"));
+    let (s, b) = send(sync()).await;
+    assert_ne!(s, Http::NOT_IMPLEMENTED, "{b}");
 }

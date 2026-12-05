@@ -237,7 +237,7 @@ fn receipt(ws: &super::Ws, run_id: &Option<String>) -> Option<Receipt> {
         Some(r) if &r.id == id => r,
         _ => ws.db.get::<crate::switch::Run>("switch_run").ok().flatten().filter(|r| &r.id == id)?,
     };
-    let mask = |text: &str| text.replace(&ws.id, &super::workspace_handle(&ws.id));
+    let mask = |text: &str| text.replace(&ws.id, &crate::platform::handle(&ws.id));
     Some(Receipt {
         status: run.status.clone(),
         steps: run.steps.iter().map(|s| ReceiptStep { at: super::rfc3339(s.at), label: s.label.clone(), detail: mask(&s.detail), object: s.object.as_deref().map(mask), ok: s.ok }).collect(),
@@ -271,13 +271,13 @@ fn out(ws: &super::Ws, s: &Stored, confirmation: Option<String>) -> SwitchOut {
         diff: s.diff.clone(),
         created_at: super::rfc3339(s.created_at),
         expires_at: super::rfc3339(s.expires_at),
-        proposed_by: s.proposed_by.replace(&format!("session:{}", ws.id), &format!("session:{}", super::workspace_handle(&ws.id))),
-        confirmed_by: s.confirmed_by.as_ref().map(|actor| actor.replace(&format!("session:{}", ws.id), &format!("session:{}", super::workspace_handle(&ws.id)))),
+        proposed_by: s.proposed_by.replace(&format!("session:{}", ws.id), &format!("session:{}", crate::platform::handle(&ws.id))),
+        confirmed_by: s.confirmed_by.as_ref().map(|actor| actor.replace(&format!("session:{}", ws.id), &format!("session:{}", crate::platform::handle(&ws.id)))),
         confirmed_at: s.confirmed_at.and_then(super::rfc3339),
         self_approved: s.self_approved,
         confirmation_id: confirmation,
         receipt,
-        note: s.note.as_ref().map(|note| note.replace(&ws.id, &super::workspace_handle(&ws.id))),
+        note: s.note.as_ref().map(|note| note.replace(&ws.id, &crate::platform::handle(&ws.id))),
         next,
     }
 }
@@ -567,7 +567,8 @@ pub(in crate::api) async fn authorize_dispatch(app: &App, ws: &std::sync::Arc<su
             return Err(forbidden());
         }
     }
-    if !app.get(&ws.id).is_some_and(|current| std::sync::Arc::ptr_eq(&current, ws)) {
+    // the platform's closed check: a workspace closed meanwhile (here or on another server) is not served
+    if !super::super::served(app, &ws.id)?.is_some_and(|current| std::sync::Arc::ptr_eq(&current, ws)) {
         return Err(V1Error::not_found("This workspace connection changed. Connect again"));
     }
     Ok(())
@@ -598,7 +599,7 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
     // four eyes compares people, not credentials: a key counts as whoever made it, and a key
     // whose maker is not known never counts as a second person
     let same_person = match (&who.person, &s.proposed_person) {
-        (Some(a), Some(b)) => a == b || (b == &format!("session:{}", ws.id) && a == &format!("session:{}", super::workspace_handle(&ws.id))),
+        (Some(a), Some(b)) => a == b || (b == &format!("session:{}", ws.id) && a == &format!("session:{}", crate::platform::handle(&ws.id))),
         _ => true,
     };
     if same_person && approvers(app, ws).await > 1 {

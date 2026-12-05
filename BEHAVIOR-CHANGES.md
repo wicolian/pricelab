@@ -2,6 +2,20 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## public api on the platform layer (restack)
+
+The public api now sits on the platform layer (roles, Postgres, export and delete, the closed check).
+
+- **On Postgres, what the public api keeps in SQLite tables is refused, not held in one server's memory.** The switch proposals and claims, webhook endpoints and deliveries, the record of who made each api key, and kept Idempotency-Key answers live in SQLite tables. With `PRICELAB_DATABASE_URL` set:
+  - the `approvals`, `webhooks_out` and `mcp_write` flags read off, whatever a stored row says, and `PUT /api/flags/{flag}` to turn one on answers `501` with the reason;
+  - a key with `write`, `switch:write`, `switch:approve`, `webhooks:write` or `quote:write` is refused at creation (`501 unavailable`). Keys with `read`, `ontology:read`, `policy:read` and `ingest:write` are made as before;
+  - a `/v1` write that sends `Idempotency-Key` answers `501 unavailable`; the same write without the header runs. The routes that require the header are behind `approvals`, so they stay off;
+  - the server logs this once at start. Postgres versions of these stores are a follow-up.
+- On SQLite nothing changes from the api layer. The api layer's restart recovery (signed-in workspaces keep their database and an unfinished switch is marked interrupted) runs on SQLite only; on Postgres the server removes nothing at start, as the platform layer does.
+- Answers, receipts, webhook payloads and audit views name a workspace by the platform's handle (`wsh_` and 24 hex characters, the same value as before). A key made in a browser session records its maker as that session.
+- An api key on a browser route keeps the platform layer's `key_not_allowed` message. An `Authorization` header that cannot be read answers `400` on `/v1` too.
+- A switch confirmation checks the platform's closed record before it runs: a workspace closed meanwhile answers `404 not_found`.
+
 ## public api review fixes, round 2
 
 - Idempotent writes recheck the credential, role, workspace and feature flags after reading the body and before looking up a cached response. HTTP and MCP switch confirmations recheck the approver and any delegated key's maker after the final Stripe reads.
