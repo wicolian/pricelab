@@ -2,7 +2,7 @@
 
 Report what each AI call costs, per Stripe customer, to [pricelab](https://github.com/wicolian/pricelab). Ask pricelab before a call runs whether it should go ahead for that customer. Wraps the OpenAI and Anthropic clients, sync and async.
 
-It never breaks your app. If pricelab is down, slow, refuses the key or is not configured, the call goes ahead on the model you asked for, and the sdk says so once a minute in your log.
+The model guard fails open. If pricelab is down, slow, refuses the key or is unconfigured, the call goes ahead on the requested model.
 
 No dependencies of its own. Not published yet. Until it is, build it from this repo: `cd sdk/python && uv build`, then `pip install dist/pricelab-0.1.0-py3-none-any.whl`. Python 3.10 or newer.
 
@@ -69,6 +69,28 @@ The rule lives on the server and is off by default (every answer is `allow`). An
 
 You can ask directly: `pl.check("cus_123", "gpt-6-luna")` returns `{"decision": ..., "model": ..., "losing": ...}`.
 
+## Sandbox quotes and receipts
+
+```python
+import pricelab
+
+sandbox = pricelab.Client(server_url, api_key=scoped_key)
+quote = sandbox.quote({"feature": "app_events", "expected_cost_micros": 20_001}, quote_key)
+receipt = sandbox.record_paid(
+    {
+        "quote_id": quote["id"],
+        "payment_reference": test_reference,
+        "amount_cents": quote["price"]["price_cents"],
+        "currency": quote["price"]["currency"],
+    },
+    receipt_key,
+)
+```
+
+Use a sandbox workspace with `agent_quote` enabled, SQLite storage and a `quote:write` API key or an authorized workspace member. Supply an event from that workspace's pricing ontology and the expected cost in USD millionths. The API returns the price. Use a unique reference starting with `test_` and keep each key and the receipt reference stable if you retry the same request. Non-success responses raise `pricelab.PaymentApiError` with an HTTP status. These methods record simulated receipts.
+
+Quote and receipt methods use the `/v1` API. AUDR ingest and the guard continue to use `/api/audr` and `/api/harness/check`.
+
 ## Async
 
 ```python
@@ -80,7 +102,7 @@ with pl.customer("cus_123"):               # works in asyncio and in threads (co
 await pl.flush()
 ```
 
-`AsyncClient` has `check`, `decide`, `flush` and `send_records` as coroutines. The guard check runs in a thread, so it never blocks your event loop. A sync `Client` can wrap an async client too.
+`AsyncClient` has `check`, `decide`, `flush`, `send_records`, `quote` and `record_paid` as coroutines. Network requests run in a thread. A sync `Client` can wrap an async client too.
 
 ## One task, many calls
 

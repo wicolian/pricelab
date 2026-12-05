@@ -17,12 +17,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
+from ._payments import PaidReceipt, PaidRequest, PaymentApiError, Quote, QuoteRequest
 from ._routes import endpoint
 from ._audr import (
     LIMIT_ACCOUNT,
@@ -139,6 +140,11 @@ def _category(e: BaseException) -> str:
     return "timeout" if isinstance(e, (TimeoutError, socket.timeout)) or isinstance(getattr(e, "reason", None), (TimeoutError, socket.timeout)) else "network error"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
 def _env(name: str) -> str | None:
     v = os.environ.get(name)
     return v if v else None
@@ -177,6 +183,7 @@ class _Options:
     price: Callable[[str, dict[str, int]], float | None] | None
     warn: Callable[[str], None] | None
     opener: Callable[..., Any]
+    payment_opener: Callable[..., Any]
     _warned: dict[str, float] = field(default_factory=dict)
 
 
@@ -230,6 +237,7 @@ class Client:
             price=price,
             warn=warn,
             opener=opener or urllib.request.urlopen,
+            payment_opener=opener or urllib.request.build_opener(_NoRedirect()).open,
         )
         self._queue: list[dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -260,14 +268,19 @@ class Client:
         except Exception:
             pass  # a broken logger must not break the app either
 
-    def _request(self, route: str, body: bytes, content_type: str, timeout: float) -> tuple[int, bytes]:
+    def _request(
+        self, route: str, body: bytes, content_type: str, timeout: float, *, key: str | None = None
+    ) -> tuple[int, bytes]:
         # urllib's own user agent is refused by some firewalls (the live demo answers 403 to it)
         headers = {"content-type": content_type, "user-agent": f"{SDK_NAME}-python/{SDK_VERSION}"}
         if self._o.key:
             headers["authorization"] = f"Bearer {self._o.key}"
+        if key is not None:
+            headers["idempotency-key"] = key
         req = urllib.request.Request(endpoint(self.url or "", route), data=body, headers=headers, method="POST")
+        opener = self._o.payment_opener if key is not None else self._o.opener
         try:
-            with self._o.opener(req, timeout=timeout) as res:
+            with opener(req, timeout=timeout) as res:
                 return int(res.status), bytes(res.read())
         except urllib.error.HTTPError as e:
             try:
@@ -309,6 +322,27 @@ class Client:
             self._warn("customer", "a call with no customer was not reported: use pricelab.customer(), a run or the customer argument")
             return None
         return Run(self, who, feature=feature or (c.feature if c else None), run_type="single_call")
+
+    def quote(self, request: QuoteRequest, key: str) -> Quote:
+        """Issue a sandbox quote. Reuse the same idempotency key when retrying."""
+        return cast(Quote, self._payment_post("quote", request, key))
+
+    def record_paid(self, request: PaidRequest, key: str) -> PaidReceipt:
+        """Record a simulated receipt. Reuse the same reference and key when retrying."""
+        return cast(PaidReceipt, self._payment_post("paid", request, key))
+
+    def _payment_post(self, route: str, request: Mapping[str, object], key: str) -> dict[str, Any]:
+        if not self.enabled:
+            raise ValueError("PRICELAB_URL is not set")
+        status, raw = self._request(
+            route, json.dumps(dict(request)).encode(), "application/json", self._o.send_timeout, key=key
+        )
+        if not 200 <= status < 300:
+            raise PaymentApiError(status)
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("pricelab returned an invalid payment response")
+        return value
 
     # ---- the guard ----
 
@@ -571,6 +605,12 @@ class Client:
 
 class AsyncClient(Client):
     """the same client for asyncio code: check, decide, flush and send_records are coroutines and never block the loop"""
+
+    async def quote(self, request: QuoteRequest, key: str) -> Quote:  # type: ignore[override]
+        return await asyncio.to_thread(super().quote, request, key)
+
+    async def record_paid(self, request: PaidRequest, key: str) -> PaidReceipt:  # type: ignore[override]
+        return await asyncio.to_thread(super().record_paid, request, key)
 
     async def check(self, customer: str, model: str) -> CheckResult:  # type: ignore[override]
         return await asyncio.to_thread(self._check_sync, customer, model)

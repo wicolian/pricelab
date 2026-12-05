@@ -2,7 +2,7 @@
 
 Report what each AI call costs, per Stripe customer, to [pricelab](https://github.com/wicolian/pricelab). Ask pricelab before a call runs whether it should go ahead for that customer. Wraps the OpenAI client, the Anthropic client and the Vercel AI SDK.
 
-It never breaks your app. If pricelab is down, slow, refuses the key or is not configured, the call goes ahead on the model you asked for, and the sdk says so once a minute in your log.
+The model guard fails open. If pricelab is down, slow, refuses the key or is unconfigured, the call goes ahead on the requested model.
 
 Not published yet. Until it is, build it from this repo: `cd sdk/typescript && pnpm install && pnpm build && pnpm pack`, then install the `.tgz`.
 
@@ -67,6 +67,28 @@ Before each call the sdk asks `POST /api/harness/check`. The answer is one of:
 The rule lives on the server and is off by default (every answer is `allow`). An answer is reused for 30 seconds per customer and model (`checkCacheMs`). `anthropic.messages.stream()` returns at once, so it uses the last answer and fetches one in the background for next time.
 
 You can ask directly: `const { decision, model, losing } = await pricelab.check('cus_123', 'gpt-6-luna')`.
+
+## Sandbox quotes and receipts
+
+```ts
+import { createClient } from '@pricelab/sdk'
+
+const sandbox = createClient({ url: serverUrl, apiKey: scopedKey })
+const quote = await sandbox.quote(
+  { feature: 'app_events', expected_cost_micros: 20_001 },
+  quoteKey,
+)
+const receipt = await sandbox.recordPaid({
+  quote_id: quote.id,
+  payment_reference: testReference,
+  amount_cents: quote.price.price_cents,
+  currency: quote.price.currency,
+}, receiptKey)
+```
+
+Use a sandbox workspace with `agent_quote` enabled, SQLite storage and a `quote:write` API key or an authorized workspace member. Supply an event from that workspace's pricing ontology and the expected cost in USD millionths. The API returns the price. Use a unique reference starting with `test_` and keep each key and the receipt reference stable if you retry the same request. Non-success responses raise `PaymentApiError` with an HTTP status. These methods record simulated receipts.
+
+Quote and receipt methods use the `/v1` API. AUDR ingest and the guard continue to use `/api/audr` and `/api/harness/check`.
 
 ## One task, many calls
 

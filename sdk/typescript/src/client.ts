@@ -25,6 +25,7 @@ import { wrapAnthropic } from './anthropic.ts'
 import { wrapOpenAI } from './openai.ts'
 import { middleware, type MiddlewareOptions } from './aisdk.ts'
 import { endpoint } from './routes.ts'
+import { PaymentApiError, type Quote, type QuoteRequest, type PaidReceipt, type PaidRequest } from './payments.ts'
 
 export const SDK_NAME = '@pricelab/sdk'
 export const SDK_VERSION = '0.1.0'
@@ -282,6 +283,35 @@ export class Client {
       return undefined
     }
     return new Run(this, who, { feature: feature ?? ctx?.feature, runType: 'single_call' })
+  }
+
+  /** Issue a sandbox quote. Reuse the same idempotency key when retrying this request. */
+  async quote(input: QuoteRequest, key: string): Promise<Quote> {
+    if (!Number.isSafeInteger(input.expected_cost_micros)) throw new RangeError('expected_cost_micros must be a safe integer')
+    return this.paymentPost<Quote>('quote', input, key)
+  }
+
+  /** Record a simulated receipt. Reuse both the same reference and key when retrying. */
+  async recordPaid(input: PaidRequest, key: string): Promise<PaidReceipt> {
+    if (!Number.isSafeInteger(input.amount_cents)) throw new RangeError('amount_cents must be a safe integer')
+    return this.paymentPost<PaidReceipt>('paid', input, key)
+  }
+
+  private async paymentPost<T extends Quote | PaidReceipt>(route: 'quote' | 'paid', input: object, key: string): Promise<T> {
+    if (!this.url) throw new Error('PRICELAB_URL is not set')
+    const res = await this.fetcher(endpoint(this.url, route), {
+      method: 'POST',
+      headers: { ...this.headers(), 'idempotency-key': key },
+      body: JSON.stringify(input),
+      redirect: 'error',
+      signal: AbortSignal.timeout(this.o.sendTimeoutMs),
+    })
+    if (!res.ok) throw new PaymentApiError(res.status)
+    const out = (await res.json()) as T
+    if (!Number.isSafeInteger(out?.price?.price_cents) || !Number.isSafeInteger(out?.price?.expected_cost_micros)) {
+      throw new RangeError('pricelab returned an invalid price or a price outside the safe integer range')
+    }
+    return out
   }
 
   // ---- the guard ----

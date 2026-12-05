@@ -28,8 +28,11 @@ from ._client import (
     RunType,
 )
 
+from ._payments import PaidReceipt, PaidRequest, PaymentApiError, Quote, QuotedPrice, QuoteRequest
+
 __version__ = SDK_VERSION
 __all__ = [
+    "PaidReceipt", "PaidRequest", "PaymentApiError", "Quote", "QuotedPrice", "QuoteRequest",
     "AsyncClient",
     "CapError",
     "CheckResult",

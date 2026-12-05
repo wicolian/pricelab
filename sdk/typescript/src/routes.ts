@@ -1,11 +1,13 @@
 // where the sdk talks to pricelab: the only place a url path is written down.
-// To point the sdk at another api (for example a versioned /v1), change this file.
+// AUDR and the guard use the original routes until the server versions them.
 
 export const ROUTES = {
   /** POST: one AUDR record, a JSON array, or NDJSON */
   records: '/api/audr',
   /** POST {customer, model}: allow, downgrade or cap */
   check: '/api/harness/check',
+  quote: '/v1/quotes',
+  paid: '/v1/paid-requests',
 } as const
 
 export type RouteName = keyof typeof ROUTES
