@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { api, type AppState } from './api'
-import { Activity, ArrowRightLeft, BadgeDollarSign, Building2, Info, KeyRound, ListChecks, MessageSquare, SunMoon, ClipboardCheck, Eye, FileText, FlaskConical, History, NotebookPen, Plug, PlayCircle, Receipt, Tags, TrendingDown, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRightLeft, BadgeDollarSign, Building2, Info, KeyRound, ListChecks, MessageSquare, SunMoon, ClipboardCheck, Eye, FileText, FlaskConical, History, NotebookPen, Plug, PlayCircle, Receipt, Tags, TrendingDown, X, type LucideIcon } from 'lucide-react'
 import { Toast } from './ui'
 import Nav, { type Group, type Theme } from './Nav'
 import McpSheet from './Mcp'
@@ -71,6 +71,9 @@ export default function App() {
   const [path, setPath] = useState(location.pathname)
   const [state, setState] = useState<AppState | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const [demoBarClosed, setDemoBarClosed] = useState(() => {
+    try { return localStorage.getItem('pricelab-demo-bar') === 'closed' } catch { return false }
+  })
   const [theme, setTheme] = useState<Theme>(readTheme)
   const [hood, setHood] = useState(readHood)
   // /connect opens the sheet (the stripe sign-in comes back there on an error)
@@ -296,16 +299,27 @@ export default function App() {
             }}
           />
         )}
-        {state?.demo && (
+        {state?.demo && !demoBarClosed && (
           <div className="demo-bar" role="status">
             <div className="demo-bar-in">
               <Eye size={15} strokeWidth={1.7} aria-hidden />
               <span>
-                <b>Demo data, view only.</b>{' '}
-                <span className="demo-why">pipwick is a made-up AI coding assistant.</span>
+                <b>You are looking at pipwick's Stripe sandbox.</b>{' '}
+                <span className="demo-why">A sample AI app with real Stripe test data. Try it on yours.</span>
               </span>
               <button className="btn" onClick={() => setConnectOpen(true)}>
-                Use your own Stripe sandbox
+                Try with your sandbox
+              </button>
+              <button
+                className="demo-bar-x"
+                aria-label="Close"
+                title="Close"
+                onClick={() => {
+                  try { localStorage.setItem('pricelab-demo-bar', 'closed') } catch { /* private window */ }
+                  setDemoBarClosed(true)
+                }}
+              >
+                <X size={14} strokeWidth={1.7} />
               </button>
             </div>
           </div>
