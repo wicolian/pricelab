@@ -49,10 +49,16 @@ It answers like `pipwick: 7 customers cost more in AI than they pay, $2,217.14 a
 
 Run pricelab on your machine with a Stripe sandbox or test key. pricelab refuses live keys.
 
-```sh run=none why="starts a server that keeps running; scripts/local-stack.sh runs the same binary for the checks"
-export STRIPE_SECRET_KEY=sk_test_your_sandbox_key
-npx github:wicolian/pricelab --no-open      # or: docker compose up, see Self-host
+The `/v1` API is not in a release yet. Today `npx github:wicolian/pricelab` serves v0.2.0, which has no `/v1` routes and no api commands, so steps 2 to 6 do not work with it. Run this branch from a clone:
+
+```sh run=none why="clones the repo and starts a server that keeps running; scripts/local-stack.sh runs the same binary for the checks"
+git clone https://github.com/wicolian/pricelab.git && cd pricelab
+git checkout open/9-docs
+cp .env.example .env     # add your Stripe sandbox key, and PRICELAB_KEY_PEPPER (32 or more random characters)
+cd server && cargo run -p pricelab -- serve     # or: docker compose up --build, see Self-host
 ```
+
+After the next release the same thing is one line: `npx github:wicolian/pricelab --no-open`.
 
 Point the next steps at it:
 

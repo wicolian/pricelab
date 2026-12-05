@@ -113,8 +113,9 @@ jobs:
             exit 1
           fi
   docs:
-    # builds the developer docs (fails on a broken link, an em dash or a key-shaped string), then runs every
-    # sample that needs no secrets, the offline and live demo ones (fails on a broken or unmarked sample).
+    # builds the developer docs (fails on a broken link, an em dash or a key-shaped string), then runs the
+    # offline samples (both block). the samples that call the live demo run in their own step, retried once,
+    # and do not block: a demo restart is not a reason to fail a pull request.
     # the local-stack samples need a Stripe sandbox key: docs/site/scripts/local-stack.sh runs them.
     runs-on: ubuntu-latest
     steps:
@@ -124,5 +125,8 @@ jobs:
           node-version: 24
       - name: build the docs
         run: node docs/site/build.mjs
-      - name: run the demo and offline samples
-        run: node docs/site/run-samples.mjs
+      - name: run the offline samples
+        run: node docs/site/run-samples.mjs --offline
+      - name: run the live demo samples (does not block)
+        continue-on-error: true
+        run: node docs/site/run-samples.mjs --demo || node docs/site/run-samples.mjs --demo

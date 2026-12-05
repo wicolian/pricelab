@@ -10,6 +10,8 @@ pricelab is one binary with the web app inside and its data in SQLite files. No 
 
 ## npx
 
+<span class="soon">after the next release</span> The release on GitHub today is v0.2.0, which has no `/v1` API and no api commands. Until the next release, run from a clone (`cargo run -p pricelab -- serve` in `server/`, or Docker below). The npx line is for the release that carries `/v1`.
+
 Downloads the release build for your machine (Linux and macOS on x64 and arm64, Windows x64), checks its SHA-256 against `SHA256SUMS`, and runs it on `http://localhost:8080`. Data goes to `~/.pricelab`.
 
 ```sh run=none why="downloads a release and starts a server that keeps running"
@@ -70,7 +72,7 @@ cd web && pnpm install && pnpm dev    # the app, in another terminal
 Every code sample in these docs carries a `run=` mark, and `docs/site/run-samples.mjs` runs them:
 
 ```sh run=none why="this runs the runner itself"
-node docs/site/run-samples.mjs              # demo and offline samples (what CI runs)
+node docs/site/run-samples.mjs              # demo and offline samples (CI: --offline blocks, --demo does not)
 STRIPE_SECRET_KEY=sk_test_... bash docs/site/scripts/local-stack.sh   # starts a throwaway pricelab, runs the local samples
 ```
 
