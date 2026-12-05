@@ -187,6 +187,9 @@ pub struct SourceView {
     /// the first day this source can report when that is later than the range asked for
     #[serde(skip)]
     pub covers_from: Option<i64>,
+    /// the provider was read with a key supplied for this run
+    #[serde(skip)]
+    pub one_time: bool,
 }
 
 // ---------- the config file: plain, reviewable, no secrets ----------
@@ -350,7 +353,7 @@ pub fn provider_cred_from_env(provider: Provider, file: Option<&FileConfig>) -> 
     };
     let (from, key) = env_key(&names)?;
     let base_url = cfg.and_then(|source| source.base_url.clone());
-    Some(providers::Cred { provider, key, from, base_url })
+    Some(providers::Cred { provider, key, from, one_time: false, base_url })
 }
 
 pub fn configured_collectors(file: Option<&FileConfig>) -> BTreeSet<String> {
@@ -559,14 +562,24 @@ pub fn apply(
             by_provider.entry(p).or_default().push(e.clone());
         }
         let touched: std::collections::BTreeSet<Provider> = lines.iter().map(|l| l.provider).collect();
+        let mut policy = db.spend_policy()?;
+        let mut policy_changed = false;
         for p in touched {
             // replace only the days this source reported on, so a re-run never drops older rows it can not see
-            let start = views.iter().find(|v| v.id == p.id()).and_then(|v| v.covers_from).unwrap_or(from);
+            let view = views.iter().find(|v| v.id == p.id());
+            let start = view.and_then(|v| v.covers_from).unwrap_or(from);
             db.replace_source_costs(p.id(), start, to, by_provider.get(&p).map(|v| v.as_slice()).unwrap_or(&[]))?;
+            if view.is_some_and(|v| v.one_time && v.state == "connected") {
+                policy_changed |= policy.imported_collectors.insert(p.id().into());
+            }
         }
-        crate::sync::attach_costs(&mut snap.customers, &snap.windows, db)?;
-        let analysis = margin::analyse(snap, db)?;
-        db.put_margin(snap, &analysis)?;
+        crate::sync::attach_costs_with_policy(&mut snap.customers, &snap.windows, db, &policy)?;
+        let analysis = margin::analyse_with_policy(snap, db, &policy)?;
+        if policy_changed {
+            db.put_spend_policy(&policy, Some((snap, &analysis)))?;
+        } else {
+            db.put_margin(snap, &analysis)?;
+        }
     }
     Ok(att)
 }

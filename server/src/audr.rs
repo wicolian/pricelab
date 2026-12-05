@@ -524,6 +524,26 @@ mod tests {
     }
 
     #[test]
+    fn audr_round_five_keeps_collector_tokens_for_a_different_model() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let mut raw = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "provider", 0.004, now - 1);
+        raw["resource"]["name"] = "model-b".into();
+        raw["usage"]["llm"] = serde_json::json!({"input_tokens": 1});
+        let call = keep(&raw, now);
+        let day = call.ts / 86_400 * 86_400;
+        let mut bill = collected("src:anthropic:fixture", &call, day, 15_000);
+        bill.model = "model-a".into();
+        bill.input_tokens = 50_000;
+        db.put("active_cost_collectors", &["anthropic"]).unwrap();
+        db.replace_source_costs("anthropic", day, now, &[bill]).unwrap();
+        db.ingest_audr(&[call]).unwrap().unwrap();
+
+        let tokens: i64 = db.costs_between(day, now).unwrap().iter().map(|row| row.tokens).sum();
+        assert_eq!(tokens, 50_001);
+    }
+
+    #[test]
     fn audr_round_four_publishing_a_policy_updates_saved_margin_from_rows() {
         use crate::{db::SpendFeed, margin::Analysis, playground::{to_snapshot, CustomerRow, Tables}, sources::update_spend_policy, sync::Snapshot};
 

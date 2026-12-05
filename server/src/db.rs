@@ -54,12 +54,13 @@ pub enum SpendFeed {
 #[derive(Default)]
 pub struct SpendPolicy {
     pub collectors: BTreeSet<String>,
+    pub imported_collectors: BTreeSet<String>,
     pub audr: BTreeSet<String>,
 }
 
 impl SpendPolicy {
     fn collector_feeds(&self) -> impl Iterator<Item = &String> {
-        self.collectors.difference(&self.audr)
+        self.collectors.union(&self.imported_collectors).filter(|source| !self.audr.contains(*source))
     }
 }
 
@@ -164,15 +165,15 @@ impl Db {
 
     pub fn spend_policy(&self) -> Result<SpendPolicy> {
         let conn = self.0.lock().unwrap();
-        let mut stmt = conn.prepare("select key, value from kv where key in ('active_cost_collectors', 'audr_spend_sources')")?;
+        let mut stmt = conn.prepare("select key, value from kv where key in ('active_cost_collectors', 'imported_cost_collectors', 'audr_spend_sources')")?;
         let mut rows = stmt.query([])?;
         let mut policy = SpendPolicy::default();
         while let Some(row) = rows.next()? {
             let value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            if row.get::<_, String>(0)? == "active_cost_collectors" {
-                policy.collectors = value;
-            } else {
-                policy.audr = value;
+            match row.get::<_, String>(0)?.as_str() {
+                "active_cost_collectors" => policy.collectors = value,
+                "imported_cost_collectors" => policy.imported_collectors = value,
+                _ => policy.audr = value,
             }
         }
         Ok(policy)
@@ -227,7 +228,7 @@ impl Db {
                            then e.cost_micros else 0 end as cost_micros,
                       case when not e.source or not exists (
                         select 1 from audr a where a.customer = e.customer and a.billing_source = e.billing_source
-                          and a.ts / 86400 = e.ts / 86400 and a.tokens is not null)
+                          and a.ts / 86400 = e.ts / 86400 and a.model = e.model and a.tokens is not null)
                       then e.input_tokens + e.output_tokens else 0 end as tokens,
                       case when not e.source or not exists (
                         select 1 from audr a where a.customer = e.customer and a.billing_source = e.billing_source
@@ -472,13 +473,15 @@ impl Db {
     /// Publish the new policy and its matching cached margin together.
     pub fn put_spend_policy(&self, policy: &SpendPolicy, margin: Option<(&crate::sync::Snapshot, &crate::margin::Analysis)>) -> Result<()> {
         let collectors = serde_json::to_string(&policy.collectors)?;
+        let imported_collectors = serde_json::to_string(&policy.imported_collectors)?;
         let audr = serde_json::to_string(&policy.audr)?;
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
-            "insert into kv(key, value, updated) values ('active_cost_collectors', ?1, unixepoch()), ('audr_spend_sources', ?2, unixepoch())
+            "insert into kv(key, value, updated) values ('active_cost_collectors', ?1, unixepoch()),
+               ('imported_cost_collectors', ?2, unixepoch()), ('audr_spend_sources', ?3, unixepoch())
              on conflict(key) do update set value=excluded.value, updated=excluded.updated",
-            params![collectors, audr],
+            params![collectors, imported_collectors, audr],
         )?;
         if let Some((snapshot, analysis)) = margin {
             Self::write_margin(&tx, snapshot, analysis)?;

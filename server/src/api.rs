@@ -2006,6 +2006,8 @@ async fn get_sources(W(ws): W) -> R<Value> {
 #[derive(Deserialize)]
 struct SpendSettings {
     audr: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    remove_imports: std::collections::BTreeSet<String>,
 }
 
 async fn set_spend_sources(State(app): State<App>, W(ws): W, Json(input): Json<SpendSettings>) -> R<Value> {
@@ -2013,9 +2015,13 @@ async fn set_spend_sources(State(app): State<App>, W(ws): W, Json(input): Json<S
     if input.audr.len() > 100 || input.audr.iter().any(|id| !crate::audr::valid_billing_source(id)) {
         return Err(bad(StatusCode::BAD_REQUEST, "Send up to 100 lowercase billing source IDs in audr."));
     }
+    if input.remove_imports.len() > 100 || input.remove_imports.iter().any(|id| !crate::audr::valid_billing_source(id)) {
+        return Err(bad(StatusCode::BAD_REQUEST, "Send up to 100 lowercase billing source IDs in remove_imports."));
+    }
     let _guard = ws.syncing.lock().await;
     let mut policy = ws.db.spend_policy()?;
     policy.audr = input.audr;
+    policy.imported_collectors.retain(|id| !input.remove_imports.contains(id));
     let cost_sources = ws.db.cost_sources(&policy)?;
     crate::sources::update_spend_policy(&ws.db, &policy)?;
     tracing::info!(workspace = %ws.id, audr_sources = policy.audr.len(), "updated margin cost sources");
@@ -2034,7 +2040,7 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
         // a base url from the request goes only with a key from the same request: a server key never leaves for a url someone typed
         if let Some(k) = body.keys.get(p.id()).map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
             let base_url = if p == crate::sources::Provider::Litellm { body.litellm_base_url.clone() } else { None };
-            creds.push(crate::sources::providers::Cred { provider: p, key: k, from: "this screen".into(), base_url });
+            creds.push(crate::sources::providers::Cred { provider: p, key: k, from: "this screen".into(), one_time: true, base_url });
             continue;
         }
         if ws.visitor {
@@ -2069,7 +2075,7 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     let mut r = crate::sources::make_report(false, crate::sources::stripe_view(&snap), mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
     r.note = if ws.visitor { "Keys from this screen were used for this run only and were not stored.".into() } else { String::new() };
     ws.db.put("sources_report", &r)?;
-    Ok(Json(r.with_cost_sources(ws.db.cost_sources(&policy)?)))
+    Ok(Json(r.with_cost_sources(ws.db.cost_sources(&ws.db.spend_policy()?)?)))
 }
 
 /// the public demo: build the margin check, the pricing models and one replay once
@@ -2957,5 +2963,100 @@ mod ingest_tests {
             ts: 100,
         };
         assert!(valid_cost_event(&event, 101));
+    }
+}
+
+#[cfg(test)]
+mod spend_tests {
+    use super::*;
+    use crate::{
+        playground::{to_snapshot, CustomerRow, Tables},
+        sources::{self, CostLine, Dim, DimKind, Provider, SourceView, DAY},
+    };
+
+    #[tokio::test]
+    async fn audr_round_five_visitor_import_supplies_margin_until_put_selects_audr() {
+        let db = Db::open(":memory:").unwrap();
+        let now = 20_000 * DAY;
+        let customer = "cus_fixture";
+        let mut snap = to_snapshot(&Tables {
+            customers: vec![CustomerRow { id: customer.into(), name: "Test account".into(), plan: "Test plan".into(), seats: 1 }],
+            ..Default::default()
+        }, now).unwrap();
+        let bill = CostLine {
+            provider: Provider::Anthropic,
+            day: now - DAY,
+            cost_micros: 15_000,
+            model: "model-a".into(),
+            tokens: 0,
+            requests: 1,
+            dims: vec![Dim { kind: DimKind::User, id: customer.into(), name: String::new() }],
+        };
+        let view = SourceView {
+            id: "anthropic".into(),
+            state: "connected".into(),
+            one_time: true,
+            ..Default::default()
+        };
+        sources::apply(&db, &mut snap, &[bill], &[view], &Default::default(), now - DAY, now, true).unwrap();
+
+        let saved_cost = || {
+            let saved: Snapshot = db.get("snapshot").unwrap().unwrap();
+            saved.customers[0].months.last().unwrap().cost_micros
+        };
+        assert_eq!(saved_cost(), 15_000);
+
+        let cfg = Config::from_env().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let ws = Ws {
+            id: id.clone(),
+            cfg: cfg.clone(),
+            st: Stripe::new(String::new(), None).unwrap(),
+            db: db.clone(),
+            metronome: None,
+            replay: Default::default(),
+            switch: Default::default(),
+            crash: Default::default(),
+            syncing: Default::default(),
+            seeding: Default::default(),
+            account: Value::Null,
+            visitor: true,
+            last_seen: Default::default(),
+            warm: Default::default(),
+            warm_error: Default::default(),
+            link: None,
+        };
+        let app = App {
+            base: cfg,
+            workspaces: Arc::new(RwLock::new(HashMap::from([(id.clone(), Arc::new(ws))]))),
+            billing: None,
+            accounts: Db::open(":memory:").unwrap(),
+            vault: None,
+            oauth: oauth::Setup::from_env(),
+            slack: finance::Setup::from_env(),
+            demo_limits: Default::default(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/sources/spend", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let put_spend = |body: Value| {
+            let req = client.put(&url).header(header::COOKIE, format!("{COOKIE}={id}")).json(&body);
+            async move { req.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
+        };
+
+        let settings = put_spend(json!({"audr": ["anthropic"]})).await;
+        assert_eq!(settings["cost_sources"]["anthropic"], "audr");
+        assert_eq!(saved_cost(), 0);
+
+        let settings = put_spend(json!({"audr": []})).await;
+        assert_eq!(settings["cost_sources"]["anthropic"], "collector");
+        assert_eq!(saved_cost(), 15_000);
+
+        let settings = put_spend(json!({"audr": [], "remove_imports": ["anthropic"]})).await;
+        assert_eq!(settings["cost_sources"]["anthropic"], "audr");
+        assert_eq!(saved_cost(), 0);
+        assert_eq!(db.costs_raw(now - DAY).unwrap()[0].cost_micros, 15_000);
+        server.abort();
     }
 }
