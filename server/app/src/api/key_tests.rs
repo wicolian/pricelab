@@ -9,14 +9,14 @@ const PEPPER: &str = "a-test-pepper-that-is-long-enough-123";
 const LEGACY: &str = "legacy-ingest-token-fixture";
 const CUSTOMER: &str = "cus_fixture";
 
-struct Fx {
-    base: String,
-    http: reqwest::Client,
+pub(super) struct Fx {
+    pub(super) base: String,
+    pub(super) http: reqwest::Client,
     /// the server's own workspace
-    a: Arc<Ws>,
+    pub(super) a: Arc<Ws>,
     /// a visitor workspace, reached with its cookie
-    b: Arc<Ws>,
-    app: App,
+    pub(super) b: Arc<Ws>,
+    pub(super) app: App,
     dir: std::path::PathBuf,
 }
 
@@ -27,17 +27,17 @@ impl Drop for Fx {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Opts {
-    legacy: bool,
-    demo: bool,
-    live: bool,
-    keys_off: bool,
+pub(super) struct Opts {
+    pub(super) legacy: bool,
+    pub(super) demo: bool,
+    pub(super) live: bool,
+    pub(super) keys_off: bool,
     /// the visitor workspace was signed in with Stripe (it has a link), not made from a pasted key
-    linked: bool,
+    pub(super) linked: bool,
 }
 
 impl Fx {
-    async fn start(opts: Opts) -> Fx {
+    pub(super) async fn start(opts: Opts) -> Fx {
         let (app, dir) = fixture::app(opts);
         let a = app.get(DEFAULT_WS).unwrap();
         let b = app.workspaces.read().unwrap().values().find(|w| w.visitor).cloned().unwrap();
@@ -48,11 +48,11 @@ impl Fx {
         Fx { base, http: reqwest::Client::new(), a, b, app, dir }
     }
 
-    fn cookie(&self) -> String {
+    pub(super) fn cookie(&self) -> String {
         format!("pl_ws={}", self.b.id)
     }
 
-    fn req(&self, method: reqwest::Method, path: &str, bearer: Option<&str>) -> reqwest::RequestBuilder {
+    pub(super) fn req(&self, method: reqwest::Method, path: &str, bearer: Option<&str>) -> reqwest::RequestBuilder {
         let r = self.http.request(method, format!("{}{path}", self.base));
         match bearer {
             Some(b) => r.bearer_auth(b),
@@ -71,7 +71,7 @@ impl Fx {
         send(r).await
     }
 
-    async fn get(&self, path: &str, bearer: Option<&str>, cookie: Option<String>) -> (Http, Value) {
+    pub(super) async fn get(&self, path: &str, bearer: Option<&str>, cookie: Option<String>) -> (Http, Value) {
         let mut r = self.req(reqwest::Method::GET, path, bearer);
         if let Some(c) = cookie {
             r = r.header("cookie", c);
@@ -80,7 +80,7 @@ impl Fx {
     }
 }
 
-async fn send(r: reqwest::RequestBuilder) -> (Http, Value) {
+pub(super) async fn send(r: reqwest::RequestBuilder) -> (Http, Value) {
     let res = r.send().await.unwrap();
     let status = res.status();
     (status, res.json().await.unwrap_or(Value::Null))
@@ -825,7 +825,7 @@ impl std::io::Write for Capture {
 
 /// how a test server is built and how keys are made. the only part that knows the
 /// server's insides; everything else above goes over http
-mod fixture {
+pub(super) mod fixture {
     use super::*;
 
     pub fn config(dir: &std::path::Path, opts: Opts) -> Config {
@@ -927,6 +927,7 @@ mod fixture {
         map.insert(visitor.clone(), Arc::new(b));
         let accounts = open(dir.join("accounts.db"));
         let keys = crate::keys::Keyring::open(accounts.clone(), (!opts.keys_off).then(|| PEPPER.to_string())).unwrap();
+        let gov = crate::platform::Gov::sqlite(accounts.clone()).unwrap();
         let app = App {
             base: cfg,
             workspaces: Arc::new(RwLock::new(map)),
@@ -938,6 +939,7 @@ mod fixture {
             demo_limits: Arc::new(demopay::Limits::default()),
             keys: Arc::new(keys),
             ingest_token: opts.legacy.then(|| LEGACY.to_string()),
+            gov,
         };
         (app, dir)
     }

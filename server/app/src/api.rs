@@ -96,6 +96,8 @@ pub struct App {
     pub keys: Arc<crate::keys::Keyring>,
     /// the legacy PRICELAB_INGEST_TOKEN, read once at start. it reaches the server's own workspace only
     pub ingest_token: Option<String>,
+    /// audit log and feature flags
+    pub gov: crate::platform::Gov,
 }
 
 impl App {
@@ -542,6 +544,8 @@ pub fn router(app: App) -> Router {
         .route("/api/playground/check", post(playground_check))
         .route("/api/stripe/webhook", post(webhook))
         .route("/api/stripe/webhook/{ws}", post(workspace_webhook))
+        .route("/api/flags", get(platform_routes::flags_get))
+        .route("/api/flags/{flag}", axum::routing::put(platform_routes::flags_put))
         .with_state(app)
 }
 
@@ -3520,8 +3524,13 @@ async fn demo_page(Path(slug): Path<String>) -> Response {
     }
 }
 
+mod platform_routes;
+mod roles;
+
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod flag_tests;
 
 #[cfg(test)]
 mod ingest_tests {
