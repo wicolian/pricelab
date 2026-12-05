@@ -3,15 +3,10 @@
 //! belongs to, and stores it as cost events next to the ones an app reports.
 //! read only: nothing is created or changed at stripe, metronome or a provider.
 
-pub mod code;
-pub mod demo;
 pub mod mapping;
-pub mod providers;
 
-use crate::{db::Db, margin, sync::Snapshot};
-use anyhow::Result;
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
 pub const DAY: i64 = 86_400;
 pub const CONFIG_FILE: &str = "pricelab.config.json";
@@ -332,43 +327,6 @@ impl Default for SyncCfg {
     }
 }
 
-/// the config next to where pricelab runs, or the one PRICELAB_CONFIG names
-pub fn config_path() -> std::path::PathBuf {
-    std::env::var("PRICELAB_CONFIG").map(Into::into).unwrap_or_else(|_| CONFIG_FILE.into())
-}
-
-pub fn load_config(path: &std::path::Path) -> Result<Option<FileConfig>> {
-    match std::fs::read_to_string(path) {
-        Ok(s) => Ok(Some(serde_json::from_str(&s).map_err(|e| anyhow::anyhow!("{} is not valid: {e}", path.display()))?)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-pub fn provider_cred_from_env(provider: Provider, file: Option<&FileConfig>) -> Option<providers::Cred> {
-    let cfg = file.and_then(|file| file.sources.iter().find(|source| source.provider == provider));
-    let names: Vec<&str> = match cfg {
-        Some(source) => vec![source.key_env.as_str()],
-        None => provider.key_envs().to_vec(),
-    };
-    let (from, key) = env_key(&names)?;
-    let base_url = cfg.and_then(|source| source.base_url.clone());
-    Some(providers::Cred { provider, key, from, one_time: false, base_url })
-}
-
-pub fn configured_collectors(file: Option<&FileConfig>) -> BTreeSet<String> {
-    Provider::ALL.into_iter()
-        .filter(|&provider| provider.unsupported().is_none() && provider_cred_from_env(provider, file).is_some())
-        .map(|provider| provider.id().into())
-        .collect()
-}
-
-pub fn env_key(names: &[&str]) -> Option<(String, String)> {
-    names.iter().find_map(|n| {
-        std::env::var(n).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(|v| (n.to_string(), v))
-    })
-}
-
 // ---------- the report the cli prints and the data sources screen shows ----------
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -434,156 +392,6 @@ pub struct RuleView {
     pub how_label: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct Report {
-    pub demo: bool,
-    pub generated_at: i64,
-    pub from: i64,
-    pub to: i64,
-    pub stripe: SourceView,
-    pub metronome: SourceView,
-    pub providers: Vec<SourceView>,
-    #[serde(default)]
-    pub cost_sources: BTreeMap<String, crate::db::SpendFeed>,
-    /// last 30 days
-    pub coverage: Coverage,
-    /// the whole collected range
-    pub coverage_all: Coverage,
-    /// how matched cost was matched, last 30 days, in micros
-    pub by_how: BTreeMap<String, i64>,
-    /// the same over the whole collected range
-    #[serde(default)]
-    pub by_how_all: BTreeMap<String, i64>,
-    pub rules: Vec<RuleView>,
-    pub tag_customers: usize,
-    pub unmatched: Vec<Unmatched>,
-    pub suggestions: Vec<Suggestion>,
-    pub gaps: Vec<String>,
-    pub snippets: Vec<code::Snippet>,
-    pub events: usize,
-    pub schedule: String,
-    pub config: Option<String>,
-    #[serde(default)]
-    pub note: String,
-}
-
-impl Report {
-    pub fn with_cost_sources(mut self, picks: BTreeMap<String, crate::db::SpendFeed>) -> Self {
-        use crate::db::SpendFeed;
-        for provider in &mut self.providers {
-            let id = &provider.id;
-            let detail = match picks.get(id) {
-                Some(SpendFeed::Collector) => format!(
-                    "The {id} collector supplies all {id} spend for margin, even with partial coverage. To use AUDR spend for {id}, switch its cost source in workspace settings."
-                ),
-                Some(SpendFeed::Audr) => format!("AUDR supplies {id} spend for margin."),
-                None => continue,
-            };
-            if !provider.detail.is_empty() {
-                provider.detail.push(' ');
-            }
-            provider.detail.push_str(&detail);
-        }
-        if !picks.is_empty() {
-            if !self.note.is_empty() {
-                self.note.push(' ');
-            }
-            self.note.push_str("Coverage measures collector attribution. The cost sources show which feed supplies margin spend.");
-        }
-        self.cost_sources = picks;
-        self
-    }
-}
-
-/// read cost from every configured provider for [from, to)
-pub async fn collect_all(
-    owner: &str,
-    creds: &[providers::Cred],
-    from: i64,
-    to: i64,
-) -> (Vec<SourceView>, Vec<CostLine>) {
-    let mut views = vec![];
-    let mut lines = vec![];
-    for p in Provider::ALL {
-        if let Some(why) = p.unsupported() {
-            views.push(SourceView {
-                id: p.id().into(),
-                name: p.name().into(),
-                state: "not_supported".into(),
-                detail: why.into(),
-                ..Default::default()
-            });
-            continue;
-        }
-        let Some(c) = creds.iter().find(|c| c.provider == p) else {
-            views.push(SourceView {
-                id: p.id().into(),
-                name: p.name().into(),
-                state: "not_set".into(),
-                detail: format!("No key. Set {} to {}.", p.key_envs()[0], p.key_hint()),
-                ..Default::default()
-            });
-            continue;
-        };
-        let (view, got) = providers::collect(owner, c, from, to).await;
-        views.push(view);
-        lines.extend(got);
-    }
-    (views, lines)
-}
-
-pub fn update_spend_policy(db: &Db, policy: &crate::db::SpendPolicy) -> Result<()> {
-    if let Some(mut snap) = db.get::<Snapshot>("snapshot")? {
-        crate::sync::attach_costs_with_policy(&mut snap.customers, &snap.windows, db, policy)?;
-        let analysis = margin::analyse_with_policy(&snap, db, policy)?;
-        db.put_spend_policy(policy, Some((&snap, &analysis)))
-    } else {
-        db.put_spend_policy(policy, None)
-    }
-}
-
-/// cost lines to cost events, then the margin analysis again from the saved
-/// snapshot (local only: no stripe call). returns the attribution result.
-pub fn apply(
-    db: &Db,
-    snap: &mut Snapshot,
-    lines: &[CostLine],
-    views: &[SourceView],
-    cfg: &MappingCfg,
-    from: i64,
-    to: i64,
-    write: bool,
-) -> Result<mapping::Attributed> {
-    let att = mapping::attribute(lines, cfg, snap, to);
-    if write {
-        let mut by_provider: BTreeMap<Provider, Vec<crate::db::CostEvent>> = BTreeMap::new();
-        for e in &att.events {
-            let p = e.id.split(':').nth(1).and_then(Provider::from_id).unwrap_or(Provider::Openai);
-            by_provider.entry(p).or_default().push(e.clone());
-        }
-        let touched: std::collections::BTreeSet<Provider> = lines.iter().map(|l| l.provider).collect();
-        let mut policy = db.spend_policy()?;
-        let mut policy_changed = false;
-        for p in touched {
-            // replace only the days this source reported on, so a re-run never drops older rows it can not see
-            let view = views.iter().find(|v| v.id == p.id());
-            let start = view.and_then(|v| v.covers_from).unwrap_or(from);
-            db.replace_source_costs(p.id(), start, to, by_provider.get(&p).map(|v| v.as_slice()).unwrap_or(&[]))?;
-            if view.is_some_and(|v| v.one_time && v.state == "connected") {
-                policy_changed |= policy.record_import(p.id(), start, to);
-            }
-        }
-        crate::sync::attach_costs_with_policy(&mut snap.customers, &snap.windows, db, &policy)?;
-        let analysis = margin::analyse_with_policy(snap, db, &policy)?;
-        if policy_changed {
-            db.put_spend_policy(&policy, Some((snap, &analysis)))?;
-        } else {
-            db.put_margin(snap, &analysis)?;
-        }
-    }
-    Ok(att)
-}
-
 /// a utc day start
 pub fn day_of(t: i64) -> i64 {
     t.div_euclid(DAY) * DAY
@@ -631,59 +439,6 @@ pub fn gaps(att: &mapping::Attributed) -> Vec<String> {
     out
 }
 
-/// the report for the cli and the data sources screen
-#[allow(clippy::too_many_arguments)]
-pub fn make_report(
-    demo: bool,
-    stripe: SourceView,
-    metronome: SourceView,
-    providers: Vec<SourceView>,
-    att: &mapping::Attributed,
-    suggestions: Vec<Suggestion>,
-    from: i64,
-    to: i64,
-    every_hours: u32,
-    config: Option<String>,
-) -> Report {
-    let live_ids: Vec<String> = providers.iter().filter(|v| v.cost_micros > 0).map(|v| v.id.clone()).collect();
-    Report {
-        demo,
-        generated_at: chrono::Utc::now().timestamp(),
-        from,
-        to,
-        stripe,
-        metronome,
-        providers,
-        cost_sources: BTreeMap::new(),
-        coverage: att.coverage.clone(),
-        coverage_all: att.coverage_all.clone(),
-        by_how: att.by_how.clone(),
-        by_how_all: att.by_how_all.clone(),
-        rules: att.rules_used.clone(),
-        tag_customers: att.tag_customers,
-        unmatched: att.unmatched.iter().take(20).cloned().collect(),
-        suggestions,
-        gaps: {
-            let mut g = gaps(att);
-            // a litellm proxy in front of openai or anthropic reports the same spend the provider does
-            let live = |id: &str| live_ids.iter().any(|v| v == id);
-            if live("litellm") {
-                for (id, name) in [("openai", "OpenAI"), ("anthropic", "Anthropic")] {
-                    if live(id) {
-                        g.insert(0, format!("LiteLLM and {name} both report cost. If the proxy calls {name} on the same account, the same spend is counted twice: keep one of them in pricelab.config.json."));
-                    }
-                }
-            }
-            g
-        },
-        snippets: code::snippets(),
-        events: att.events.len(),
-        schedule: if every_hours == 0 { "Off".into() } else { format!("Every {every_hours} hours while pricelab runs") },
-        config,
-        note: String::new(),
-    }
-}
-
 /// stripe as a source, from a snapshot already read
 pub fn stripe_view(snap: &Snapshot) -> SourceView {
     let with_meta = snap.customers.iter().filter(|c| !c.metadata.is_empty()).count();
@@ -702,48 +457,4 @@ pub fn stripe_view(snap: &Snapshot) -> SourceView {
         attribution: vec!["customer id".into(), "email".into(), "metadata".into()],
         ..Default::default()
     }
-}
-
-/// metronome as a source: customers and billable metrics, read only
-pub async fn metronome_view(m: Option<&crate::metronome::Metronome>, snap: &Snapshot) -> SourceView {
-    let mut v = SourceView { id: "metronome".into(), name: "Metronome".into(), ..Default::default() };
-    let Some(m) = m else {
-        v.state = "not_set".into();
-        v.detail = "No key. Set METRONOME_API_KEY to read Metronome customers and billable metrics.".into();
-        return v;
-    };
-    let m = m.clone().read_only().why("Connect your data: Metronome customers and billable metrics");
-    let customers = m.get("/v1/customers?limit=100").await;
-    let metrics = m.get("/v1/billable-metrics?limit=100").await;
-    match (customers, metrics) {
-        (Ok(c), Ok(b)) => {
-            let cs = c["data"].as_array().cloned().unwrap_or_default();
-            let ids: std::collections::BTreeSet<&str> = snap.customers.iter().map(|c| c.id.as_str()).collect();
-            let linked = cs
-                .iter()
-                .filter(|c| {
-                    let ext = c["external_id"].as_str().into_iter();
-                    let aliases = c["ingest_aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str());
-                    ext.chain(aliases).any(|a| ids.contains(a))
-                })
-                .count();
-            let more = if c["next_page"].is_string() { "+" } else { "" };
-            v.state = "connected".into();
-            v.detail = format!(
-                "{}{more} {} ({linked} share an id with a Stripe customer), {} billable {}",
-                cs.len(),
-                if cs.len() == 1 { "customer" } else { "customers" },
-                b["data"].as_array().map(|a| a.len()).unwrap_or(0),
-                if b["data"].as_array().map(|a| a.len()) == Some(1) { "metric" } else { "metrics" }
-            );
-            v.attribution = vec!["customer alias".into()];
-        }
-        (Err(e), _) | (_, Err(e)) => {
-            let msg = format!("{e:#}");
-            v.state = if msg.contains(" 401 ") || msg.contains(" 403 ") { "denied".into() } else { "error".into() };
-            v.detail = crate::init::redact(&msg);
-            v.next = "Check METRONOME_API_KEY, then run pricelab init again.".into();
-        }
-    }
-    v
 }

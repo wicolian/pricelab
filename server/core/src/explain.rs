@@ -8,7 +8,7 @@ use crate::{
     context::{group, Context, PageInfo, Plan},
     margin::Analysis,
     pricing::{Kind, PlanStats, PricingModel},
-    sync::Snapshot,
+    snapshot::Snapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
