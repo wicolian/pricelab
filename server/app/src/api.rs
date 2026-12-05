@@ -2422,13 +2422,19 @@ async fn set_spend_sources(State(app): State<App>, W(ws): W, Json(input): Json<S
     Ok(Json(json!({"cost_sources": cost_sources, "audr_spend_sources": policy.audr})))
 }
 
+/// pricelab.config.json belongs to the server's own workspace: its provider keys, customer mapping
+/// rules, allocation and pricing addresses. a visitor workspace gets none of it (the defaults)
+fn own_file(ws: &Ws, file: Option<crate::sources::FileConfig>) -> Option<crate::sources::FileConfig> {
+    if ws.visitor { None } else { file }
+}
+
 /// read the providers now and store their cost. a visitor workspace only uses the
 /// keys sent with this request; the server's own provider keys are never lent to it
 async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<SourcesRun>>) -> R<crate::sources::Report> {
     writable(&app, &ws, "read your AI providers")?;
     let body = body.map(|b| b.0).unwrap_or_default();
     let days = body.days.unwrap_or(90).clamp(1, 365);
-    let file = crate::sources::load_config(&crate::sources::config_path()).ok().flatten();
+    let file = own_file(&ws, crate::sources::load_config(&crate::sources::config_path()).ok().flatten());
     let mut creds = vec![];
     for p in crate::sources::Provider::ALL {
         // a base url from the request goes only with a key from the same request: a server key never leaves for a url someone typed
@@ -2725,7 +2731,7 @@ where
 
 async fn get_context(W(ws): W) -> R<Value> {
     let c: Option<Context> = ws.db.get("pricing_context")?;
-    let file = crate::sources::load_config(&crate::sources::config_path()).ok().flatten();
+    let file = own_file(&ws, crate::sources::load_config(&crate::sources::config_path()).ok().flatten());
     Ok(Json(json!({
         "context": c,
         // addresses from pricelab init, to fill the form
