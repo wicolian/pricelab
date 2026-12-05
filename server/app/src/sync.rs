@@ -2,7 +2,11 @@
 //! through pricelab_connect), puts the ai cost events the app reported on each
 //! month, and saves it. everything later works off this snapshot.
 
-use crate::{config::Config, db::Db, stripe::Stripe};
+use crate::{
+    config::Config,
+    db::{Db, SpendPolicy},
+    stripe::Stripe,
+};
 use anyhow::Result;
 use pricelab_connect::billing::StripeBilling;
 use pricelab_core::connector::BillingSource;
@@ -28,9 +32,13 @@ pub async fn run(billing: &dyn BillingSource, db: &Db) -> Result<Snapshot> {
 /// puts the ai cost on each customer month: reported cost events first, then
 /// usage times the unit costs set on the workspace page for months without any
 pub fn attach_costs(customers: &mut [Customer], windows: &[Window], db: &Db) -> Result<()> {
+    attach_costs_with_policy(customers, windows, db, &db.spend_policy()?)
+}
+
+pub fn attach_costs_with_policy(customers: &mut [Customer], windows: &[Window], db: &Db, policy: &SpendPolicy) -> Result<()> {
     let mut rows = Vec::with_capacity(windows.len());
     for w in windows {
-        rows.push(db.costs_between(w.start, w.end)?);
+        rows.push(db.costs_with_policy(w.start, w.end, policy)?);
     }
     let unit_costs: BTreeMap<String, f64> = db.get("unit_costs")?.unwrap_or_default();
     pricelab_core::cost::attach(customers, windows, &rows, &unit_costs);
