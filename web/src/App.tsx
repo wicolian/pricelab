@@ -22,6 +22,7 @@ import Playground from './pages/Playground'
 import Sources from './pages/Sources'
 import Owner from './pages/Owner'
 import About, { AboutBanner, aboutSeen, markAboutSeen } from './About'
+import Pitch, { markEntered, showPitch } from './Pitch'
 
 type Ctx = {
   state: AppState | null
@@ -243,6 +244,24 @@ export default function App() {
       },
     },
   ]
+
+  // signed-out visitors (and /pitch) get the landing page; the sign-up and sign-in sheets still open over it
+  if (showPitch(path, state)) {
+    const enter = () => {
+      markEntered()
+      markAboutSeen()
+      setAboutOpen(false)
+      setAboutBar(false)
+      go('/')
+    }
+    return (
+      <AppCtx.Provider value={{ state, refresh, go, toast: setToast, connect: () => setConnectOpen(true) }}>
+        <Pitch onDemo={enter} onSignUp={() => setConnectOpen(true)} onSignIn={() => setConnectOpen(true)} />
+        {connectOpen && <Connect onClose={() => setConnectOpen(false)} />}
+        {toast && <Toast text={toast} onDone={() => setToast(null)} />}
+      </AppCtx.Provider>
+    )
+  }
 
   return (
     <AppCtx.Provider value={{ state, refresh, go, toast: setToast, connect: () => setConnectOpen(true) }}>
