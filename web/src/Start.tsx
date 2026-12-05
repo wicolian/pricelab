@@ -161,7 +161,9 @@ export default function GettingStarted({
     setOpen(!open)
   }
   const pick = (s: Step) => {
-    if (s.id === 'connect') setWays(!ways)
+    // the sidebar is too narrow for the three ways: there it opens the connect sheet instead
+    if (s.id === 'connect' && home) setWays(!ways)
+    else if (s.id === 'connect') connect()
     else if (s.path) go(s.path)
   }
   return (
@@ -204,7 +206,7 @@ export default function GettingStarted({
         <ol className="start-list">
           {STEPS.map((s, i) => (
             <li key={s.id} className={(done[i] ? 'done' : '') + (i === next ? ' next' : '') + (s.id === 'connect' && ways ? ' open' : '')}>
-              <button onClick={() => pick(s)} aria-expanded={s.id === 'connect' ? ways : undefined}>
+              <button onClick={() => pick(s)} aria-expanded={s.id === 'connect' && home ? ways : undefined}>
                 <span className="start-dot" aria-hidden>
                   {done[i] ? <Check size={11} strokeWidth={2.4} /> : i + 1}
                 </span>
