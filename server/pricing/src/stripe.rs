@@ -234,6 +234,14 @@ pub fn map(c: &Contract) -> Vec<Mapping> {
             m(block, false, stripe, format!("{note}; it starts or ends mid-period, and pricelab splits that period at the exact day, where Stripe would prorate"))
         });
     }
+    if c.minimum.is_some() {
+        out.push(m(
+            "minimum",
+            false,
+            "a one-off invoice item for the top-up each period",
+            "Stripe has no minimum spend on a subscription period",
+        ));
+    }
     if c.commit.is_some() {
         out.push(m(
             "commit",

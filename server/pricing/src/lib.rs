@@ -25,8 +25,8 @@ pub mod unit;
 
 pub use bill::{CreditState, Invoice, Line, LineKind, Statement, price_window, statement};
 pub use contract::{
-    Account, Anchor, BandPricing, Bands, Billing, Commit, Contract, Counts, Credits, Override,
-    Tenant, Timing, Window,
+    Account, Anchor, BandPricing, Bands, Billing, Commit, Contract, Counts, Credits, Minimum,
+    Override, Tenant, Timing, Window,
 };
 pub use error::Error;
 pub use explain::{contract_words, explain, plan_words, price_words, statement_words, unit_words};

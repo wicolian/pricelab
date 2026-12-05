@@ -36,6 +36,8 @@ pub enum LineKind {
     Credits,
     Cap,
     TrueUp,
+    /// the top-up to a period's minimum spend
+    Minimum,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +217,7 @@ pub fn price_window(
         },
         overrides: vec![],
         commit: None,
+        minimum: None,
         credits: None,
         bands: None,
         account: None,
@@ -328,9 +331,12 @@ fn period(
         state.balance = Qty(run.grants.iter().map(|gr| gr.left.0).sum());
     }
     let counted = |line: &Line| match con.commit.as_ref().map(|cm| cm.counts) {
-        Some(Counts::All) => line.kind != LineKind::TrueUp,
+        Some(Counts::All) => !matches!(line.kind, LineKind::TrueUp | LineKind::Minimum),
         _ => matches!(line.kind, LineKind::Usage | LineKind::Cap),
     };
+    if let Some(min) = &con.minimum {
+        usage.extend(minimum_line(con, min, per, &fixed, &usage)?);
+    }
     for line in fixed
         .iter()
         .chain(usage.iter())
@@ -397,6 +403,62 @@ fn open_credits(
         ),
     };
     (line, state)
+}
+
+/// the top-up when a period's spend is under its minimum (prorated by days for a cut period)
+fn minimum_line(
+    con: &Contract,
+    min: &crate::contract::Minimum,
+    per: Period,
+    fixed: &[Line],
+    usage: &[Line],
+) -> Result<Option<Line>, Error> {
+    let counts = |line: &&Line| match min.counts {
+        Counts::All => !matches!(line.kind, LineKind::TrueUp | LineKind::Minimum),
+        Counts::Usage => matches!(line.kind, LineKind::Usage | LineKind::Cap),
+    };
+    let spend: Cents = fixed
+        .iter()
+        .chain(usage.iter())
+        .filter(counts)
+        .map(|l| l.amount)
+        .sum();
+    let (used, full) = (days(per.cs, per.ce), days(per.ns, per.ne));
+    let floor = if used < full {
+        share(
+            exact_cents(min.per_period),
+            used,
+            full,
+            con.billing.rounding,
+        )?
+    } else {
+        min.per_period
+    };
+    let short = floor - spend;
+    if short <= 0 {
+        return Ok(None);
+    }
+    let cut = if used < full {
+        format!(" ({used} of {full} days of {})", fmt_cents(min.per_period))
+    } else {
+        String::new()
+    };
+    Ok(Some(Line {
+        kind: LineKind::Minimum,
+        charge: "minimum".into(),
+        label: "Minimum top-up".into(),
+        tenant: None,
+        start: per.cs,
+        end: per.ce,
+        quantity: Qty(0),
+        amount: short,
+        how: format!(
+            "minimum {}{cut}, spend {}: top-up {}",
+            fmt_cents(floor),
+            fmt_cents(spend),
+            fmt_cents(short)
+        ),
+    }))
 }
 
 /// a true-up line for every contract year that ends in this period and fell short of its commit

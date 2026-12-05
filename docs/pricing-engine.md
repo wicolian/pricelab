@@ -61,7 +61,8 @@ A charge puts a unit and a shape together. It can also have:
   - `anchor`: `calendar` (from the 1st) or `anniversary` (from the start day).
   - `fixed_fees`: `advance` or `arrears`. Usage is always billed in arrears.
   - `rounding`: how money is rounded to the cent.
-- **Commit:** a minimum spend for each contract year (a ramp, when the years differ). The shortfall is a true-up at the year end. "No minimum" is a contract with no commit.
+- **Minimum:** a minimum spend for each billing period, of usage or of everything. A shortfall is a "Minimum top-up" line. When the term cuts a period short, the minimum is prorated by days. The top-up does not count toward a yearly commit.
+- **Commit:** a minimum spend for each contract year (a ramp, when the years differ). The shortfall is a true-up at the year end. "No minimum" is a contract with no minimum and no commit.
 - **Prepaid credits:**
   - A pack each period, sold at a price.
   - Used first, oldest first.
@@ -95,7 +96,7 @@ A charge puts a unit and a shape together. It can also have:
    2. Then credits, oldest grant first.
    3. Then the price.
    - Tiers count every unit billed in the whole period, across its splits.
-5. **Caps** add a negative line.
+5. **Caps** add a negative line. A **minimum** adds a top-up line when the period's spend is under it.
 6. **Commit true-up:** at a contract-year end, the shortfall is billed. When the term ends mid-year, the commit is prorated by days.
 7. **Fixed fees in advance:** the invoice on a period's first day has that period's fixed fees and the previous period's usage. The last usage is billed when the term ends.
 
@@ -127,6 +128,7 @@ Replay asks Stripe's invoice preview for the amount when Stripe has a native obj
 | per tenant lines | no | one invoice item per tenant | |
 | discount for part of the term | yes, when it starts and ends on period boundaries | a coupon with duration `repeating`, or schedule phases | mid-period: pricelab splits at the day, Stripe would prorate |
 | contract rate, custom tiers, ramp, step-up | yes, on period boundaries | subscription schedule phases | as above |
+| minimum per period | no | a one-off invoice item for the top-up each period | Stripe has no minimum spend on a subscription period |
 | commit and true-up | no | a one-off invoice item at each contract year end | Stripe Billing has no yearly usage minimum |
 | prepaid credits with rollover and a cap | no | billing credit grants with `expires_at`, and a licensed price for the pack | Stripe grants hold money, not units, and have no balance cap |
 | bands, illustrative | yes | subscription metadata only | nothing is billed for a band |
@@ -158,7 +160,7 @@ The ontology has a `pricing` book: `units`, `plans` (price books) and `contracts
 | 1 enterprise | 1 unit = 15,000 api requests (about 750 dashboard views), monthly in arrears on actual units at calendar month end, $0.81 (10% off the $0.90 list) for the initial term only, illustrative bands 500 / 2,000 / 5,000 / 10,000+ a year, no minimum, 3 tenants | 7,512,345 requests = 500.823 units = $405.67; no usage = $0.00; 500 units after the term at list = $450.00; exactly at a band edge; the term ends mid-month; the discount ends mid-month ($81.00 + $90.00); each rounding mode (exact 4 decimals $405.38, up $405.81, down and nearest $405.00); priced bands |
 | 1b tenant tiers | the same deal with custom volume tiers by active tenants: up to 25 at $0.81, up to 100 at $0.75, then $0.70 | 30 tenants, 100 units = $75.00; 25 tenants = $81.00 |
 | 2 seat + overage | $500 platform and $40 a seat in advance, 1,000 tasks included per seat, $0.02 a task in arrears, starts mid-month | first bill prorated 17/31 = $493.54; $946.90 with January's overage; at the allowance = $0.00 overage |
-| 3 volume | 0 to 10,000 calls at $0.010, to 100,000 at $0.008, past that $0.006 | at the edge $100.00; one past it $80.01; 250,000 = $1,500.00; with a $1,000 cap |
+| 3 volume | 0 to 10,000 calls at $0.010, to 100,000 at $0.008, past that $0.006 | at the edge $100.00; one past it $80.01; 250,000 = $1,500.00; with a $1,000 cap; with a $150 monthly minimum (top-ups of $50.00 and $69.99, $75.00 for a half month) |
 | 4 prepaid credits | 1,000 credits a month for $100, one month rollover, 1,500 most held, $0.12 past them | rollover used first; 400 over = $48.00; 500 forfeited at the cap; 800 expired |
 | 5 ramped commit | $0.05 a job, $12,000 then $18,000 a year committed, $0.045 from year 2 | $3,000 true-up in year 1; $720 in year 2; a term that ends mid-year prorates the commit by days ($1,292.47) |
 
