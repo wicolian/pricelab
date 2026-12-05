@@ -475,3 +475,256 @@ async fn mcp_write_tools_appear_only_for_a_scoped_key_with_the_flags_on() {
     let names = tool_names(&rpc(&fx, t, "tools/list", json!({})).await);
     assert!(!names.contains(&"propose_switch".into()), "{names:?}");
 }
+
+#[tokio::test]
+async fn review_a1_switch_actors_and_ontology_use_public_handles() {
+    let fx = Fx::start(Opts::default()).await;
+    let p = seed(&fx).await;
+    flag(&fx, Flag::Approvals).await;
+    flag(&fx, Flag::OntologyApprove).await;
+    flag(&fx, Flag::McpToolsV2).await;
+    let (id, _) = propose(&fx, &p.models[0].id).await;
+
+    // Rows saved by an earlier release also use the public projection.
+    let mut proposals: Vec<Value> = fx.b.db.get("v1_switches").unwrap().unwrap();
+    proposals[0]["proposed_by"] = json!(format!("session:{}", fx.b.id));
+    fx.b.db.put("v1_switches", &proposals).unwrap();
+
+    let finance = member(&fx, Role::Finance).await;
+    let read = key(&fx, &["read", "ontology:read"]).await;
+    let (status, info) = fx.get(&format!("/v1/switches/{id}"), Some(&finance), None).await;
+    assert_eq!(status, Http::OK);
+    assert!(info["proposed_by"].as_str().unwrap().starts_with("session:wsh_"));
+    assert!(!info.to_string().contains(&fx.b.id));
+    let mcp = rpc(&fx, &read, "tools/call", json!({"name": "switch_status", "arguments": {"switch": id}})).await;
+    assert_eq!(mcp["result"]["structuredContent"]["switch"]["proposed_by"], info["proposed_by"]);
+
+    let (status, draft) = send(fx.req(M::POST, "/v1/ontology/drafts", None).header("cookie", fx.cookie())).await;
+    assert_eq!(status, Http::CREATED, "{draft}");
+    let (status, approved) = send(fx.req(M::POST, &format!("/v1/ontology/drafts/{}/approve", draft["id"].as_str().unwrap()), None).header("cookie", fx.cookie())).await;
+    assert_eq!(status, Http::OK, "{approved}");
+    assert!(approved["ontology"]["approved_by"].as_str().unwrap().starts_with("session:wsh_"));
+    let stored = serde_json::to_value(crate::ontology::approved(&fx.b.db).unwrap().unwrap()).unwrap();
+    assert_eq!(stored["approved_by"], approved["ontology"]["approved_by"]);
+    let (status, audit) = fx.get("/api/audit", Some(&finance), None).await;
+    assert_eq!(status, Http::OK, "{audit}");
+    assert_eq!(audit["intact"], true);
+    assert!(!audit.to_string().contains(&fx.b.id));
+}
+
+#[tokio::test]
+async fn review_a2_webhook_payloads_and_audit_hide_private_identifiers() {
+    let fx = Fx::start(Opts::default()).await;
+    flag(&fx, Flag::WebhooksOut).await;
+    let hooks = key(&fx, &["webhooks:write"]).await;
+    let (url, got) = receiver().await;
+    let (status, endpoint) = send(fx.req(M::POST, "/v1/webhooks", Some(&hooks)).json(&json!({"url": format!("{url}?tag=private-path-marker"), "events": ["*"]}))).await;
+    assert_eq!(status, Http::CREATED, "{endpoint}");
+    let id = endpoint["id"].as_str().unwrap();
+    let (status, delivery) = send(fx.req(M::POST, &format!("/v1/webhooks/{id}/test"), Some(&hooks))).await;
+    assert_eq!(status, Http::OK, "{delivery}");
+    assert!(delivery["payload"]["workspace"].as_str().unwrap().starts_with("wsh_"));
+    let body: Value = serde_json::from_str(&got.lock().unwrap()[0].1).unwrap();
+    assert_eq!(body["workspace"], delivery["payload"]["workspace"]);
+
+    let finance = member(&fx, Role::Finance).await;
+    let (status, audit) = fx.get("/api/audit", Some(&finance), None).await;
+    assert_eq!(status, Http::OK);
+    let created = audit["entries"].as_array().unwrap().iter().find(|row| row["action"] == "webhook.created").unwrap();
+    assert_eq!(created["detail"]["host"], "127.0.0.1");
+    assert!(!created.to_string().contains("private-path-marker"));
+}
+
+#[tokio::test]
+async fn review_a3_ingest_bearer_and_implicit_session_are_not_v1_principals() {
+    let fx = Fx::start(Opts { legacy: true, ..Default::default() }).await;
+    for credential in [None, Some("legacy-ingest-token-fixture")] {
+        let (status, response) = fx.get("/v1/margin", credential, None).await;
+        assert_eq!((status, code(&response)), (Http::UNAUTHORIZED, "invalid_key"));
+        let (status, response) = send(fx.req(M::POST, "/v1/ontology/drafts", credential)).await;
+        assert_eq!((status, code(&response)), (Http::UNAUTHORIZED, "invalid_key"));
+    }
+    let (status, _) = fx.get("/api/keys", Some("legacy-ingest-token-fixture"), None).await;
+    assert_eq!(status, Http::OK);
+}
+
+#[tokio::test]
+async fn review_a4_idempotency_rechecks_target_workspace_and_feature_flag() {
+    let fx = Fx::start(Opts::default()).await;
+    let p = seed(&fx).await;
+    flag(&fx, Flag::Approvals).await;
+    let writer = key(&fx, &["switch:write"]).await;
+    let call = || fx.req(M::POST, "/v1/switches", Some(&writer)).header("idempotency-key", "same-proposal")
+        .json(&json!({"model": p.models[0].id, "customers": ["cus_v1_hollow"]}));
+    let (status, first) = send(call()).await;
+    assert_eq!(status, Http::CREATED, "{first}");
+    assert!(first["confirmation_id"].is_string());
+    let (status, replay) = send(call()).await;
+    assert_eq!(status, Http::CREATED);
+    assert_eq!(replay["id"], first["id"]);
+    assert!(replay["confirmation_id"].is_null());
+    let (status, wrong_workspace) = send(call().header("x-pricelab-workspace", DEFAULT_WS)).await;
+    assert_eq!((status, code(&wrong_workspace)), (Http::NOT_FOUND, "not_found"));
+    fx.app.gov.set_flag(Flag::Approvals, flags::Scope::Workspace(fx.b.id.clone()), false, Actor::system("test")).await.unwrap();
+    let (status, disabled) = send(call()).await;
+    assert_eq!((status, code(&disabled)), (Http::FORBIDDEN, "flag_off"));
+}
+
+#[tokio::test]
+async fn review_a5_revoking_a_maker_revokes_delegated_http_and_mcp_access() {
+    let fx = Fx::start(Opts::default()).await;
+    let (admin, maker) = fx.app.gov.add_member(&fx.b.id, Role::Admin, "delegator", Actor::system("test")).await.unwrap();
+    let (status, created) = send(fx.req(M::POST, "/v1/keys", Some(&admin)).json(&json!({"scopes": ["read", "write", "switch:approve"]}))).await;
+    assert_eq!(status, Http::OK, "{created}");
+    let delegated = created["key"].as_str().unwrap();
+    let draft = || fx.req(M::POST, "/v1/ontology/drafts", Some(delegated)).header("idempotency-key", "old-draft");
+    assert_eq!(draft().send().await.unwrap().status(), Http::CREATED);
+    fx.app.gov.revoke_member(&fx.b.id, &maker.id, Actor::system("test")).await.unwrap();
+    let (status, cached) = send(draft()).await;
+    assert_eq!((status, code(&cached)), (Http::FORBIDDEN, "forbidden_role"));
+    let (status, _) = send(fx.req(M::POST, "/mcp", Some(delegated)).json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))).await;
+    assert_eq!(status, Http::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn review_a6_mcp_ontology_checks_the_ontology_scope_at_call_time() {
+    let fx = Fx::start(Opts::default()).await;
+    let read = key(&fx, &["read"]).await;
+    let ontology = key(&fx, &["read", "ontology:read"]).await;
+    let arguments = json!({"name": "pricing_ontology", "arguments": {}});
+    let forbidden = rpc(&fx, &read, "tools/call", arguments.clone()).await;
+    assert_eq!(forbidden["error"]["code"], -32602);
+    let allowed = rpc(&fx, &ontology, "tools/call", arguments).await;
+    assert_eq!(allowed["result"]["isError"], false);
+}
+
+#[tokio::test]
+async fn review_a8_digest_needs_an_operator_catcher_even_on_a_loopback_public_url() {
+    let fx = Fx::start(Opts::default()).await;
+    flag(&fx, Flag::DigestDecision).await;
+    let write = key(&fx, &["write"]).await;
+    let (url, _) = receiver().await;
+    let (status, refused) = send(fx.req(M::PUT, "/v1/digest", Some(&write)).json(&json!({"enabled":true, "slack_webhook_url":url}))).await;
+    assert_eq!((status, code(&refused)), (Http::BAD_REQUEST, "destination_not_allowed"));
+}
+
+#[tokio::test]
+async fn review_a9_disabling_webhooks_pauses_queued_deliveries() {
+    let fx = Fx::start(Opts::default()).await;
+    flag(&fx, Flag::WebhooksOut).await;
+    let hooks = key(&fx, &["webhooks:write"]).await;
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = attempts.clone();
+    let catcher = axum::Router::new().route("/retry", axum::routing::post(move || {
+        let count = count.clone();
+        async move {
+            if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Http::SERVICE_UNAVAILABLE
+            } else {
+                Http::OK
+            }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/retry", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, catcher).await.unwrap() });
+    let (status, endpoint) = send(fx.req(M::POST, "/v1/webhooks", Some(&hooks)).json(&json!({"url": url, "events": ["*"]}))).await;
+    assert_eq!(status, Http::CREATED, "{endpoint}");
+    super::webhooks::emit(&fx.app, &fx.b, "switch.approval_requested", json!({})).await;
+    super::webhooks::deliver_due(&fx.app).await;
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // Make the retry due without sleeping through the backoff.
+    fx.b.db.conn().execute("update v1_webhook_deliveries set next_at = 0", []).unwrap();
+    fx.app.gov.set_flag(Flag::WebhooksOut, flags::Scope::Workspace(fx.b.id.clone()), false, Actor::system("test")).await.unwrap();
+    super::webhooks::deliver_due(&fx.app).await;
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    flag(&fx, Flag::WebhooksOut).await;
+    super::webhooks::deliver_due(&fx.app).await;
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let (status, log) = fx.get(&format!("/v1/webhooks/{}/deliveries", endpoint["id"].as_str().unwrap()), Some(&hooks), None).await;
+    assert_eq!(status, Http::OK);
+    assert_eq!(log["data"][0]["attempts"], 2);
+    assert_eq!(log["data"][0]["status"], "delivered");
+}
+
+#[tokio::test]
+async fn review_a10_confirmation_binds_account_ontology_subscriptions_and_price_inputs() {
+    let fx = Fx::start(Opts::default()).await;
+    let p = seed(&fx).await;
+    flag(&fx, Flag::Approvals).await;
+    flag(&fx, Flag::OntologyApprove).await;
+    let admin = member(&fx, Role::Admin).await;
+    let model = p.models[0].id.clone();
+    let snapshot: crate::sync::Snapshot = fx.b.db.get("snapshot").unwrap().unwrap();
+    for changed in ["account", "subscription", "schedule", "component", "ontology"] {
+        let (id, confirmation) = propose(&fx, &model).await;
+        let mut modified = snapshot.clone();
+        match changed {
+            "account" => modified.account_id = "acct_other".into(),
+            "subscription" => modified.customers[1].subscription_id = Some("sub_other".into()),
+            "schedule" => modified.customers[1].schedule_id = Some("sub_sched_other".into()),
+            "component" => {
+                let mut pricing = p.clone();
+                pricing.models[0].tiers[0].components[0].amount_cents += 101;
+                fx.b.db.put("proposals", &pricing).unwrap();
+            }
+            "ontology" => {
+                let (status, draft) = send(fx.req(M::POST, "/v1/ontology/drafts", None).header("cookie", fx.cookie())).await;
+                assert_eq!(status, Http::CREATED);
+                let path = format!("/v1/ontology/drafts/{}/approve", draft["id"].as_str().unwrap());
+                assert_eq!(fx.req(M::POST, &path, Some(&admin)).send().await.unwrap().status(), Http::OK);
+            }
+            _ => unreachable!(),
+        }
+        fx.b.db.put("snapshot", &modified).unwrap();
+        let (status, refused) = send(confirm(&fx, &id, Some(&admin), &confirmation, changed)).await;
+        assert_eq!((status, code(&refused)), (Http::CONFLICT, "stale_proposal"), "{changed}: {refused}");
+        fx.b.db.put("snapshot", &snapshot).unwrap();
+        fx.b.db.put("proposals", &p).unwrap();
+    }
+    assert!(fx.b.db.get::<crate::switch::Run>("switch_run").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn review_a11_a_confirmation_claim_keeps_one_durable_execution_id() {
+    let fx = Fx::start(Opts::default()).await;
+    let p = seed(&fx).await;
+    flag(&fx, Flag::Approvals).await;
+    let admin = member(&fx, Role::Admin).await;
+    let (id, confirmation) = propose(&fx, &p.models[0].id).await;
+    // This fixture has no billable subscriptions. The failed execution still consumes the claim.
+    let _ = tokio::join!(
+        send(confirm(&fx, &id, Some(&admin), &confirmation, "first")),
+        send(confirm(&fx, &id, Some(&admin), &confirmation, "overlap")),
+    );
+    let audit = fx.app.gov.audit(&fx.b.id).await.unwrap();
+    assert_eq!(audit.iter().filter(|row| row.action == "switch.confirm_failed" && row.target_id == id).count(), 1);
+    let all: Vec<Value> = fx.b.db.get("v1_switches").unwrap().unwrap();
+    let run = all[0]["run_id"].as_str().unwrap();
+    assert!(uuid::Uuid::parse_str(run).is_ok());
+    let (status, refusal) = send(confirm(&fx, &id, Some(&admin), &confirmation, "second")).await;
+    assert_eq!((status, code(&refusal)), (Http::CONFLICT, "conflict"));
+    let all: Vec<Value> = fx.b.db.get("v1_switches").unwrap().unwrap();
+    assert_eq!(all[0]["run_id"], run);
+}
+
+#[tokio::test]
+async fn review_a14_v1_ontology_approval_checks_its_flag_even_on_replay() {
+    let fx = Fx::start(Opts::default()).await;
+    seed(&fx).await;
+    let admin = member(&fx, Role::Admin).await;
+    let (status, draft) = send(fx.req(M::POST, "/v1/ontology/drafts", None).header("cookie", fx.cookie())).await;
+    assert_eq!(status, Http::CREATED);
+    let path = format!("/v1/ontology/drafts/{}/approve", draft["id"].as_str().unwrap());
+    let approve = || fx.req(M::POST, &path, Some(&admin)).header("idempotency-key", "approval");
+    let (status, off) = send(approve()).await;
+    assert_eq!((status, code(&off)), (Http::FORBIDDEN, "flag_off"));
+    flag(&fx, Flag::OntologyApprove).await;
+    assert_eq!(approve().send().await.unwrap().status(), Http::OK);
+    fx.app.gov.set_flag(Flag::OntologyApprove, flags::Scope::Workspace(fx.b.id.clone()), false, Actor::system("test")).await.unwrap();
+    let (status, off) = send(approve()).await;
+    assert_eq!((status, code(&off)), (Http::FORBIDDEN, "flag_off"));
+
+    assert_eq!(fx.req(M::POST, "/api/ontology/draft", Some(&admin)).send().await.unwrap().status(), Http::OK);
+    assert_eq!(fx.req(M::POST, "/api/ontology/approve", Some(&admin)).json(&json!({"approved_by":"fixture admin"})).send().await.unwrap().status(), Http::OK);
+}

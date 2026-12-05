@@ -339,8 +339,6 @@ impl NeedScope for Reads {
 pub struct Access<S> {
     pub ws: Arc<Ws>,
     pub via: Via,
-    /// the api key, when the caller used one
-    pub key: Option<crate::keys::KeyRecord>,
     _scope: std::marker::PhantomData<S>,
 }
 
@@ -459,7 +457,7 @@ fn ws_env(ws: &Ws) -> crate::keys::Environment {
 impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
     type Rejection = Response;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
-        let wrap = |ws, via, key| Access { ws, via, key, _scope: std::marker::PhantomData };
+        let wrap = |ws, via| Access { ws, via, _scope: std::marker::PhantomData };
         // the legacy token is checked first, so a self-hoster whose token happens to start
         // with pl_ keeps working
         let cred = credential(app, &parts.headers);
@@ -474,17 +472,17 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
             let ws = app.get(DEFAULT_WS).ok_or_else(|| {
                 bad(StatusCode::PRECONDITION_REQUIRED, "Connect a Stripe sandbox key to start").into_response()
             })?;
-            return Ok(wrap(ws, Via::Legacy, None));
+            return Ok(wrap(ws, Via::Legacy));
         }
         if let Cred::Key(key) = cred {
-            let (ws, rec) = key_access(app, &parts.headers, key, S::SCOPE).await?;
+            let (ws, _) = key_access(app, &parts.headers, key, S::SCOPE).await?;
             if let Some(slot) = parts.extensions.get::<gate::KeyWs>() {
                 let _ = slot.0.set(ws.id.clone());
             }
-            return Ok(wrap(ws, Via::Key, Some(rec)));
+            return Ok(wrap(ws, Via::Key));
         }
         let W(ws) = W::from_request_parts(parts, app).await.map_err(IntoResponse::into_response)?;
-        Ok(wrap(ws, Via::Session, None))
+        Ok(wrap(ws, Via::Session))
     }
 }
 
@@ -1641,11 +1639,11 @@ pub(crate) struct SwitchReq {
 }
 
 async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchReq>) -> R<switch::Run> {
-    Ok(Json(begin_switch(app, ws, req).await?))
+    Ok(Json(begin_switch(app, ws, req, None).await?))
 }
 
 /// check and start a switch in the background, for the app and for a confirmed /v1 proposal
-async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq) -> Result<switch::Run, ApiError> {
+async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(String, v1::act::Execution)>) -> Result<switch::Run, ApiError> {
     writable(&app, &ws, "run the switch")?;
     if ws.link.as_ref().is_some_and(|l| l.1 == oauth::AppKind::Reader) {
         return Err(bad(StatusCode::UPGRADE_REQUIRED, "Moving customers needs permission to write to your Stripe account. Review what pricelab will change, then grant it"));
@@ -1656,8 +1654,13 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq) -> Result<switch::R
             return Err(bad(StatusCode::PAYMENT_REQUIRED, "Add a card on Your bill before a live switch. Nothing is charged until moved customers pay more"));
         }
     }
-    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
-    let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?;
+    let (snap, p) = match approved.as_ref() {
+        Some((_, plan)) => (plan.snapshot.clone(), plan.proposals.clone()),
+        None => (
+            ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?,
+            ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?,
+        ),
+    };
     if !p.models.iter().any(|m| m.id == req.model) {
         return Err(bad(StatusCode::BAD_REQUEST, "Unknown pricing model"));
     }
@@ -1675,8 +1678,14 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq) -> Result<switch::R
         })
         .collect();
     let valid: Vec<String> = valid.into_iter().filter(|v| !held.iter().any(|(id, _)| id == v)).collect();
+    if approved.as_ref().is_some_and(|(_, plan)| plan.schedule.len() != valid.len()) {
+        return Err(bad(StatusCode::CONFLICT, "Every approved customer needs an eligible subscription and no active hold"));
+    }
     // locked guardrails: checked here, on the server, against stripe as it is now. a blocked customer is skipped and logged
-    let replay_now: Option<Replay> = ws.db.get("replay")?;
+    let replay_now: Option<Replay> = match approved.as_ref() {
+        Some((_, plan)) => Some(plan.replay.clone()),
+        None => ws.db.get("replay")?,
+    };
     let picked: Vec<&crate::sync::Customer> = snap.customers.iter().filter(|c| valid.contains(&c.id)).collect();
     let accounts = account_blocks(&ws, &picked, true).await?;
     let mut guarded: Vec<(String, String)> = vec![];
@@ -1700,9 +1709,21 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq) -> Result<switch::R
     if valid.is_empty() {
         return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer"));
     }
-    let replay: Option<Replay> = ws.db.get("replay")?;
+    let (run_id, replay, bound_schedule) = match approved {
+        Some((id, plan)) => {
+            if !held.is_empty() || plan.schedule.len() != valid.len() {
+                return Err(bad(StatusCode::CONFLICT, "Every approved customer needs an eligible subscription and no active hold"));
+            }
+            plan.recheck(&ws, &req.model, &valid).await.map_err(|e| bad(e.status, e.message))?;
+            (id, Some(plan.replay), Some(plan.schedule))
+        }
+        None => (uuid::Uuid::new_v4().to_string(), ws.db.get("replay")?, None),
+    };
     if replay.as_ref().map(|r| r.proposals_hash != p.hash).unwrap_or(true) {
         return Err(bad(StatusCode::CONFLICT, "The pricing models changed after the last replay. Replay again before you switch"));
+    }
+    if bound_schedule.is_some() && !app.gov.flag_on(crate::platform::flags::Flag::Approvals, &ws.id).await {
+        return Err(bad(StatusCode::FORBIDDEN, "Switch approvals are off in this workspace"));
     }
     let model_name = p.models.iter().find(|m| m.id == req.model).map(|m| m.name.clone()).unwrap_or_default();
     let previous = {
@@ -1713,7 +1734,7 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq) -> Result<switch::R
         std::mem::replace(
             &mut *r,
             switch::Run {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: run_id,
                 status: "running".into(),
                 model_id: req.model.clone(),
                 model_name,
@@ -1743,6 +1764,7 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq) -> Result<switch::R
             req.model,
             valid.clone(),
             ws2.switch.clone(),
+            bound_schedule,
         )
         .await;
         let ok = res.is_ok();
@@ -2640,7 +2662,9 @@ async fn ontology_get(access: Access<OntologyRead>) -> R<Value> {
     let ws = access.ws;
     if let Some(o) = crate::ontology::approved(&ws.db)? {
         let pending = crate::ontology::draft(&ws.db)?.is_some();
-        return Ok(Json(json!({"ontology": o, "draft_pending": pending})));
+        let mut doc = serde_json::to_value(o).map_err(anyhow::Error::from)?;
+        v1::display_value(&mut doc, &ws.id);
+        return Ok(Json(json!({"ontology": doc, "draft_pending": pending})));
     }
     if let Some(d) = crate::ontology::draft(&ws.db)? {
         return Ok(Json(json!({"ontology": d, "saved": true})));
@@ -2653,7 +2677,9 @@ async fn ontology_get(access: Access<OntologyRead>) -> R<Value> {
 /// the ontology the MCP tool reports: (document, approved, saved), same order as GET /api/ontology
 fn current_ontology(ws: &Ws) -> anyhow::Result<(Value, bool, bool)> {
     if let Some(o) = crate::ontology::approved(&ws.db)? {
-        return Ok((serde_json::to_value(o)?, true, true));
+        let mut doc = serde_json::to_value(o).map_err(anyhow::Error::from)?;
+        v1::display_value(&mut doc, &ws.id);
+        return Ok((doc, true, true));
     }
     if let Some(d) = crate::ontology::draft(&ws.db)? {
         return Ok((serde_json::to_value(d)?, false, true));
@@ -2760,15 +2786,13 @@ async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Exte
     // and read ones needs the role set of the routes it opens
     let role = caller.as_ref().and_then(|c| c.role);
     for s in &scopes {
-        let (need, who): (Option<crate::platform::roles::Roles>, &str) = match s {
-            Scope::IngestWrite | Scope::PolicyRead | Scope::OntologyRead | Scope::Read => (None, ""),
-            Scope::Write => (Some(crate::platform::roles::EDITORS), "an owner, admin, finance or developer member"),
-            Scope::SwitchWrite | Scope::QuoteWrite => (Some(crate::platform::roles::MONEY), "an owner, admin or finance member"),
-            Scope::SwitchApprove | Scope::WebhooksWrite => (Some(crate::platform::roles::ADMINS), "an owner or admin"),
+        let (needs_role, who) = match s {
+            Scope::IngestWrite | Scope::PolicyRead | Scope::OntologyRead | Scope::Read => (false, ""),
+            Scope::Write => (true, "an owner, admin, finance or developer member"),
+            Scope::SwitchWrite | Scope::QuoteWrite => (true, "an owner, admin or finance member"),
+            Scope::SwitchApprove | Scope::WebhooksWrite => (true, "an owner or admin"),
         };
-        if let Some(need) = need
-            && !role.is_some_and(|r| need.has(r))
-        {
+        if needs_role && !role.is_some_and(|r| v1::scope_roles(*s).has(r)) {
             return Err(refusal(StatusCode::FORBIDDEN, "forbidden_role", format!("Only {who} can make a key with {}", s.as_str())));
         }
     }
@@ -2791,7 +2815,10 @@ async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Exte
         .map_err(|e| refusal(StatusCode::CONFLICT, "error", format!("{e:#}")))?;
     if let Some(c) = caller.as_ref() {
         // a key acts for the person who made it in four-eyes checks
-        v1::remember_key_person(&app, &rec.id, &format!("{}:{}", c.actor.kind, c.actor.id));
+        if let Err(e) = v1::remember_key_person(&app, &rec.id, &v1::Principal::caller(c).id()) {
+            let _ = app.keys.revoke(&rec.workspace, &rec.id, chrono::Utc::now().timestamp());
+            return Err(v1::error::V1Error::internal(e).into_response());
+        }
     }
     tracing::info!(target: "pricelab::keys", key = %rec.prefix, workspace = %crate::platform::handle(&ws.id), "api key created");
     let mut view = key_view(&rec);
@@ -3741,7 +3768,16 @@ async fn mcp_answer_as(app: &App, token: &str, body: &[u8], from_header: bool) -
     // an api key: its workspace, and it must at least read. write tools follow its scopes
     if from_header && crate::keys::looks_like_key(token) && app.ingest_token.as_deref() != Some(token) {
         match key_access(app, &HeaderMap::new(), token, crate::keys::Scope::Read).await {
-            Ok((ws, rec)) => return mcp_rpc(app, ws, Some(&rec), body).await,
+            Ok((ws, rec)) => {
+                let maker = match v1::key_maker(app, &ws, &rec.id).await {
+                    Ok(m) => m,
+                    Err(e) => return e.into_response(),
+                };
+                if !maker.permits(crate::keys::Scope::Read) {
+                    return refusal(StatusCode::FORBIDDEN, "forbidden_role", "This key's maker is no longer active");
+                }
+                return mcp_rpc(app, ws, Some(&rec), body).await;
+            }
             Err(r) => return r,
         }
     }
@@ -3786,6 +3822,9 @@ async fn mcp_rpc(app: &App, ws: Arc<Ws>, key: Option<&crate::keys::KeyRecord>, b
         }
         "tools/call" => {
             let name = req["params"]["name"].as_str().unwrap_or("");
+            if name == mcp::ONTOLOGY_TOOL && key.is_some_and(|k| !k.scopes.contains(&crate::keys::Scope::OntologyRead)) {
+                return Json(rpc_err(&id, -32602, "This tool requires the ontology:read scope")).into_response();
+            }
             let data = mcp::Data {
                 demo,
                 business: if demo { ws.cfg.scope.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(|| "demo".into()) } else { ws.db.get::<Snapshot>("snapshot").ok().flatten().map(|s| s.account_name).unwrap_or_default() },

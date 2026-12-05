@@ -103,6 +103,7 @@ pub async fn ontology_draft(State(app): State<App>, c: Ctx<WriteScope>) -> Resul
     responses((status = 200, body = OntologyOut), (status = 409, description = "The saved draft is not this id (stale_proposal), or there is none", body = super::error::ErrorBody)),
     security(("session" = [])))]
 pub async fn ontology_approve(State(app): State<App>, c: Ctx<OntologyScope>, Path(id): Path<String>) -> Out<OntologyOut> {
+    super::need_flag(&app, &c.ws, crate::platform::flags::Flag::OntologyApprove).await?;
     need_writable(c.demo, "approve a pricing ontology")?;
     let draft = crate::ontology::draft(&c.ws.db)?.ok_or_else(|| V1Error::conflict("No saved draft to approve. POST /v1/ontology/drafts first"))?;
     let doc = serde_json::to_value(&draft).map_err(|e| V1Error::internal(format!("{e}")))?;

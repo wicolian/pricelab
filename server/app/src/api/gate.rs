@@ -256,7 +256,7 @@ async fn audited(app: &App, caller: &Caller, matched: &MatchedPath, req: Request
     }
     let ev = crate::platform::audit::Event {
         tenant: ws.clone(),
-        actor: caller.actor.clone(),
+        actor: super::v1::display_actor(&caller.actor, ws),
         action,
         target_type: "route".into(),
         target_id: path.clone(),

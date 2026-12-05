@@ -92,7 +92,7 @@ pub fn verify(secret: &str, header: &str, body: &[u8], now: i64) -> Result<(), V
         }
     }
     let (Some(t), false) = (t, sigs.is_empty()) else { return Err(VerifyError::Malformed) };
-    if (now - t).abs() > TOLERANCE_SECS {
+    if now.abs_diff(t) > TOLERANCE_SECS as u64 {
         return Err(VerifyError::TooOld);
     }
     for s in sigs {
@@ -108,6 +108,31 @@ pub fn verify(secret: &str, header: &str, body: &[u8], now: i64) -> Result<(), V
     Err(VerifyError::Mismatch)
 }
 
+/// The reference receiver: authenticate the exact bytes, then share the deduplication
+/// transaction with the durable local action. The caller uses a database per consumer.
+#[allow(dead_code)]
+pub fn receive(
+    conn: &mut rusqlite::Connection,
+    secret: &str,
+    header: &str,
+    body: &[u8],
+    now: i64,
+    apply: impl FnOnce(&rusqlite::Transaction<'_>, &Value) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    verify(secret, header, body, now).map_err(|e| anyhow::anyhow!("signature refused: {e:?}"))?;
+    let event: Value = serde_json::from_slice(body)?;
+    let id = event["id"].as_str().filter(|id| !id.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing signed event id"))?;
+    conn.execute_batch("create table if not exists received_events(id text primary key)")?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let first = tx.execute("insert into received_events(id) values (?1) on conflict(id) do nothing", [id])? == 1;
+    if first {
+        apply(&tx, &event)?;
+    }
+    tx.commit()?;
+    Ok(first)
+}
+
 // ---------- where a webhook may go ----------
 
 /// https anywhere public; plain http only to this machine (a local test receiver).
@@ -115,11 +140,14 @@ pub fn verify(secret: &str, header: &str, body: &[u8], now: i64) -> Result<(), V
 /// `local`: this server runs on this machine, so a receiver on this machine is allowed (see `local_server`)
 pub fn check_url(raw: &str, local: bool) -> Result<reqwest::Url, V1Error> {
     let bad = |m: &str| V1Error::new(StatusCode::BAD_REQUEST, Code::DestinationNotAllowed, m);
-    let url = reqwest::Url::parse(raw.trim()).map_err(|_| bad("That is not a url"))?;
+    let mut url = reqwest::Url::parse(raw.trim()).map_err(|_| bad("That is not a url"))?;
     if !url.username().is_empty() || url.password().is_some() {
         return Err(bad("Put no user name or password in a webhook url"));
     }
     let host = host_of(&url).ok_or_else(|| bad("The url has no host"))?;
+    if url.host_str().is_some_and(|h| h.ends_with('.')) {
+        url.set_host(Some(&host)).map_err(|_| bad("That is not a valid host"))?;
+    }
     let ip: Option<IpAddr> = host.parse().ok();
     let loopback = host == "localhost" || ip.is_some_and(|ip| ip.is_loopback());
     let internal = match ip {
@@ -165,11 +193,14 @@ pub async fn vet(raw: &str, local: bool) -> Result<(reqwest::Url, Option<(String
     let url = check_url(raw, local)?;
     let bad = |m: &str| V1Error::new(StatusCode::BAD_REQUEST, Code::DestinationNotAllowed, m);
     let host = host_of(&url).ok_or_else(|| bad("The url has no host"))?;
-    // an address in the url, or this machine by name: nothing to look up
-    if host.parse::<IpAddr>().is_ok() || host == "localhost" {
+    // An IP literal connects directly. The loopback hostname is pinned as well.
+    let port = url.port_or_known_default().unwrap_or(443);
+    if host.parse::<IpAddr>().is_ok() {
         return Ok((url, None));
     }
-    let port = url.port_or_known_default().unwrap_or(443);
+    if host == "localhost" {
+        return Ok((url, Some((host, SocketAddr::from(([127, 0, 0, 1], port))))));
+    }
     let addrs: Vec<SocketAddr> = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), port)))
         .await
         .map_err(|_| bad("The webhook host did not resolve in 5 seconds"))?
@@ -310,7 +341,7 @@ pub async fn create(State(app): State<App>, c: Ctx<HooksScope>, Json(req): Json<
         )
         .map_err(V1Error::internal)?;
     }
-    audit(&app, &c.ws, &c.who, "webhook.created", "webhook", &row.id, json!({"url": row.url, "events": row.events})).await;
+    audit(&app, &c.ws, &c.who, "webhook.created", "webhook", &row.id, json!({"host": url.host_str(), "events": row.events})).await;
     Ok((StatusCode::CREATED, Json(endpoint_out(&row, Some(secret)))))
 }
 
@@ -398,7 +429,10 @@ fn delivery_rows(ws: &Ws, filter: &str, arg: &dyn rusqlite::ToSql) -> anyhow::Re
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    Ok(rows.into_iter().map(|(created, mut row)| {
+        super::display_value(&mut row.payload, &ws.id);
+        (created, row)
+    }).collect())
 }
 
 /// the delivery log of one endpoint, newest first
@@ -433,7 +467,7 @@ fn event(ws: &Ws, kind: &str, data: Value) -> Value {
         "id": format!("evt_{}", uuid::Uuid::new_v4().simple()),
         "type": kind,
         "created": chrono::Utc::now().timestamp(),
-        "workspace": ws.id,
+        "workspace": super::workspace_handle(&ws.id),
         "livemode": ws.st.is_live(),
         "data": data,
     })
@@ -477,15 +511,32 @@ pub async fn emit(app: &App, ws: &Ws, kind: &str, data: Value) {
     }
 }
 
-fn client_builder() -> reqwest::ClientBuilder {
-    // no redirects: a 30x could send a signed event to an address nobody checked
-    reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).no_proxy().user_agent("pricelab-webhooks/1")
+struct RejectDns;
+
+impl reqwest::dns::Resolve for RejectDns {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async { Err(std::io::Error::other("unvetted hostname").into()) })
+    }
 }
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| client_builder().build().unwrap_or_default());
+pub(super) fn pinned_client(pin: Option<(&str, SocketAddr)>) -> Result<reqwest::Client, reqwest::Error> {
+    let builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(RejectDns)
+        .user_agent("pricelab-webhooks/1");
+    match pin {
+        Some((host, addr)) => builder.resolve(host, addr).build(),
+        None => builder.build(),
+    }
+}
 
 /// one try of one delivery; reschedules or closes it
 async fn deliver_one(app: &App, ws: &Ws, id: &str) {
+    if !app.gov.flag_on(Flag::WebhooksOut, &ws.id).await {
+        return;
+    }
     let row: Option<(String, String, i64)> = {
         let conn = ws.db.conn();
         conn.query_row("select endpoint, payload, attempts from v1_webhook_deliveries where id = ?1 and status = 'pending'", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -513,24 +564,34 @@ async fn deliver_one(app: &App, ws: &Ws, id: &str) {
     };
     // checked when saved; checked again now (a name can be pointed somewhere else later),
     // and the request goes to the address just checked
-    let client = match vet(&ep.url, super::local_server(app)).await {
+    let (url, pin) = match vet(&ep.url, super::local_server(app)).await {
+        Ok(vetted) => vetted,
         Err(e) => {
             close("failed", None, Some(e.message), now);
             return;
         }
-        Ok((_, None)) => HTTP.clone(),
-        Ok((_, Some((host, addr)))) => match client_builder().resolve(&host, addr).build() {
-            Ok(c) => c,
-            Err(_) => {
-                close("failed", None, Some("could not make the http client".into()), now);
-                return;
-            }
-        },
     };
-    let sig = sign(&secret, now, payload.as_bytes());
-    let kind = serde_json::from_str::<Value>(&payload).ok().and_then(|v| v["type"].as_str().map(str::to_string)).unwrap_or_default();
+    let client = match pinned_client(pin.as_ref().map(|(host, addr)| (host.as_str(), *addr))) {
+        Ok(client) => client,
+        Err(_) => {
+            close("failed", None, Some("could not make the http client".into()), now);
+            return;
+        }
+    };
+    // Disabling the flag pauses queued rows without consuming retry attempts.
+    if !app.gov.flag_on(Flag::WebhooksOut, &ws.id).await {
+        return;
+    }
+    let Ok(mut event) = serde_json::from_str::<Value>(&payload) else {
+        close("failed", None, Some("could not read the queued event".into()), now);
+        return;
+    };
+    super::display_value(&mut event, &ws.id);
+    let payload = event.to_string();
+    let sig = sign(&secret, chrono::Utc::now().timestamp(), payload.as_bytes());
+    let kind = event["type"].as_str().unwrap_or_default().to_string();
     let res = client
-        .post(&ep.url)
+        .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(SIGNATURE_HEADER, sig)
         .header("pricelab-event-type", kind.clone())
@@ -675,5 +736,51 @@ mod tests {
             let e = check_url(bad, true).err().unwrap_or_else(|| panic!("{bad} was allowed"));
             assert_eq!(e.code, Code::DestinationNotAllowed, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn review_a7_the_checked_hostname_is_the_request_hostname() {
+        let canonical = check_url("https://hooks.example.com./receive", false).unwrap();
+        assert_eq!(canonical.host_str(), Some("hooks.example.com"));
+        assert_eq!(canonical.path(), "/receive");
+    }
+
+    #[test]
+    fn review_a12_receiver_retries_commit_the_action_once_and_roll_back_failures() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("create table actions(event text)").unwrap();
+        let body = br#"{"id":"evt_sample","type":"webhook.test"}"#;
+        let secret = "fixture-signing-secret";
+        let failed = receive(&mut db, secret, &sign(secret, 1000, body), body, 1000, |tx, _| {
+            tx.execute("insert into actions(event) values ('failed')", [])?;
+            anyhow::bail!("business action failed")
+        });
+        assert!(failed.is_err());
+        let invalid = receive(&mut db, secret, &sign("wrong-fixture-secret", 1000, body), body, 1000, |_, _| {
+            panic!("an unauthenticated delivery cannot reach the action")
+        });
+        assert!(invalid.is_err());
+        for (now, should_apply) in [(1001, true), (1002, false)] {
+            let applied = receive(&mut db, secret, &sign(secret, now, body), body, now, |tx, event| {
+                tx.execute("insert into actions(event) values (?1)", [event["id"].as_str().unwrap()])?;
+                Ok(())
+            }).unwrap();
+            assert_eq!(applied, should_apply);
+        }
+        let events = db.query_row("select group_concat(event) from actions", [], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(events, "evt_sample");
+    }
+
+    #[test]
+    fn review_a13_timestamp_distance_accepts_boundaries_without_overflow() {
+        let secret = "fixture-signing-secret";
+        let body = b"{}";
+        assert_eq!(verify(secret, &sign(secret, i64::MAX - 300, body), body, i64::MAX), Ok(()));
+        assert_eq!(verify(secret, &sign(secret, i64::MIN, body), body, i64::MAX), Err(VerifyError::TooOld));
     }
 }

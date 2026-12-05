@@ -28,11 +28,14 @@ pub mod webhooks;
 #[cfg(test)]
 mod tests;
 
-use super::{Access, App, NeedScope, Ws, gate, is_demo};
+use super::{App, NeedScope, Ws, gate, is_demo};
+use crate::keys::Scope;
+use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, MONEY, Roles};
+use sha2::{Digest, Sha256};
 use crate::platform::{audit::Actor, flags::Flag, roles::Role};
 use axum::{
     extract::FromRequestParts,
-    http::{StatusCode, request::Parts},
+    http::{Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
 use error::{Code, V1Error};
@@ -83,12 +86,13 @@ pub struct Principal {
 
 impl Principal {
     pub fn key(app: &App, rec: &crate::keys::KeyRecord) -> Self {
-        Principal { actor: Actor::new("key", &rec.id, "key"), role: None, scopes: Some(rec.scopes.clone()), person: key_person(app, &rec.id) }
+        Principal { actor: Actor::new("key", &rec.id, "key"), role: None, scopes: Some(rec.scopes.clone()), person: key_person(app, &rec.id).ok().flatten() }
     }
 
     pub fn caller(c: &gate::Caller) -> Self {
-        let person = Some(format!("{}:{}", c.actor.kind, c.actor.id));
-        Principal { actor: c.actor.clone(), role: c.role, scopes: None, person }
+        let actor = display_actor(&c.actor, c.workspace.as_deref().unwrap_or_default());
+        let person = Some(format!("{}:{}", actor.kind, actor.id));
+        Principal { actor, role: c.role, scopes: None, person }
     }
 
     /// may this caller confirm a switch: an owner or admin, or a key made by one with switch:approve
@@ -117,18 +121,169 @@ pub struct Ctx<S> {
 
 impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Ctx<S> {
     type Rejection = Response;
-    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
-        let caller = parts.extensions.get::<gate::Caller>().cloned();
-        let access = Access::<S>::from_request_parts(parts, app).await?;
-        let who = match (&access.key, caller) {
-            (Some(rec), _) => Principal::key(app, rec),
-            (None, Some(c)) => Principal::caller(&c),
-            (None, None) => {
-                return Err(V1Error::new(StatusCode::UNAUTHORIZED, Code::InvalidKey, "Send an api key: Authorization: Bearer pl_test_...").into_response());
-            }
+    async fn from_request_parts(parts: &mut Parts, _app: &App) -> Result<Self, Self::Rejection> {
+        let authorized = parts.extensions.get::<Authorized>().ok_or_else(|| {
+            V1Error::new(StatusCode::UNAUTHORIZED, Code::InvalidKey, "A workspace credential is required").into_response()
+        })?;
+        if authorized.who.scopes.is_some() && authorized.scope != S::SCOPE {
+            return Err(V1Error::internal("route scope mismatch").into_response());
+        }
+        Ok(Ctx { ws: authorized.ws.clone(), who: authorized.who.clone(), demo: authorized.demo, _s: std::marker::PhantomData })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Authorized {
+    pub ws: Arc<Ws>,
+    pub who: Principal,
+    pub demo: bool,
+    scope: Scope,
+}
+
+pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str) -> Result<Authorized, Response> {
+    let keys_route = matches!(path, "/v1/keys" | "/v1/keys/{id}");
+    let caller = parts.extensions.get::<gate::Caller>().cloned();
+    let auth = &parts.headers.get_all(header::AUTHORIZATION);
+    if auth.iter().count() > 1 || auth.iter().any(|value| value.to_str().is_err()) {
+        return Err(V1Error::bad("Send one readable Authorization header").into_response());
+    }
+    let credential = gate::classify(app, &parts.headers);
+    let explicit = match credential {
+        gate::Credential::Member(_) | gate::Credential::ApiKey(_) => true,
+        gate::Credential::Session => {
+            !parts.headers.contains_key(header::AUTHORIZATION)
+                && (super::cookie_ws(&parts.headers).is_some()
+                    || (keys_route && app.ingest_token.is_none())
+                    || (app.base.default_readonly && matches!(parts.method, Method::GET | Method::HEAD)))
+        }
+        gate::Credential::Legacy => keys_route,
+    };
+    if !explicit {
+        return Err(V1Error::new(StatusCode::UNAUTHORIZED, Code::InvalidKey, "Send a scoped api key, member token, or workspace session").into_response());
+    }
+
+    let legacy = credential == gate::Credential::Legacy;
+    let scope = match (path, &parts.method) {
+        ("/v1/ontology", _) => Scope::OntologyRead,
+        ("/v1/switches", &Method::POST) | ("/v1/replays", &Method::POST) => Scope::SwitchWrite,
+        ("/v1/switches/{id}/confirm", _) => Scope::SwitchApprove,
+        ("/v1/drafts" | "/v1/sync" | "/v1/ontology/drafts" | "/v1/digest" | "/v1/digest/test", &Method::POST | &Method::PUT) => Scope::Write,
+        (p, _) if p.starts_with("/v1/webhooks") => Scope::WebhooksWrite,
+        _ => Scope::Read,
+    };
+    let (ws, who) = if let gate::Credential::ApiKey(token) = credential {
+        let (ws, rec) = super::key_access(app, &parts.headers, token, scope).await?;
+        let maker = key_maker(app, &ws, &rec.id).await.map_err(IntoResponse::into_response)?;
+        require_maker(&maker, scope).map_err(IntoResponse::into_response)?;
+        (ws, Principal::key(app, &rec))
+    } else {
+        let super::W(ws) = super::W::from_request_parts(parts, app).await.map_err(IntoResponse::into_response)?;
+        if legacy && ws.id != super::DEFAULT_WS {
+            return Err(V1Error::not_found("No such workspace").into_response());
+        }
+        if keys_route {
+            super::key_admin(app, &ws, &parts.headers)?;
+        }
+        let mut who = Principal::caller(&caller.ok_or_else(|| V1Error::new(StatusCode::UNAUTHORIZED, Code::InvalidKey, "A workspace credential is required").into_response())?);
+        if legacy {
+            who.actor = Actor::new("legacy", "ingest", "owner");
+        }
+        (ws, who)
+    };
+    let demo = is_demo(app, &ws);
+    if !matches!(parts.method, Method::GET | Method::HEAD) {
+        let flag = match path {
+            "/v1/switches" | "/v1/switches/{id}/confirm" => Some(Flag::Approvals),
+            "/v1/ontology/drafts/{id}/approve" => Some(Flag::OntologyApprove),
+            "/v1/digest" | "/v1/digest/test" => Some(Flag::DigestDecision),
+            p if p.starts_with("/v1/webhooks") => Some(Flag::WebhooksOut),
+            _ => None,
         };
-        let demo = is_demo(app, &access.ws);
-        Ok(Ctx { ws: access.ws, who, demo, _s: std::marker::PhantomData })
+        if let Some(flag) = flag {
+            need_flag(app, &ws, flag).await.map_err(IntoResponse::into_response)?;
+        }
+        need_writable(demo, "make this change").map_err(IntoResponse::into_response)?;
+    }
+    Ok(Authorized { ws, who, demo, scope })
+}
+
+/// the role floor for a delegated scope, also used when issuing the key
+pub(super) fn scope_roles(scope: Scope) -> Roles {
+    match scope {
+        Scope::Write => EDITORS,
+        Scope::SwitchWrite | Scope::QuoteWrite => MONEY,
+        Scope::SwitchApprove | Scope::WebhooksWrite => ADMINS,
+        _ => EVERYONE,
+    }
+}
+
+pub(super) enum KeyMaker {
+    Active(Role),
+    Unknown,
+    Inactive,
+}
+
+pub(super) async fn key_maker(app: &App, ws: &Ws, key_id: &str) -> Result<KeyMaker, V1Error> {
+    let Some(person) = key_person(app, key_id).map_err(V1Error::internal)? else { return Ok(KeyMaker::Unknown) };
+    let session = format!("session:{}", workspace_handle(&ws.id));
+    let member_id = if person == session {
+        crate::platform::members::session_member_id(&ws.id)
+    } else {
+        person.strip_prefix("member:").unwrap_or(&person).to_string()
+    };
+    let members = app.gov.members(&ws.id).await?;
+    Ok(members.into_iter().find(|m| m.id == member_id && m.revoked_at.is_none())
+        .map_or(KeyMaker::Inactive, |m| KeyMaker::Active(m.role)))
+}
+
+impl KeyMaker {
+    pub(super) fn permits(&self, scope: Scope) -> bool {
+        match self {
+            Self::Active(role) => scope_roles(scope).has(*role),
+            Self::Unknown => matches!(scope, Scope::Read | Scope::OntologyRead | Scope::PolicyRead | Scope::IngestWrite),
+            Self::Inactive => false,
+        }
+    }
+}
+
+pub(super) fn require_maker(maker: &KeyMaker, scope: Scope) -> Result<(), V1Error> {
+    if maker.permits(scope) {
+        return Ok(());
+    }
+    // Old approval keys without a recorded maker cannot count as an approver.
+    let code = if matches!(maker, KeyMaker::Unknown) && scope == Scope::SwitchApprove {
+        Code::SecondApproverNeeded
+    } else {
+        Code::ForbiddenRole
+    };
+    Err(V1Error::new(StatusCode::FORBIDDEN, code, "The key needs an active maker with permission for this action"))
+}
+
+/// Stable display identifier. The session credential always stays on the server.
+pub(crate) fn workspace_handle(id: &str) -> String {
+    if id == super::DEFAULT_WS {
+        return id.to_string();
+    }
+    let digest = Sha256::digest(format!("pricelab:workspace-handle:{id}"));
+    format!("wsh_{}", &hex::encode(digest)[..24])
+}
+
+pub(super) fn display_value(value: &mut serde_json::Value, workspace: &str) {
+    match value {
+        serde_json::Value::String(s) if s == workspace || workspace != super::DEFAULT_WS && s.contains(workspace) => {
+            *s = s.replace(workspace, &workspace_handle(workspace));
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| display_value(v, workspace)),
+        serde_json::Value::Object(items) => items.values_mut().for_each(|v| display_value(v, workspace)),
+        _ => {}
+    }
+}
+
+pub(super) fn display_actor(actor: &Actor, workspace: &str) -> Actor {
+    if actor.kind == "session" {
+        Actor::new("session", &workspace_handle(workspace), &actor.role)
+    } else {
+        actor.clone()
     }
 }
 
@@ -257,8 +412,8 @@ pub async fn audit(app: &App, ws: &Ws, who: &Principal, action: &str, target_typ
         actor: who.actor.clone(),
         action: action.into(),
         target_type: target_type.into(),
-        target_id: target_id.into(),
-        detail,
+        target_id: if target_id == ws.id { workspace_handle(&ws.id) } else { target_id.into() },
+        detail: { let mut detail = detail; display_value(&mut detail, &ws.id); detail },
     };
     if let Err(e) = app.gov.record(ev).await {
         tracing::error!(target: "pricelab::audit", workspace = %ws.id, action, "audit row not written: {e:#}");
@@ -270,7 +425,7 @@ fn key_people(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
 }
 
 /// remember who made a key, so the key counts as that person in four-eyes checks
-pub fn remember_key_person(app: &App, key_id: &str, person: &str) {
+pub fn remember_key_person(app: &App, key_id: &str, person: &str) -> rusqlite::Result<()> {
     let conn = app.accounts.conn();
     let done = key_people(&conn).and_then(|()| {
         conn.execute(
@@ -278,17 +433,19 @@ pub fn remember_key_person(app: &App, key_id: &str, person: &str) {
             rusqlite::params![key_id, person, chrono::Utc::now().timestamp()],
         )
     });
-    if let Err(e) = done {
-        tracing::error!(target: "pricelab::keys", key_id, "key maker not kept: {e}");
-    }
+    done.map(|_| ())
 }
 
 /// who made this key, if pricelab kept it
-pub fn key_person(app: &App, key_id: &str) -> Option<String> {
+fn key_person(app: &App, key_id: &str) -> rusqlite::Result<Option<String>> {
     use rusqlite::OptionalExtension;
     let conn = app.accounts.conn();
-    key_people(&conn).ok()?;
-    conn.query_row("select person from v1_key_people where key_id = ?1", rusqlite::params![key_id], |r| r.get(0)).optional().ok().flatten()
+    key_people(&conn)?;
+    let person: Option<String> = conn.query_row("select person from v1_key_people where key_id = ?1", [key_id], |r| r.get(0)).optional()?;
+    Ok(person.map(|person| match person.strip_prefix("session:") {
+        Some(id) if !id.starts_with("wsh_") => format!("session:{}", workspace_handle(id)),
+        _ => person,
+    }))
 }
 
 /// true when this server runs on the machine it serves (PUBLIC_URL is localhost or a loopback

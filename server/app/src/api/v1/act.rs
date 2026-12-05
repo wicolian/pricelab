@@ -13,6 +13,8 @@
 //! guardrails, finance holds and Stripe steps, checked again when it runs.
 
 use super::super::{App, SwitchReq, begin_switch};
+use std::collections::BTreeMap;
+use rusqlite::OptionalExtension;
 use super::error::{Code, V1Error};
 use super::page::{PageQuery, page};
 use super::{ApproveScope, Ctx, Out, Principal, ReadScope, SwitchScope, audit, need_flag, need_writable};
@@ -57,12 +59,14 @@ pub struct Diff {
     pub rules_version: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Stored {
     id: String,
     status: String,
     diff: Diff,
     confirm_hash: String,
+    #[serde(default)]
+    execution_hash: Option<String>,
     created_at: i64,
     expires_at: i64,
     proposed_by: String,
@@ -152,10 +156,33 @@ fn load(ws: &super::Ws) -> Result<Vec<Stored>, V1Error> {
     Ok(ws.db.get::<Vec<Stored>>(STORE)?.unwrap_or_default())
 }
 
-fn save(ws: &super::Ws, all: &[Stored]) -> Result<(), V1Error> {
+fn update<T>(ws: &super::Ws, change: impl FnOnce(&mut Vec<Stored>) -> Result<T, V1Error>) -> Result<T, V1Error> {
+    let mut conn = ws.db.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(V1Error::internal)?;
+    let saved: Option<String> = tx.query_row("select value from kv where key = ?1", [STORE], |r| r.get(0))
+        .optional().map_err(V1Error::internal)?;
+    let mut all = saved.as_deref().map(serde_json::from_str).transpose().map_err(V1Error::internal)?.unwrap_or_default();
+    let result = change(&mut all)?;
     let start = all.len().saturating_sub(KEEP);
-    ws.db.put(STORE, &all[start..].to_vec())?;
-    Ok(())
+    let encoded = serde_json::to_string(&all[start..]).map_err(V1Error::internal)?;
+    tx.execute(
+        "insert into kv(key,value,updated) values (?1,?2,?3) on conflict(key) do update set value=excluded.value, updated=excluded.updated",
+        rusqlite::params![STORE, encoded, chrono::Utc::now().timestamp()],
+    ).map_err(V1Error::internal)?;
+    tx.commit().map_err(V1Error::internal)?;
+    Ok(result)
+}
+
+fn transition(ws: &super::Ws, expected: &Stored, set: impl FnOnce(&mut Stored)) -> Result<Stored, V1Error> {
+    update(ws, |all| {
+        let row = all.iter_mut().find(|row| row.id == expected.id)
+            .ok_or_else(|| V1Error::not_found("No such switch proposal in this workspace"))?;
+        if row != expected {
+            return Err(V1Error::conflict("This proposal changed or was already confirmed"));
+        }
+        set(row);
+        Ok(row.clone())
+    })
 }
 
 fn receipt(ws: &super::Ws, run_id: &Option<String>) -> Option<Receipt> {
@@ -165,10 +192,11 @@ fn receipt(ws: &super::Ws, run_id: &Option<String>) -> Option<Receipt> {
         Some(r) if &r.id == id => r,
         _ => ws.db.get::<crate::switch::Run>("switch_run").ok().flatten().filter(|r| &r.id == id)?,
     };
+    let mask = |text: &str| text.replace(&ws.id, &super::workspace_handle(&ws.id));
     Some(Receipt {
         status: run.status.clone(),
-        steps: run.steps.iter().map(|s| ReceiptStep { at: super::rfc3339(s.at), label: s.label.clone(), detail: s.detail.clone(), object: s.object.clone(), ok: s.ok }).collect(),
-        error: run.error.clone(),
+        steps: run.steps.iter().map(|s| ReceiptStep { at: super::rfc3339(s.at), label: s.label.clone(), detail: mask(&s.detail), object: s.object.as_deref().map(mask), ok: s.ok }).collect(),
+        error: run.error.as_deref().map(mask),
     })
 }
 
@@ -194,19 +222,103 @@ fn out(ws: &super::Ws, s: &Stored, confirmation: Option<String>) -> SwitchOut {
         diff: s.diff.clone(),
         created_at: super::rfc3339(s.created_at),
         expires_at: super::rfc3339(s.expires_at),
-        proposed_by: s.proposed_by.clone(),
-        confirmed_by: s.confirmed_by.clone(),
+        proposed_by: s.proposed_by.replace(&format!("session:{}", ws.id), &format!("session:{}", super::workspace_handle(&ws.id))),
+        confirmed_by: s.confirmed_by.as_ref().map(|actor| actor.replace(&format!("session:{}", ws.id), &format!("session:{}", super::workspace_handle(&ws.id)))),
         confirmed_at: s.confirmed_at.and_then(super::rfc3339),
         self_approved: s.self_approved,
         confirmation_id: confirmation,
         receipt,
-        note: s.note.clone(),
+        note: s.note.as_ref().map(|note| note.replace(&ws.id, &super::workspace_handle(&ws.id))),
         next,
     }
 }
 
+/// All inputs the worker uses, captured together with the signed diff. A new request
+/// recomputes the fingerprint, and the worker receives these values rather than reloading them.
+pub(in crate::api) struct Execution {
+    pub snapshot: crate::sync::Snapshot,
+    pub proposals: crate::pricing::Proposals,
+    pub replay: crate::replay::Replay,
+    pub schedule: BTreeMap<String, crate::switch::BoundSchedule>,
+    local_hash: String,
+    live_hash: String,
+}
+
+impl Execution {
+    fn fingerprint(&self) -> String {
+        hash(&format!("{}:{}", self.local_hash, self.live_hash))
+    }
+
+    pub(in crate::api) async fn recheck(&self, ws: &super::Ws, model: &str, customers: &[String]) -> Result<(), V1Error> {
+        let (_, fresh) = current_plan(ws, model, customers)?;
+        if fresh.local_hash != self.local_hash || fresh.check_stripe(ws).await?.live_hash != self.live_hash {
+            return Err(stale());
+        }
+        // Check local data once more after Stripe reads finish.
+        if current_plan(ws, model, customers)?.1.local_hash != self.local_hash {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
+    async fn check_stripe(mut self, ws: &super::Ws) -> Result<Self, V1Error> {
+        use futures::{StreamExt, TryStreamExt, stream};
+        let st = ws.st.why("Switch: verify the account, subscriptions and schedules in the confirmation");
+        let chosen: Vec<_> = self.snapshot.customers.iter().filter(|c| self.schedule.contains_key(&c.id)).cloned().collect();
+        if chosen.is_empty() {
+            return Ok(self);
+        }
+        let account = st.get("/v1/account", &crate::stripe::Form::new()).await.map_err(|_| stale())?;
+        if account["id"].as_str() != Some(self.snapshot.account_id.as_str()) {
+            return Err(stale());
+        }
+        let facts: BTreeMap<String, (i64, serde_json::Value)> = stream::iter(chosen).map(|c| {
+            let st = st.clone();
+            async move {
+                let sub = c.subscription_id.as_deref().ok_or_else(stale)?;
+                let form = crate::stripe::Form::new().set("expand[]", "discounts");
+                let live = st.get(&format!("/v1/subscriptions/{sub}"), &form).await.map_err(|_| stale())?;
+                let item = &live["items"]["data"][0];
+                let coupon = live["discounts"][0]["coupon"]["id"].as_str().or(live["discounts"][0]["source"]["coupon"].as_str());
+                if live["id"].as_str() != Some(sub) || live["customer"].as_str() != Some(&c.id)
+                    || live["status"].as_str() != Some(&c.sub_status) || live["currency"].as_str() != Some(&c.currency)
+                    || live["schedule"].as_str() != c.schedule_id.as_deref()
+                    || coupon != c.discount_coupon.as_deref()
+                    || live["items"]["data"].as_array().map(Vec::len) != Some(1)
+                    || item["id"].as_str() != c.subscription_item_id.as_deref()
+                    || item["price"]["id"].as_str() != Some(&c.price_id)
+                    || item["quantity"].as_i64().unwrap_or(1) != c.quantity
+                    || item["current_period_end"].as_i64() != Some(c.period_end) {
+                    return Err(stale());
+                }
+                let schedule = match &c.schedule_id {
+                    Some(id) => st.get(&format!("/v1/subscription_schedules/{id}"), &crate::stripe::Form::new()).await.map_err(|_| stale())?,
+                    None => serde_json::Value::Null,
+                };
+                let start = if c.schedule_id.is_some() {
+                    schedule["current_phase"]["start_date"].as_i64()
+                } else {
+                    item["current_period_start"].as_i64()
+                }.filter(|start| *start > 0 && *start < c.period_end).ok_or_else(stale)?;
+                Ok((c.id.clone(), (start, schedule)))
+            }
+        }).buffer_unordered(8).try_collect().await?;
+        for (id, (start, _)) in &facts {
+            if let Some(schedule) = self.schedule.get_mut(id) {
+                schedule.phase_start = *start;
+            }
+        }
+        self.live_hash = hash(&serde_json::to_string(&facts).map_err(V1Error::internal)?);
+        Ok(self)
+    }
+}
+
+fn stale() -> V1Error {
+    V1Error::new(StatusCode::CONFLICT, Code::StaleProposal, "The account, pricing or schedule changed after this proposal. Propose again")
+}
+
 /// the diff a proposal would freeze right now, or why there is none
-fn current_diff(ws: &super::Ws, model: &str, customers: &[String]) -> Result<Diff, V1Error> {
+fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Diff, Execution), V1Error> {
     let p: crate::pricing::Proposals = ws.db.get("proposals")?.ok_or_else(|| V1Error::not_ready("No pricing drafts yet. POST /v1/drafts makes them"))?;
     let m = p.models.iter().find(|m| m.id == model).ok_or_else(|| V1Error::bad(format!("No draft with id {model}. GET /v1/drafts lists them")))?;
     let r: crate::replay::Replay = ws.db.get("replay")?.filter(|r: &crate::replay::Replay| r.status == "done").ok_or_else(|| V1Error::not_ready("No finished replay. POST /v1/replays, then propose"))?;
@@ -239,7 +351,7 @@ fn current_diff(ws: &super::Ws, model: &str, customers: &[String]) -> Result<Dif
             }
         })
         .collect();
-    Ok(Diff {
+    let diff = Diff {
         replay_id: super::decide::replay_id(&r),
         drafts_hash: p.hash.clone(),
         model: m.id.clone(),
@@ -247,14 +359,50 @@ fn current_diff(ws: &super::Ws, model: &str, customers: &[String]) -> Result<Dif
         customers: ids,
         rows,
         rules_version: rules_version(),
-    })
+    };
+    let selected: Vec<_> = snap.customers.iter().filter(|c| diff.customers.contains(&c.id)).collect();
+    let now = chrono::Utc::now().timestamp();
+    let mut schedule = BTreeMap::new();
+    for c in selected.iter().filter(|c| c.subscription_id.is_some() && c.items == 1) {
+        let row = r.rows.iter().find(|row| row.customer == c.id).ok_or_else(stale)?;
+        if row.actual_cents.is_empty() || row.models.get(model).is_none_or(Vec::is_empty)
+            || row.previews.get(model).and_then(|ids| ids.last()).is_none_or(String::is_empty)
+            || row.currency != c.currency
+            || m.tier_for(&c.plan).is_none() || c.currency != "usd" {
+            return Err(stale());
+        }
+        let at = crate::guard::switch_at(c.period_end, now.clamp(c.period_end - 31 * 86_400, c.period_end));
+        schedule.insert(c.id.clone(), crate::switch::BoundSchedule { at, phase_start: 0 });
+    }
+    let ontology = crate::ontology::approved(&ws.db)?;
+    let notes: Vec<crate::finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let holds: Vec<_> = crate::finance::holds(&notes, &today).into_iter()
+        .filter(|(id, _)| diff.customers.iter().any(|chosen| chosen == id)).collect();
+    let price_forms: Vec<_> = m.tiers.iter().map(|tier| {
+        let forms: Vec<_> = tier.components.iter().map(|c| crate::replay::price_form(c, "usd").0).collect();
+        (&tier.plan, forms)
+    }).collect();
+    let terms = json!({
+        "account": snap.account_id, "linked_account": ws.account["id"],
+        "connection": ws.link.as_ref().map(|(id, _)| id), "account_header": ws.cfg.stripe_account,
+        "livemode": ws.st.is_live(), "ontology": ontology, "holds": holds,
+        "model": m, "price_forms": price_forms, "schedule": schedule, "customers": selected, "meters": snap.meters,
+        "scope": ws.cfg.scope_meta(), "meter_prefix": ws.cfg.meter_prefix(),
+        "shadow_prices": r.shadow_prices,
+        "rows": r.rows.iter().filter(|row| diff.customers.contains(&row.customer)).collect::<Vec<_>>(),
+        "diff": diff,
+    });
+    let local_hash = hash(&terms.to_string());
+    Ok((diff, Execution { snapshot: snap, proposals: p, replay: r, schedule, local_hash, live_hash: String::new() }))
 }
 
 /// propose a switch: shared by POST /v1/switches and the MCP propose_switch tool
 pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool, req: ProposeIn) -> Result<SwitchOut, V1Error> {
     need_flag(app, ws, Flag::Approvals).await?;
     need_writable(demo, "switch customers")?;
-    let diff = current_diff(ws, &req.model, &req.customers)?;
+    let (diff, plan) = current_plan(ws, &req.model, &req.customers)?;
+    let plan = plan.check_stripe(ws).await?;
     let now = chrono::Utc::now().timestamp();
     let id = format!("sw_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
     let confirmation = format!("swc_{}", uuid::Uuid::new_v4().simple());
@@ -263,6 +411,7 @@ pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool
         status: "proposed".into(),
         diff,
         confirm_hash: hash(&confirmation),
+        execution_hash: Some(plan.fingerprint()),
         created_at: now,
         expires_at: now + CONFIRM_SECS,
         proposed_by: who.id(),
@@ -273,9 +422,7 @@ pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool
         run_id: None,
         note: None,
     };
-    let mut all = load(ws)?;
-    all.push(s.clone());
-    save(ws, &all)?;
+    update(ws, |all| { all.push(s.clone()); Ok(()) })?;
     audit(app, ws, who, "switch.proposed", "switch", &id, json!({"model": s.diff.model, "customers": s.diff.customers.len(), "replay": s.diff.replay_id})).await;
     let o = out(ws, &s, Some(confirmation));
     super::webhooks::emit(app, ws, "switch.approval_requested", json!({"switch": o.id, "model": o.diff.model_name, "customers": o.diff.customers.len(), "expires_at": o.expires_at})).await;
@@ -298,12 +445,10 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
     if !who.approver() {
         return Err(V1Error::new(StatusCode::FORBIDDEN, Code::ForbiddenRole, "Only an owner or admin confirms a switch (or a key an owner or admin made with switch:approve)"));
     }
-    let mut all = load(ws)?;
-    let Some(i) = all.iter().position(|s| s.id == id) else {
+    let Some(s) = load(ws)?.into_iter().find(|s| s.id == id) else {
         return Err(V1Error::not_found("No such switch proposal in this workspace"));
     };
     let now = chrono::Utc::now().timestamp();
-    let s = all[i].clone();
     if s.status != "proposed" {
         return Err(V1Error::conflict(format!("This proposal is {}, not waiting for a confirmation", s.status)));
     }
@@ -312,14 +457,13 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
         return Err(V1Error::new(StatusCode::FORBIDDEN, Code::ConfirmationMismatch, "That confirmation id is not this proposal's"));
     }
     if now > s.expires_at {
-        all[i].status = "expired".into();
-        save(ws, &all)?;
+        transition(ws, &s, |row| row.status = "expired".into())?;
         return Err(V1Error::new(StatusCode::GONE, Code::ConfirmationExpired, "The 15 minutes to confirm have passed. Propose again"));
     }
     // four eyes compares people, not credentials: a key counts as whoever made it, and a key
     // whose maker is not known never counts as a second person
     let same_person = match (&who.person, &s.proposed_person) {
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => a == b || (b == &format!("session:{}", ws.id) && a == &format!("session:{}", super::workspace_handle(&ws.id))),
         _ => true,
     };
     if same_person && approvers(app, ws).await > 1 {
@@ -330,42 +474,52 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
         };
         return Err(V1Error::new(StatusCode::FORBIDDEN, Code::SecondApproverNeeded, why));
     }
-    // the diff must still be the world as it is: same replay, same drafts, same customers' rows
-    let fresh = current_diff(ws, &s.diff.model, &s.diff.customers);
-    if fresh.as_ref().map(|d| d != &s.diff).unwrap_or(true) {
-        all[i].status = "stale".into();
-        all[i].note = Some(match fresh {
-            Err(e) => e.message,
-            Ok(_) => "The replay, the drafts or the guardrails changed after the proposal".into(),
-        });
-        save(ws, &all)?;
-        return Err(V1Error::new(StatusCode::CONFLICT, Code::StaleProposal, "What this proposal was built on changed (replay, drafts or guardrails). Nothing ran. Propose again"));
-    }
-    // used once, whatever happens next
-    all[i].status = "confirmed".into();
-    all[i].confirmed_by = Some(who.id());
-    all[i].confirmed_at = Some(now);
-    all[i].self_approved = same_person;
-    save(ws, &all)?;
-    let run = begin_switch(app.clone(), ws.clone(), SwitchReq { model: s.diff.model.clone(), customers: s.diff.customers.clone() }).await;
-    let mut all = load(ws)?;
-    let Some(i) = all.iter().position(|x| x.id == id) else { return Err(V1Error::internal("proposal vanished")) };
-    match run {
-        Ok(r) => {
-            all[i].status = "running".into();
-            all[i].run_id = Some(r.id.clone());
+    let fresh = match current_plan(ws, &s.diff.model, &s.diff.customers) {
+        Ok((diff, plan)) if diff == s.diff => plan.check_stripe(ws).await,
+        _ => Err(stale()),
+    };
+    let plan = match fresh {
+        Ok(plan) if s.execution_hash.as_deref() == Some(plan.fingerprint().as_str()) => plan,
+        _ => {
+            transition(ws, &s, |row| row.status = "stale".into())?;
+            return Err(stale());
         }
+    };
+    let now = chrono::Utc::now().timestamp();
+    if now > s.expires_at {
+        transition(ws, &s, |row| row.status = "expired".into())?;
+        return Err(V1Error::new(StatusCode::GONE, Code::ConfirmationExpired, "The 15 minutes to confirm have passed. Propose again"));
+    }
+    if who.actor.kind == "key" {
+        let maker = super::key_maker(app, ws, &who.actor.id).await?;
+        super::require_maker(&maker, crate::keys::Scope::SwitchApprove)?;
+    }
+    // Keep the claim and execution id in the same transaction. A second HTTP or MCP caller
+    // cannot launch the same proposal even if the first run has already ended.
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let claimed = transition(ws, &s, |row| {
+        row.status = "confirmed".into();
+        row.confirmed_by = Some(who.id());
+        row.confirmed_at = Some(now);
+        row.self_approved = same_person;
+        row.run_id = Some(run_id.clone());
+    })?;
+    let req = SwitchReq { model: s.diff.model.clone(), customers: s.diff.customers.clone() };
+    let run = begin_switch(app.clone(), ws.clone(), req, Some((run_id, plan))).await;
+    let started = match run {
+        Ok(_) => transition(ws, &claimed, |row| row.status = "running".into())?,
         Err(e) => {
-            all[i].status = "error".into();
-            all[i].note = Some(e.1.clone());
-            save(ws, &all)?;
-            audit(app, ws, who, "switch.confirm_failed", "switch", id, json!({"reason": e.1})).await;
-            return Err(e.into());
+            let err = V1Error::from(e);
+            transition(ws, &claimed, |row| {
+                row.status = if err.code == Code::StaleProposal { "stale" } else { "error" }.into();
+                row.note = Some(err.message.clone());
+            })?;
+            audit(app, ws, who, "switch.confirm_failed", "switch", id, json!({"code": err.code.as_str()})).await;
+            return Err(err);
         }
-    }
-    save(ws, &all)?;
-    audit(app, ws, who, "switch.confirmed", "switch", id, json!({"self_approved": same_person, "proposed_by": s.proposed_by, "run": all[i].run_id})).await;
-    Ok(out(ws, &all[i], None))
+    };
+    audit(app, ws, who, "switch.confirmed", "switch", id, json!({"self_approved": same_person, "run": started.run_id})).await;
+    Ok(out(ws, &started, None))
 }
 
 /// propose moving customers to a draft. nothing changes in Stripe until someone confirms

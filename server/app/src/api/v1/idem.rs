@@ -10,7 +10,7 @@
 //! failed (5xx) are not kept, so the same key can be tried again after a fix.
 //! routes that move money ([`REQUIRED`]) refuse a write with no key.
 
-use super::super::{App, gate};
+use super::super::App;
 use super::error::{Code, V1Error};
 use axum::{
     body::{Body, to_bytes},
@@ -38,23 +38,6 @@ fn table(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
             status integer not null, content_type text, body blob, created integer not null,
             primary key(scope, key))",
     )
-}
-
-/// whose keys these are: the workspace and the one caller in it (member, session or api key).
-/// a stored answer goes back only to the caller who made it, never to a teammate or another key
-/// that sends the same words. None (no slot, the handler decides): no caller the gate knows, or a
-/// key that is unknown or revoked, so a revoked key never gets a stored answer back
-fn scope_of(app: &App, req: &Request) -> Option<String> {
-    if let Some(c) = req.extensions().get::<gate::Caller>() {
-        return c.workspace.as_ref().map(|ws| format!("{ws}|{}:{}", c.actor.kind, c.actor.id));
-    }
-    let bearer = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
-    if !crate::keys::looks_like_key(bearer) {
-        return None;
-    }
-    let found = app.keys.find(bearer).ok().flatten();
-    let rec = crate::keys::identify(found.as_ref(), None).ok()?;
-    Some(format!("{}|key:{}", rec.workspace.as_str(), rec.id))
 }
 
 /// a stored row: fingerprint, http status (0 while running), content type, body
@@ -102,21 +85,39 @@ fn keep(status: StatusCode) -> bool {
 
 pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Request, next: Next) -> Response {
     let path = matched.as_ref().map(|m| m.as_str().to_string()).unwrap_or_default();
-    let write = matches!(*req.method(), Method::POST | Method::PUT | Method::DELETE | Method::PATCH);
-    if !write || !path.starts_with("/v1/") {
+    if !path.starts_with("/v1/") || path == "/v1/openapi.json" {
         return next.run(req).await;
     }
-    let key = req.headers().get(HEADER).map(|v| v.to_str().map(str::trim).map(str::to_string));
-    let key = match key {
-        None if REQUIRED.contains(&path.as_str()) => {
-            return V1Error::new(StatusCode::BAD_REQUEST, Code::IdempotencyKeyRequired, "This request moves money: send an Idempotency-Key header (any unique string, for example a uuid)").into_response();
+    let write = matches!(*req.method(), Method::POST | Method::PUT | Method::DELETE | Method::PATCH);
+    let key = if write {
+        match req.headers().get(HEADER).map(|v| v.to_str().map(str::trim)) {
+            None if REQUIRED.contains(&path.as_str()) => {
+                return V1Error::new(StatusCode::BAD_REQUEST, Code::IdempotencyKeyRequired, "This request moves money: send an Idempotency-Key header (any unique string, for example a uuid)").into_response();
+            }
+            None => None,
+            Some(Ok(k)) if !k.is_empty() && k.len() <= 255 => Some(k.to_string()),
+            Some(_) => return V1Error::bad("Idempotency-Key is 1 to 255 printable characters").into_response(),
         }
-        None => return next.run(req).await,
-        Some(Ok(k)) if !k.is_empty() && k.len() <= 255 => k,
-        Some(_) => return V1Error::bad("Idempotency-Key is 1 to 255 printable characters").into_response(),
+    } else {
+        None
     };
-    let Some(scope) = scope_of(&app, &req) else {
-        // no workspace yet: the handler refuses, and nothing is remembered
+    let (mut parts, body) = req.into_parts();
+    let authorized = match super::authorize(&app, &mut parts, &path).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    // Preserve the established namespace for successful requests, including in-flight writes
+    // from before this release. The self-host key-admin exception has its own namespace.
+    let identity = if authorized.who.actor.kind == "session" {
+        format!("session:{}", authorized.ws.id)
+    } else {
+        authorized.who.id()
+    };
+    let scope = format!("{}|{identity}", authorized.ws.id);
+    let workspace = authorized.ws.id.clone();
+    parts.extensions.insert(authorized);
+    let req = Request::from_parts(parts, body);
+    let Some(key) = key else {
         return next.run(req).await;
     };
     let (parts, body) = req.into_parts();
@@ -143,7 +144,8 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
             return V1Error::new(StatusCode::CONFLICT, Code::IdempotencyInProgress, "A request with this Idempotency-Key is still running. Try again in a moment").into_response();
         }
         Slot::Replay(status, ct, body) => {
-            tracing::info!(target: "pricelab::v1", workspace = %scope, path, "idempotent replay");
+            tracing::info!(target: "pricelab::v1", path, "idempotent replay");
+            let body = replay_body(&path, &workspace, &body);
             let mut res = Response::new(Body::from(body));
             *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             if let Some(ct) = ct.and_then(|c| HeaderValue::from_str(&c).ok()) {
@@ -174,10 +176,26 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
         let conn = app.accounts.conn();
         if let Err(e) = conn.execute(
             "update v1_idempotency set status = ?3, content_type = ?4, body = ?5 where scope = ?1 and key = ?2",
-            params![scope, key, status.as_u16() as i64, ct, out.to_vec()],
+            params![scope, key, status.as_u16() as i64, ct, replay_body(&path, &workspace, &out)],
         ) {
             tracing::error!(target: "pricelab::v1", "idempotency answer not kept: {e:#}");
         }
     }
     Response::from_parts(rparts, Body::from(out))
+}
+
+/// One-time values are returned only by the request that ran the handler.
+fn replay_body(path: &str, workspace: &str, out: &[u8]) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(out) else { return out.to_vec() };
+    let original = value.clone();
+    if let Some(fields) = value.as_object_mut() {
+        match path {
+            "/v1/keys" => { fields.remove("key"); }
+            "/v1/webhooks" => { fields.remove("secret"); }
+            "/v1/switches" => { fields.remove("confirmation_id"); }
+            _ => {}
+        }
+    }
+    super::display_value(&mut value, workspace);
+    if original == value { out.to_vec() } else { serde_json::to_vec(&value).unwrap_or_default() }
 }
