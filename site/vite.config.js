@@ -15,6 +15,8 @@ const input = Object.fromEntries(
   pages.map((p) => [p, resolve(root, p === 'index' ? 'index.html' : `${p}/index.html`)]).concat([['404', resolve(root, '404.html')]]),
 )
 
+// cents to dollars as the demo writes them: $18,524 and $185.24
+const usd = (cents) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 function demoData() {
@@ -74,6 +76,9 @@ function demoData() {
     'output.less': perOutput.pay_less,
     'today.margin': `${d.replay_results.today.margin_pct.toFixed(1)}%`,
     'today.losing': d.replay_results.today.customers_losing_money,
+    'fee.revenue': usd(d.pricing_example.revenue_cents),
+    'fee.amount': usd(d.pricing_example.fee_cents),
+    'fee.window': d.pricing_example.label,
     'coverage.exact': `${d.data_sources_coverage.matched_exactly_pct}%`,
     'coverage.name': `${d.data_sources_coverage.matched_by_name_pct}%`,
   }
