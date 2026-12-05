@@ -2,7 +2,7 @@
 //! and a small key/value store for cached snapshots, proposals and runs.
 
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
@@ -58,10 +58,24 @@ impl Db {
              create table if not exists audr_records(
                record_id text primary key, corrects text, component text not null, merge_key text not null,
                run_id text not null, outcome text, customer text not null, feature text not null, model text not null,
-               input_tokens integer not null, output_tokens integer not null, cost_micros integer, ts integer not null);
-             create index if not exists audr_records_key on audr_records(merge_key);
+               provider text not null, input_tokens integer not null, output_tokens integer not null, cost_micros integer,
+               ts integer not null, confirmed integer not null);
+             create index if not exists audr_records_key on audr_records(customer, merge_key);
              create index if not exists audr_records_corrects on audr_records(corrects);
              create index if not exists audr_records_run on audr_records(customer, run_id);
+             create view if not exists audr_live_records as
+               select r.* from audr_records r where r.confirmed = 1
+                 and not exists (select 1 from audr_records c where c.corrects = r.record_id and c.confirmed = 1);
+             create view if not exists audr_cost_events as
+               select 'src:audr:' || length(customer) || ':' || customer || ':' || merge_key as id,
+                      customer, feature, model, provider, input_tokens, output_tokens, cost_micros, ts
+               from (
+                 select r.*, row_number() over (
+                   partition by customer, merge_key
+                   order by case component when 'provider' then 0 when 'router' then 1 else 2 end, ts desc, record_id desc
+                 ) as choice
+                 from audr_live_records r where cost_micros is not null
+               ) where choice = 1 and (cost_micros > 0 or input_tokens > 0 or output_tokens > 0);
              create table if not exists kv(key text primary key, value text not null, updated integer not null);",
         )?;
         Ok(Self(Arc::new(Mutex::new(conn))))
@@ -86,19 +100,46 @@ impl Db {
         Ok(n)
     }
 
-    /// cost grouped by customer, feature and model inside [from, to).
-    /// events the app reported itself win: provider cost collected by `pricelab init`
-    /// (ids start with "src:") counts only on days the customer has no app events,
-    /// so the same spend is never counted twice and other days are not lost.
+    /// Keep legacy app precedence. Where AUDR matches a provider/model/day,
+    /// count the call detail plus the portion of the provider total it does
+    /// not cover. Provider rows outside matching coverage retain their cost.
     pub fn costs_between(&self, from: i64, to: i64) -> Result<Vec<CostRow>> {
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare(
-            "select customer, feature, model, sum(cost_micros), sum(input_tokens+output_tokens), count(*)
-             from cost_events e where ts >= ?1 and ts < ?2
-               and (substr(e.id, 1, 4) != 'src:' or not exists (
-                 select 1 from cost_events a where a.customer = e.customer and substr(a.id, 1, 4) != 'src:'
-                   and a.ts >= ?1 and a.ts < ?2 and a.ts / 86400 = e.ts / 86400))
-             group by customer, feature, model",
+            "with audr as (
+               select * from audr_cost_events where ts >= ?1 and ts < ?2
+             ), coverage as (
+               select customer, provider, model, ts / 86400 as day, sum(cost_micros) as cost,
+                      sum(input_tokens + output_tokens) as tokens
+               from audr where provider != '' group by customer, provider, model, day
+             ), existing as (
+               select e.*, substr(id, 1, 4) = 'src:' as source,
+                      substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1) as provider
+               from cost_events e where ts >= ?1 and ts < ?2
+                 and (substr(e.id, 1, 4) != 'src:' or not exists (
+                   select 1 from cost_events a where a.customer = e.customer and substr(a.id, 1, 4) != 'src:'
+                     and a.ts >= ?1 and a.ts < ?2 and a.ts / 86400 = e.ts / 86400))
+             ), overlap as (
+               select e.customer, e.feature, e.model, e.cost_micros, e.input_tokens + e.output_tokens as tokens,
+                      sum(e.cost_micros) over bucket - a.cost as balance,
+                      sum(e.input_tokens + e.output_tokens) over bucket - a.tokens as token_balance
+               from existing e join coverage a
+                 on e.source and a.customer = e.customer and a.provider = e.provider
+                 and a.model = e.model and a.day = e.ts / 86400
+               window bucket as (partition by a.customer, a.provider, a.model, a.day order by e.id)
+             ), costs as (
+               select e.customer, e.feature, e.model, e.cost_micros, e.input_tokens + e.output_tokens as tokens
+               from existing e where not e.source or not exists (
+                 select 1 from coverage a where a.customer = e.customer and a.provider = e.provider
+                   and a.model = e.model and a.day = e.ts / 86400)
+               union all
+               select customer, feature, model, cost_micros, input_tokens + output_tokens from audr
+               union all
+               select customer, feature, model, min(cost_micros, max(0, balance)), min(tokens, max(0, token_balance))
+               from overlap where min(cost_micros, max(0, balance)) > 0 or min(tokens, max(0, token_balance)) > 0
+             )
+             select customer, feature, model, sum(cost_micros), sum(tokens), count(*)
+             from costs group by customer, feature, model",
         )?;
         let rows = stmt
             .query_map(params![from, to], |r| {
@@ -118,7 +159,9 @@ impl Db {
     pub fn costs_raw(&self, from: i64) -> Result<Vec<CostEvent>> {
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare(
-            "select id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts from cost_events where ts >= ?1",
+            "select id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts from cost_events where ts >= ?1
+             union all
+             select id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts from audr_cost_events where ts >= ?1",
         )?;
         let rows = stmt
             .query_map(params![from], |r| {
@@ -169,36 +212,38 @@ impl Db {
     /// cost events the app reported itself (not collected from a provider)
     pub fn app_cost_count(&self) -> Result<i64> {
         let conn = self.0.lock().unwrap();
-        Ok(conn.query_row("select count(*) from cost_events where substr(id, 1, 4) != 'src:'", [], |r| r.get(0))?)
+        Ok(conn.query_row("select (select count(*) from cost_events where substr(id, 1, 4) != 'src:') +
+                                   (select count(*) from audr_cost_events)", [], |r| r.get(0))?)
     }
 
     pub fn cost_count(&self) -> Result<i64> {
         let conn = self.0.lock().unwrap();
-        Ok(conn.query_row("select count(*) from cost_events", [], |r| r.get(0))?)
+        Ok(conn.query_row("select (select count(*) from cost_events) + (select count(*) from audr_cost_events)", [], |r| r.get(0))?)
     }
 
-    /// (run_id, outcome, resource name) of the live AUDR records: a customer's
-    /// runs inside [from, to), or the given runs when `runs` is not empty
-    pub fn audr_task_rows(&self, customer: Option<&str>, runs: &[String], from: i64, to: i64) -> Result<Vec<(String, Option<String>, String)>> {
+    /// (customer, run_id, outcome, resource name) of live AUDR records.
+    /// Use the requested customer/date window or the explicit customer/run pairs.
+    pub fn audr_task_rows(&self, customer: Option<&str>, runs: &[(&str, &str)], from: i64, to: i64) -> Result<Vec<crate::ontology::TaskRow>> {
         let conn = self.0.lock().unwrap();
-        let live = "not exists (select 1 from audr_records c where c.corrects = r.record_id)";
         let mut out = vec![];
         let mut push = |r: &rusqlite::Row| -> rusqlite::Result<()> {
-            out.push((r.get(0)?, r.get(1)?, r.get(2)?));
+            out.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
             Ok(())
         };
         if runs.is_empty() {
-            let mut stmt = conn.prepare(&format!(
-                "select run_id, outcome, model from audr_records r where customer = ?1 and ts >= ?2 and ts < ?3 and {live}"
-            ))?;
+            let mut stmt = conn.prepare(
+                "select customer, run_id, outcome, model from audr_live_records where customer = ?1 and ts >= ?2 and ts < ?3"
+            )?;
             let mut rows = stmt.query(params![customer.unwrap_or(""), from, to])?;
             while let Some(r) = rows.next()? {
                 push(r)?;
             }
         } else {
-            let mut stmt = conn.prepare(&format!("select run_id, outcome, model from audr_records r where run_id = ?1 and {live}"))?;
-            for run in runs {
-                let mut rows = stmt.query(params![run])?;
+            let mut stmt = conn.prepare(
+                "select customer, run_id, outcome, model from audr_live_records where customer = ?1 and run_id = ?2"
+            )?;
+            for (customer, run) in runs {
+                let mut rows = stmt.query(params![customer, run])?;
                 while let Some(r) = rows.next()? {
                     push(r)?;
                 }
@@ -207,11 +252,13 @@ impl Db {
         Ok(out)
     }
 
-    /// (runs, runs with a harness outcome) among the AUDR records
+    /// (runs, runs with a harness outcome) among live account-scoped runs.
     pub fn audr_run_outcomes(&self) -> Result<(i64, i64)> {
         let conn = self.0.lock().unwrap();
         Ok(conn.query_row(
-            "select count(distinct run_id), count(distinct case when outcome is not null then run_id end) from audr_records",
+            "select count(*), coalesce(sum(has_outcome), 0) from (
+               select max(outcome is not null) as has_outcome from audr_live_records group by customer, run_id
+             )",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
@@ -222,88 +269,85 @@ impl Db {
         Ok(())
     }
 
-    /// store AUDR records as the spec's sink: a record_id already seen is skipped,
-    /// a correction replaces the record it names, and records that share
-    /// (run_id, span_id) become one cost event, so a replay or a second emitter
-    /// never adds the same operation twice. Err(msg) refuses the whole batch.
+    /// Store each record once. An out-of-order correction becomes visible
+    /// only when its whole chain reaches an original in the same account and emitter component.
     pub fn ingest_audr(&self, recs: &[crate::audr::AudrRec]) -> Result<std::result::Result<AudrStored, String>> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         let mut out = AudrStored::default();
-        let mut keys = std::collections::BTreeSet::new();
         for r in recs {
-            let seen: i64 = tx.query_row("select count(*) from audr_records where record_id = ?1", params![r.record_id], |x| x.get(0))?;
-            if seen > 0 {
+            let seen: bool = tx.query_row(
+                "select exists (select 1 from audr_records where record_id = ?1)", params![r.record_id], |x| x.get(0)
+            )?;
+            if seen {
                 out.duplicates += 1;
                 continue;
             }
-            if let Some(old) = &r.corrects {
-                let row: Option<(String, String)> = tx
-                    .query_row("select component, merge_key from audr_records where record_id = ?1", params![old], |x| Ok((x.get(0)?, x.get(1)?)))
-                    .ok();
-                if let Some((component, key)) = row {
-                    if component != r.component {
-                        return Ok(Err(format!(
-                            "record {}: corrects: a correction must come from the same emitter.component as {old} ({component})",
-                            r.record_id
-                        )));
+            let confirmed = if let Some(old) = &r.corrects {
+                let parent: Option<(String, String, bool)> = tx.query_row(
+                    "select component, customer, confirmed from audr_records where record_id = ?1",
+                    params![old], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
+                ).optional()?;
+                match parent {
+                    Some((component, customer, _)) if component != r.component || customer != r.customer => {
+                        return Ok(Err("corrects must refer to a record from the same customer and emitter component".into()));
                     }
-                    keys.insert(key);
+                    Some((_, _, confirmed)) => confirmed,
+                    None => false,
                 }
-            }
+            } else {
+                true
+            };
             tx.execute(
-                "insert into audr_records(record_id,corrects,component,merge_key,run_id,outcome,customer,feature,model,input_tokens,output_tokens,cost_micros,ts)
-                 values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                params![r.record_id, r.corrects, r.component, r.merge_key, r.run_id, r.outcome, r.customer, r.feature, r.model, r.input_tokens, r.output_tokens, r.cost_micros, r.ts],
+                "insert into audr_records(record_id,corrects,component,merge_key,run_id,outcome,customer,feature,model,provider,input_tokens,output_tokens,cost_micros,ts,confirmed)
+                 values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![r.record_id, r.corrects, r.component, r.merge_key, r.run_id, r.outcome, r.customer, r.feature, r.model, r.provider, r.input_tokens, r.output_tokens, r.cost_micros, r.ts, confirmed],
             )?;
-            keys.insert(r.merge_key.clone());
+            if confirmed {
+                tx.execute(
+                    "with recursive ready(id) as (
+                       select ?1 union all
+                       select c.record_id from ready join audr_records c on c.corrects = ready.id
+                       where c.confirmed = 0 and c.customer = ?2 and c.component = ?3
+                     )
+                     update audr_records set confirmed = 1 where record_id in (select id from ready where id != ?1)",
+                    params![r.record_id, r.customer, r.component],
+                )?;
+            }
             out.stored += 1;
             if r.cost_micros.is_none() {
                 out.unpriced.push(r.record_id.clone());
             }
         }
-        for key in keys {
-            // the live record with an asserted usd cost; a corrected record is not live.
-            // if emitters break the one-writer rule, provider beats router beats harness
-            let id = format!("audr:{key}");
-            let best: Option<CostEvent> = tx
-                .query_row(
-                    "select customer, feature, model, input_tokens, output_tokens, cost_micros, ts from audr_records r
-                     where merge_key = ?1 and cost_micros is not null
-                       and not exists (select 1 from audr_records c where c.corrects = r.record_id)
-                     order by case component when 'provider' then 0 when 'router' then 1 else 2 end, ts desc, record_id desc
-                     limit 1",
-                    params![key],
-                    |x| {
-                        Ok(CostEvent {
-                            id: id.clone(),
-                            customer: x.get(0)?,
-                            feature: x.get(1)?,
-                            model: x.get(2)?,
-                            input_tokens: x.get(3)?,
-                            output_tokens: x.get(4)?,
-                            cost_micros: x.get(5)?,
-                            ts: x.get(6)?,
-                        })
-                    },
-                )
-                .ok();
-            match best {
-                // an all-zero correction is a void: the operation drops out
-                Some(e) if e.cost_micros > 0 || e.input_tokens + e.output_tokens > 0 => {
-                    tx.execute(
-                        "insert or replace into cost_events(id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts)
-                         values (?1,?2,?3,?4,?5,?6,?7,?8)",
-                        params![e.id, e.customer, e.feature, e.model, e.input_tokens, e.output_tokens, e.cost_micros, e.ts],
-                    )?;
-                }
-                _ => {
-                    tx.execute("delete from cost_events where id = ?1", params![id])?;
-                }
-            }
-        }
         tx.commit()?;
         Ok(Ok(out))
+    }
+
+    /// Replace the published document and consume its draft in one write transaction.
+    pub fn promote<T: DeserializeOwned + Serialize, E>(
+        &self,
+        published: &str,
+        draft: &str,
+        update: impl FnOnce(Option<T>, Option<T>) -> std::result::Result<T, E>,
+    ) -> Result<std::result::Result<T, E>> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let read = |key| -> Result<Option<T>> {
+            let json: Option<String> = tx.query_row("select value from kv where key = ?1", [key], |r| r.get(0)).optional()?;
+            Ok(json.map(|value| serde_json::from_str(&value)).transpose()?)
+        };
+        let value = match update(read(published)?, read(draft)?) {
+            Ok(value) => value,
+            Err(e) => return Ok(Err(e)),
+        };
+        tx.execute(
+            "insert into kv(key,value,updated) values(?1,?2,?3)
+             on conflict(key) do update set value=excluded.value, updated=excluded.updated",
+            params![published, serde_json::to_string(&value)?, chrono::Utc::now().timestamp()],
+        )?;
+        tx.execute("delete from kv where key = ?1", [draft])?;
+        tx.commit()?;
+        Ok(Ok(value))
     }
 
     pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
@@ -393,5 +437,21 @@ mod tests {
         assert_eq!(total(&db, "cus_b"), 700);
         assert_eq!(total(&db, "cus_c"), 5);
         assert!(db.replace_source_costs("openai", 0, 1000, &[ev("app-2", "cus_a", 1, 1)]).is_err());
+    }
+
+    #[test]
+    fn ontology_approval_rolls_back_when_the_draft_cannot_be_consumed() {
+        use crate::ontology::{approve, approved, build_draft, draft, save_draft};
+
+        let db = Db::open(":memory:").unwrap();
+        let original = build_draft(None, &db, 60.0, 100).unwrap();
+        save_draft(&db, &original).unwrap();
+        db.0.lock().unwrap().execute_batch(
+            "create trigger keep_draft before delete on kv when old.key = 'ontology_draft'
+             begin select raise(abort, 'fixture refused draft delete'); end;",
+        ).unwrap();
+        assert!(approve(&db, original.clone(), "reviewer", 101).is_err());
+        assert!(approved(&db).unwrap().is_none(), "publication must roll back with the draft delete");
+        assert_eq!(draft(&db).unwrap(), Some(original));
     }
 }

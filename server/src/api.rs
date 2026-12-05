@@ -623,7 +623,11 @@ async fn start_seed(State(app): State<App>, W(ws): W) -> R<SeedState> {
 
 /// on a public demo the server's own workspace is view only: nothing writes to its stripe account
 fn writable(app: &App, ws: &Ws, what: &str) -> Result<(), ApiError> {
-    if is_demo(app, ws) {
+    write_allowed(is_demo(app, ws), what)
+}
+
+fn write_allowed(demo: bool, what: &str) -> Result<(), ApiError> {
+    if demo {
         return Err(bad(StatusCode::FORBIDDEN, format!("This is demo data, so it is view only. Connect your own sandbox to {what}.")));
     }
     Ok(())
@@ -1783,9 +1787,17 @@ async fn metronome_ledger(W(ws): W) -> R<Value> {
 /// who may send cost: the ingest token when one is set, else any workspace but the look-only demo
 fn ingest_allowed(app: &App, ws: &Ws, headers: &HeaderMap, what: &str) -> Result<(), ApiError> {
     let Ok(token) = std::env::var("PRICELAB_INGEST_TOKEN") else {
-        // without a token, the shared demo workspace stays look-only like every other write
         return writable(app, ws, what);
     };
+    check_ingest_token(&token, headers)
+}
+
+fn audr_ingest_allowed(demo: bool, token: Option<&str>, headers: &HeaderMap) -> Result<(), ApiError> {
+    write_allowed(demo, "send AUDR records")?;
+    token.map_or(Ok(()), |token| check_ingest_token(token, headers))
+}
+
+fn check_ingest_token(token: &str, headers: &HeaderMap) -> Result<(), ApiError> {
     let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
     let want = format!("Bearer {token}");
     let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
@@ -1795,28 +1807,27 @@ fn ingest_allowed(app: &App, ws: &Ws, headers: &HeaderMap, what: &str) -> Result
     Ok(())
 }
 
+fn valid_cost_event(e: &CostEvent, now: i64) -> bool {
+    (0..=100_000_000).contains(&e.cost_micros)
+        && e.ts > now - 400 * 86_400
+        && e.ts < now + 86_400
+        && [&e.id, &e.customer, &e.feature, &e.model].iter().all(|s| !s.is_empty() && s.len() <= 200)
+        && e.input_tokens >= 0
+        && e.output_tokens >= 0
+        // src: ids belong to cost pricelab collects from the providers itself
+        && !e.id.starts_with("src:")
+}
+
 async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(events): Json<Vec<CostEvent>>) -> R<Value> {
     ingest_allowed(&app, &ws, &headers, "send cost events")?;
     if events.len() > 5000 {
         return Err(bad(StatusCode::PAYLOAD_TOO_LARGE, "Send at most 5000 events per call"));
     }
     let now = chrono::Utc::now().timestamp();
-    let ok = |e: &CostEvent| {
-        (0..=100_000_000).contains(&e.cost_micros)
-            && e.ts > now - 400 * 86_400
-            && e.ts < now + 86_400
-            && [&e.id, &e.customer, &e.feature, &e.model].iter().all(|s| !s.is_empty() && s.len() <= 200)
-            && e.input_tokens >= 0
-            && e.output_tokens >= 0
-            // src: ids belong to cost pricelab collects from the providers itself,
-            // audr: ids to operations merged from AUDR records
-            && !e.id.starts_with("src:")
-            && !e.id.starts_with("audr:")
-    };
-    if let Some(bad_one) = events.iter().find(|e| !ok(e)) {
+    if let Some(bad_one) = events.iter().find(|e| !valid_cost_event(e, now)) {
         return Err(bad(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("event {} is out of range: cost_micros 0 to 100000000, ts within the last 400 days, short ids that do not start with src: or audr:", bad_one.id.chars().take(40).collect::<String>()),
+            format!("event {} is out of range: cost_micros 0 to 100000000, ts within the last 400 days, short ids that do not start with src:", bad_one.id.chars().take(40).collect::<String>()),
         ));
     }
     let n = ws.db.insert_costs(&events)?;
@@ -1824,9 +1835,10 @@ async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
 }
 
 /// AUDR records (https://openaudr.dev): one record, a JSON array, or NDJSON.
-/// pricelab is the sink: dedupe on record_id, merge on (run_id, span_id)
+/// pricelab is the sink: dedupe on record_id, merge on (customer, run_id, span_id)
 async fn audr_records(State(app): State<App>, W(ws): W, headers: HeaderMap, body: String) -> R<Value> {
-    ingest_allowed(&app, &ws, &headers, "send AUDR records")?;
+    let token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
+    audr_ingest_allowed(is_demo(&app, &ws), token.as_deref(), &headers)?;
     let values = crate::audr::split_body(&body).map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
     if values.len() > 5000 {
         return Err(bad(StatusCode::PAYLOAD_TOO_LARGE, "Send at most 5000 records per call"));
@@ -1846,7 +1858,8 @@ async fn audr_records(State(app): State<App>, W(ws): W, headers: HeaderMap, body
     }
     let out = ws.db.ingest_audr(&keep)?.map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
     // the runs this batch touched, counted with the pricing ontology's outcome rule
-    let runs: Vec<String> = keep.iter().map(|r| r.run_id.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let runs: Vec<_> = keep.iter().map(|r| (r.customer.as_str(), r.run_id.as_str()))
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let rows = if runs.is_empty() { vec![] } else { ws.db.audr_task_rows(None, &runs, 0, 0)? };
     let (resolved, total) = crate::ontology::count_tasks(&crate::ontology::outcome_rule(&ws.db), &rows);
     Ok(Json(json!({
@@ -1944,11 +1957,11 @@ struct ApproveIn {
 
 async fn ontology_approve(State(app): State<App>, W(ws): W, Json(body): Json<ApproveIn>) -> R<Value> {
     writable(&app, &ws, "approve a pricing ontology")?;
-    let o = match body.ontology {
-        Some(o) => o,
-        None => crate::ontology::draft(&ws.db)?.ok_or_else(|| bad(StatusCode::CONFLICT, "No draft to approve. POST /api/ontology/draft first"))?,
-    };
-    let o = crate::ontology::approve(&ws.db, o, &body.approved_by, chrono::Utc::now().timestamp())?.map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
+    let o = crate::ontology::approve(&ws.db, body.ontology, &body.approved_by, chrono::Utc::now().timestamp())?
+        .map_err(|error| match error {
+            crate::ontology::ApproveError::NoDraft => bad(StatusCode::CONFLICT, "No draft to approve. POST /api/ontology/draft first"),
+            crate::ontology::ApproveError::Invalid(message) => bad(StatusCode::BAD_REQUEST, message),
+        })?;
     Ok(Json(json!({"ontology": o})))
 }
 
@@ -2877,5 +2890,34 @@ async fn demo_page(Path(slug): Path<String>) -> Response {
     match context::demo_html(&slug) {
         Some(html) => ([(header::CACHE_CONTROL, "public, max-age=300")], Html(html)).into_response(),
         None => (StatusCode::NOT_FOUND, "No such demo page").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod ingest_tests {
+    use super::*;
+
+    #[test]
+    fn audr_demo_write_policy_wins_over_authentication() {
+        let headers = HeaderMap::new();
+        for configured in [None, Some("configured")] {
+            let refusal = audr_ingest_allowed(true, configured, &headers).unwrap_err();
+            assert_eq!(refusal.0, StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[test]
+    fn legacy_cost_events_accept_caller_ids_with_audr_prefix() {
+        let event = CostEvent {
+            id: "audr:application-call".into(),
+            customer: "cus_fixture".into(),
+            feature: "chat".into(),
+            model: "model-fixture".into(),
+            input_tokens: 1,
+            output_tokens: 1,
+            cost_micros: 1,
+            ts: 100,
+        };
+        assert!(valid_cost_event(&event, 101));
     }
 }

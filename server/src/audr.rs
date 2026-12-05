@@ -20,6 +20,7 @@ pub struct AudrRec {
     pub customer: String,
     pub feature: String,
     pub model: String,
+    pub provider: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
     /// the asserted cost in millionths of a usd. none when the record has no
@@ -120,6 +121,11 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
         return Err("timing.event_time must be within the last 400 days".into());
     }
     let model = need(v, "resource.name", 1, 200)?.to_string();
+    let provider = match s(v, "resource.provider") {
+        Some("gateway" | "vercel-ai-gateway") => "vercel_ai_gateway",
+        Some(provider) => provider,
+        None => "",
+    };
     let operation = need(v, "resource.operation", 1, 32)?;
     let kind = need(v, "resource.type", 1, 16)?;
     let is_model = match operation {
@@ -179,12 +185,15 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
                     "cost.currency must be an ISO 4217 code in capitals, for example USD".into(),
                 );
             }
-            let micros = (total * 1_000_000.0).round();
-            if micros > 100_000_000.0 {
-                return Err("cost.total_cost is over 100 USD for one operation".into());
+            if currency == "USD" {
+                let micros = (total * 1_000_000.0).round();
+                if micros > 100_000_000.0 {
+                    return Err("cost.total_cost is over 100 USD for one operation".into());
+                }
+                Some(micros as i64)
+            } else {
+                None
             }
-            // rating may ignore the asserted cost; pricelab keeps usd only
-            (currency == "USD").then_some(micros as i64)
         }
     };
     // a record without an environment must not be rated
@@ -231,6 +240,7 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
         customer,
         feature,
         model,
+        provider: provider.to_string(),
         input_tokens,
         output_tokens,
         cost_micros,
@@ -305,5 +315,86 @@ mod tests {
             total(),
             vec![("cus_acme".into(), "ticket-triage".into(), 8_400, 2_300)]
         );
+    }
+
+    #[test]
+    fn audr_preserves_partial_provider_spend_without_double_counting_full_coverage() {
+        let now = chrono::Utc::now().timestamp();
+        let db = Db::open(":memory:").unwrap();
+        let value = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.004, now);
+        let r = keep(&value, now);
+        let provider = |id: &str, model: &str, cost_micros| crate::db::CostEvent {
+            id: format!("src:anthropic:{id}"),
+            customer: r.customer.clone(),
+            feature: "Anthropic".into(),
+            model: model.into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_micros,
+            ts: r.ts,
+        };
+        db.replace_source_costs("anthropic", 0, now, &[
+            provider("matching-model", &r.model, 10_000),
+            provider("other-model", "unrelated-model", 5_000),
+        ]).unwrap();
+        let total = || db.costs_between(0, now).unwrap().iter().map(|r| r.cost_micros).sum::<i64>();
+        db.ingest_audr(&[r]).unwrap().unwrap();
+        assert_eq!(total(), 15_000, "partial coverage should preserve provider spend");
+
+        let mut extra = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "router", 0.006, now);
+        extra["run"]["span_id"] = "model-call-2".into();
+        db.ingest_audr(&[keep(&extra, now)]).unwrap().unwrap();
+        assert_eq!(total(), 15_000, "full coverage should count each cost once");
+    }
+
+    #[test]
+    fn audr_run_and_span_identity_are_local_to_each_customer() {
+        let now = chrono::Utc::now().timestamp();
+        let db = Db::open(":memory:").unwrap();
+        let mut a = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now);
+        a["run"]["outcome"] = "resolved".into();
+        let mut b = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "harness", 0.006, now);
+        b["attribution"]["account_id"] = "cus_second".into();
+        let records = [keep(&a, now), keep(&b, now)];
+        db.ingest_audr(&records).unwrap().unwrap();
+        let costs: std::collections::BTreeMap<_, _> = db.costs_between(0, now).unwrap().into_iter()
+            .map(|r| (r.customer, r.cost_micros)).collect();
+        assert_eq!(costs, [("cus_acme".into(), 4_000), ("cus_second".into(), 6_000)].into());
+        let runs: Vec<_> = records.iter().map(|r| (r.customer.as_str(), r.run_id.as_str())).collect();
+        let tasks = db.audr_task_rows(None, &runs, 0, 0).unwrap();
+        assert_eq!(crate::ontology::count_tasks(&crate::ontology::OutcomeRule::default(), &tasks), (1, 2));
+    }
+
+    #[test]
+    fn audr_correction_waits_for_its_original_then_replaces_it() {
+        let now = chrono::Utc::now().timestamp();
+        let db = Db::open(":memory:").unwrap();
+        let mut original = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.010, now);
+        original["run"]["outcome"] = "failed".into();
+        let mut correction = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "harness", 0.004, now);
+        correction["corrects"] = original["record_id"].clone();
+        correction["run"]["outcome"] = "resolved".into();
+        let original = keep(&original, now);
+        let correction = keep(&correction, now);
+        db.ingest_audr(&[correction]).unwrap().unwrap();
+        assert!(db.costs_between(0, now).unwrap().is_empty());
+        assert!(db.audr_task_rows(Some("cus_acme"), &[], 0, now).unwrap().is_empty());
+
+        db.ingest_audr(&[original]).unwrap().unwrap();
+        let rows = db.costs_between(0, now).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cost_micros, 4_000);
+        let tasks = db.audr_task_rows(Some("cus_acme"), &[], 0, now).unwrap();
+        assert_eq!(crate::ontology::count_tasks(&crate::ontology::OutcomeRule::default(), &tasks), (1, 1));
+    }
+
+    #[test]
+    fn audr_non_usd_costs_are_kept_as_unpriced() {
+        let now = chrono::Utc::now().timestamp();
+        let mut value = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 101.0, now);
+        value["cost"]["currency"] = "JPY".into();
+        assert_eq!(keep(&value, now).cost_micros, None);
+        value["cost"]["currency"] = "USD".into();
+        assert!(parse(&value, now).is_err());
     }
 }

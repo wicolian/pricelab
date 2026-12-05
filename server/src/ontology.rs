@@ -109,15 +109,17 @@ pub fn margin_target(db: &Db) -> Option<f64> {
     approved(db).ok().flatten().map(|o| o.margin_target.default_pct)
 }
 
-/// (resolved, total) tasks among AUDR rows (run_id, outcome, resource name)
-pub fn count_tasks(rule: &OutcomeRule, rows: &[(String, Option<String>, String)]) -> (usize, usize) {
-    let mut runs: BTreeMap<&str, bool> = BTreeMap::new();
-    for (run, outcome, name) in rows {
+pub type TaskRow = (String, String, Option<String>, String);
+
+/// (resolved, total) tasks, grouped by customer and run.
+pub fn count_tasks(rule: &OutcomeRule, rows: &[TaskRow]) -> (usize, usize) {
+    let mut runs: BTreeMap<_, bool> = BTreeMap::new();
+    for (customer, run, outcome, name) in rows {
         let hit = match rule {
             OutcomeRule::HarnessOutcome { values } => outcome.as_ref().is_some_and(|o| values.contains(o)),
             OutcomeRule::Event { name: event } => name == event,
         };
-        *runs.entry(run.as_str()).or_default() |= hit;
+        *runs.entry((customer, run)).or_default() |= hit;
     }
     (runs.values().filter(|r| **r).count(), runs.len())
 }
@@ -210,22 +212,51 @@ pub fn validate(o: &Ontology) -> Result<(), String> {
     Ok(())
 }
 
-/// approve the given ontology (the draft, or an edited copy) as the next version
-pub fn approve(db: &Db, mut o: Ontology, by: &str, now: i64) -> Result<Result<Ontology, String>> {
-    if let Err(m) = validate(&o) {
-        return Ok(Err(m));
-    }
+#[derive(Debug)]
+pub enum ApproveError {
+    NoDraft,
+    Invalid(String),
+}
+
+/// Approve the server draft with optional edits to its pricing definitions.
+pub fn approve(db: &Db, edit: impl Into<Option<Ontology>>, by: &str, now: i64) -> Result<Result<Ontology, ApproveError>> {
     let by = by.trim();
     if by.is_empty() || by.len() > 200 {
-        return Ok(Err("approved_by must be 1 to 200 characters".into()));
+        return Ok(Err(ApproveError::Invalid("approved_by must be 1 to 200 characters".into())));
     }
-    o.version = approved(db)?.map(|a| a.version).unwrap_or(0) + 1;
-    o.status = "approved".into();
-    o.approved_by = Some(by.to_string());
-    o.approved_at = Some(now);
-    db.put(APPROVED, &o)?;
-    db.del(DRAFT)?;
-    Ok(Ok(o))
+    let edit = edit.into();
+    // An edited approval can also start from current observations if no draft was saved.
+    // The transaction still prefers any saved draft that exists when it begins.
+    let fallback = if edit.is_some() && draft(db)?.is_none() {
+        let snapshot: Option<Snapshot> = db.get("snapshot")?;
+        Some(build_draft(snapshot.as_ref(), db, pricing::DEFAULT_TARGET_MARGIN_PCT, now)?)
+    } else {
+        None
+    };
+    db.promote(APPROVED, DRAFT, |current: Option<Ontology>, saved| {
+        let mut o = saved.or(fallback).ok_or(ApproveError::NoDraft)?;
+        if let Some(edit) = edit {
+            o.customer.meaning = edit.customer.meaning;
+            o.task.meaning = edit.task.meaning;
+            let features: BTreeMap<_, _> = edit.features.into_iter().map(|f| (f.event, f.unit)).collect();
+            for f in &mut o.features {
+                if let Some(unit) = features.get(&f.event) {
+                    f.unit.clone_from(unit);
+                }
+            }
+            o.outcome = edit.outcome;
+            o.cost_basis = edit.cost_basis;
+            o.margin_target = edit.margin_target;
+            o.margin_target.by_plan.retain(|id, _| o.plans.iter().any(|p| &p.id == id));
+        }
+        validate(&o).map_err(ApproveError::Invalid)?;
+        o.version = current.map(|a| a.version).unwrap_or(0).checked_add(1)
+            .ok_or_else(|| ApproveError::Invalid("ontology version limit reached".into()))?;
+        o.status = "approved".into();
+        o.approved_by = Some(by.to_string());
+        o.approved_at = Some(now);
+        Ok(o)
+    })
 }
 
 #[cfg(test)]
@@ -282,5 +313,33 @@ mod tests {
         edited.margin_target.default_pct = 70.0;
         assert_eq!(approve(&db, edited, "owner", now + 1).unwrap().unwrap().version, 2);
         assert_eq!(margin_target(&db), Some(70.0));
+    }
+
+    #[test]
+    fn approving_edits_preserves_draft_stripe_observations() {
+        let db = Db::open(":memory:").unwrap();
+        let snap: Snapshot = serde_json::from_value(json!({
+            "account_id": "acct", "account_name": "fixture", "as_of": 100, "synced_at": 100,
+            "stripe_calls": 0, "took_ms": 0, "windows": [],
+            "meters": [Meter { id: "mtr_observed".into(), event_name: "agent_runs".into(), display_name: "Agent runs".into() }],
+            "customers": [cust("cus_fixture", "prod_observed", "Team", "price_observed")]
+        })).unwrap();
+        let d = build_draft(Some(&snap), &db, 60.0, 100).unwrap();
+        save_draft(&db, &d).unwrap();
+
+        let mut edited = d.clone();
+        edited.plans[0].id = "prod_manual".into();
+        edited.plans[0].price_ids = vec!["price_manual".into()];
+        edited.plans[0].customers = 99;
+        edited.features[0].meter_id = Some("mtr_manual".into());
+        edited.features[0].unit = "one completed run".into();
+        edited.evidence.insert("stripe_customers".into(), 99);
+        edited.margin_target.default_pct = 70.0;
+        let approved = approve(&db, edited, "reviewer", 101).unwrap().unwrap();
+        assert_eq!(approved.plans, d.plans);
+        assert_eq!(approved.evidence, d.evidence);
+        assert_eq!(approved.features[0].meter_id, d.features[0].meter_id);
+        assert_eq!(approved.features[0].unit, "one completed run");
+        assert_eq!(approved.margin_target.default_pct, 70.0);
     }
 }

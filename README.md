@@ -136,7 +136,9 @@ curl -X POST localhost:8080/api/audr -H 'content-type: application/json' -d '{
   "cost":{"total_cost":0.0084,"currency":"USD"}}'
 ```
 
-`attribution.account_id` is the Stripe customer id, `attribution.feature_id` (or `labels.feature`) the feature, `resource.name` the model, and `cost.total_cost` in USD the cost. pricelab is the sink the spec describes: a `record_id` it has seen is skipped, a record with `corrects` replaces the one it names, and records from several emitters with the same `run.run_id` and `run.span_id` count as one operation. A record with no `attribution.environment` is not counted, as the spec says. pricelab has no token price table, so a record with no USD cost is stored but adds no cost. The same ingest token and demo rules apply as for cost events.
+`attribution.account_id` is the Stripe customer id, `attribution.feature_id` (or `labels.feature`) the feature, `resource.name` the model, and `cost.total_cost` in USD the cost. pricelab is the sink the spec describes: a `record_id` it has seen is skipped, a record with `corrects` replaces the one it names, and records from several emitters with the same Stripe customer, `run.run_id` and `run.span_id` count as one operation. A record with no `attribution.environment` is not counted, as the spec says. pricelab has no token price table, so a record with no USD cost is stored but adds no cost. The configured ingest token is required and the demo is always read-only for AUDR.
+
+When a provider total and AUDR cover the same Stripe customer, provider, model and UTC day, margin adds only the provider cost that remains after subtracting the matching AUDR cost. The provider reports daily totals, so use the same provider and model identifiers when the two feeds describe the same calls.
 
 Or set a cost per unit for each meter on the **Connections** page.
 
@@ -161,12 +163,12 @@ run.resolve() // or run.fail('timeout'), run.escalate()
 Cost comes from the provider when it reports it (OpenRouter, AI Gateway), else from your `price(model, usage)` function: pricelab has no token price table. The rule is per workspace and off by default (every answer is allow, a losing customer is only logged):
 
 ```
-curl -X POST localhost:8080/api/harness/rule -H 'content-type: application/json' -d '{"action":"downgrade","cheaper_model":"claude-haiku-5-5"}'
+curl -X POST localhost:8080/api/harness/rule -H 'content-type: application/json' -d '{"action":"downgrade","cheaper_model":"claude-haiku-5-5","source_models":["claude-opus-5-5"]}'
 curl -X POST localhost:8080/api/harness/check -H 'content-type: application/json' -d '{"customer":"cus_123","model":"claude-opus-5-5"}'
 # {"decision":"downgrade","model":"claude-haiku-5-5","losing":true,"reason":"..."}
 ```
 
-`action` is `allow` (log only), `downgrade` or `cap`. A losing customer is one the last margin check found costing more than they paid. On the public demo the rule cannot be changed.
+`action` is `allow` (log only), `downgrade` or `cap`. A downgrade only applies to the requested model IDs in `source_models`. A losing customer is one the last margin check found costing more than they paid. On the public demo the rule cannot be changed.
 
 ## Pricing ontology
 
@@ -178,7 +180,7 @@ curl localhost:8080/api/ontology                     # the approved version, els
 curl -X POST localhost:8080/api/ontology/approve -H 'content-type: application/json' -d '{"approved_by":"you"}'
 ```
 
-You can send an edited copy as `ontology` in the approve call. Each approval is a new version. Once one is approved, its outcome rule decides what a resolved task is (`{"kind":"harness_outcome","values":["resolved"]}`, or `{"kind":"event","name":"ticket_closed"}` for a run with a record of that name), which `/api/audr` and `/api/harness/check` report as `tasks`; and its `margin_target.default_pct` is the margin the pricing drafts use (change it by approving a new version). On the public demo you can read a draft but not save or approve one. Pricing drafts charge a multiple of these costs set by your target margin.
+You can send an edited copy as `ontology` in the approve call. Approval applies edits to definitions and rules and keeps the Stripe observations from the server draft. Each approval is a new version. Once one is approved, its outcome rule decides what a resolved task is (`{"kind":"harness_outcome","values":["resolved"]}`, or `{"kind":"event","name":"ticket_closed"}` for a run with a record of that name), which `/api/audr` and `/api/harness/check` report as `tasks`; and its `margin_target.default_pct` is the margin the pricing drafts use (change it by approving a new version). On the public demo you can read a draft but not save or approve one. Pricing drafts charge a multiple of these costs set by your target margin.
 
 ## Screens
 
