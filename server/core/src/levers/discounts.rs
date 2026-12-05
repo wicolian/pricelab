@@ -14,6 +14,7 @@ use super::{finding_id, label, money, Action, Basis, Facts, Finding, Lever, Sett
 use crate::engine::Cents;
 use crate::snapshot::{Snapshot, Window, DAY};
 use serde_json::json;
+use std::fmt::Write as _;
 
 pub struct Out {
     pub findings: Vec<Finding>,
@@ -26,12 +27,18 @@ fn date(t: i64) -> String {
 
 /// the part of `monthly` that falls in `w` after `from`, to the cent
 fn prorate(monthly: Cents, w: &Window, from: i64) -> Cents {
+    prorate_between(monthly, w, from, None)
+}
+
+/// the part of `monthly` that falls in `w` from `from` until `to` (none: no end), to the cent
+fn prorate_between(monthly: Cents, w: &Window, from: i64, to: Option<i64>) -> Cents {
     let len = w.end - w.start;
-    if len <= 0 || from >= w.end {
+    let end = to.map_or(w.end, |t| t.min(w.end));
+    let start = from.max(w.start);
+    if len <= 0 || start >= end {
         return 0;
     }
-    let covered = w.end - from.max(w.start);
-    i64::try_from(super::div_half_up(i128::from(monthly) * i128::from(covered), i128::from(len))).unwrap_or(0)
+    i64::try_from(super::div_half_up(i128::from(monthly) * i128::from(end - start), i128::from(len))).unwrap_or(0)
 }
 
 /// what the discounts take off a month, when Stripe has no preview: list price times percent,
@@ -64,6 +71,7 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
     }
     let mut findings = vec![];
     let mut no_term = vec![];
+    let mut unpriced = vec![];
     let mut push = |t: &Terms, wi: usize, cents: Cents, basis: Basis, detail: &str, words: String, numbers: serde_json::Value, action: Action| {
         if cents <= 0 {
             return;
@@ -103,11 +111,16 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
                 Some(p) => (p.without_discount_cents - p.with_discount_cents, Basis::Confirmed, "Stripe's invoice preview with and without the discount"),
                 None => (discount_month(t), Basis::Estimate, "list price times the discount, Stripe preview not available"),
             };
+            // counted only while every active discount is on and past the term: from the later
+            // of the term end and the last discount's start, to the first discount's end
+            let started = active.iter().map(|d| d.start).max().unwrap_or(until);
+            let from = until.max(started);
+            let to = active.iter().filter_map(|d| d.end).min();
             for (wi, w) in snap.windows.iter().enumerate() {
-                let cents = prorate(monthly, w, until);
+                let cents = prorate_between(monthly, w, from, to);
                 let source = t.term_source.clone().unwrap_or_else(|| "the business map".into());
                 let coupon = active.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
-                let words = format!(
+                let mut words = format!(
                     "The discount on {} ({coupon}) was agreed until {} ({source}) and is still on. That is {} a month by {how}; {} of it in {}.",
                     c.name,
                     date(until),
@@ -115,15 +128,28 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
                     money(cents),
                     w.label
                 );
+                if from > until {
+                    let _ = write!(words, " It started on {}, after the term, so only the time from then counts.", date(from));
+                }
                 push(t, wi, cents, basis, "term", words, json!({"discount_until": until, "monthly_cents": monthly, "term_source": source, "coupons": active.iter().map(|d| &d.coupon).collect::<Vec<_>>(), "preview": t.preview}), remove());
             }
             continue;
         }
 
-        // rule 2: a 100% coupon that never ends, on a customer who uses AI
-        if let Some(free) = active.iter().find(|d| d.percent_off_bps == Some(10_000) && d.end.is_none()) {
+        // rule 2: a 100% coupon that never ends (`forever`: a `once` coupon also has no end
+        // date, but it is used up on the first invoice), on a customer who uses AI
+        if let Some(free) = active.iter().find(|d| d.percent_off_bps == Some(10_000) && d.end.is_none() && d.duration == "forever") {
             let normal_end = free.start + s.max_trial_days * DAY;
-            let monthly = t.preview.map_or(t.list_month_cents, |p| p.without_discount_cents);
+            // what the coupon takes off: Stripe's preview without it minus with it. a coupon
+            // limited to some products leaves the rest billed, so the list price of the whole
+            // plan is not the coupon; with no preview it is not priced
+            let Some(p) = t.preview else {
+                if (0..snap.windows.len()).any(|wi| ai(wi) > 0) {
+                    unpriced.push(format!("{} ({})", c.name, free.name));
+                }
+                continue;
+            };
+            let monthly = p.without_discount_cents - p.with_discount_cents;
             for (wi, w) in snap.windows.iter().enumerate() {
                 if ai(wi) <= 0 {
                     continue;
@@ -131,7 +157,7 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
                 let cents = prorate(monthly, w, normal_end);
                 let ai_cents = super::micros_to_cents(i128::from(ai(wi))).unwrap_or(0);
                 let words = format!(
-                    "{} has been on a 100% coupon ({}) with no end since {} and used {} of AI in {}. A month of their plan is {}; {} of it in {} is past a {}-day trial.",
+                    "{} has been on a 100% coupon ({}) with no end since {} and used {} of AI in {}. The coupon takes {} a month off (Stripe's invoice preview with and without it); {} of it in {} is past a {}-day trial.",
                     c.name,
                     free.name,
                     date(free.start),
@@ -142,7 +168,7 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
                     w.label,
                     s.max_trial_days
                 );
-                push(t, wi, cents, if t.preview.is_some() { Basis::Confirmed } else { Basis::Estimate }, "free", words, json!({"coupon": free.coupon, "since": free.start, "monthly_cents": monthly, "ai_cents": ai_cents}), remove());
+                push(t, wi, cents, Basis::Confirmed, "free", words, json!({"coupon": free.coupon, "since": free.start, "monthly_cents": monthly, "ai_cents": ai_cents, "preview": p}), remove());
             }
             continue;
         }
@@ -206,6 +232,22 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
             no_term.len(),
             no_term.join(", ")
         ));
+    }
+    if !unpriced.is_empty() {
+        notes.push(format!(
+            "A 100% coupon that never ends, on a customer who uses AI, with no Stripe invoice preview to price what it takes off, so it is not counted: {}",
+            unpriced.join(", ")
+        ));
+    }
+    if findings.is_empty() && !unpriced.is_empty() {
+        // it saw a free coupon it could not price: never show that as $0 checked
+        let mut st = Status::no_data(
+            lever,
+            "A 100% coupon on a customer who uses AI was found, but Stripe gave no invoice preview to price it",
+            "Run the levers again; pricelab asks Stripe for an invoice preview with and without the coupon",
+        );
+        st.notes = notes;
+        return Out { findings, status: st };
     }
     let status = Status::looked(lever, &findings, "No discount, coupon or trial is past its term", notes);
     Out { findings, status }
