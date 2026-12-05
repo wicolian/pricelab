@@ -108,7 +108,7 @@ pub async fn start(st: &Stripe, db: &Db, limits: &Limits, base: &str, ip: &str) 
         .set("metadata[pricelab_visit]", &visit)
         .set("subscription_data[metadata][pricelab_role]", "demo_plan")
         .set("subscription_data[metadata][pricelab_visit]", &visit)
-        .set("custom_text[submit][message]", "Test mode: use card 4242 4242 4242 4242, any future date, any CVC. You pay the $9 floor for the first month now; after that Stripe bills 1% of your revenue, at most $499.");
+        .set("custom_text[submit][message]", "Test mode: use card 4242 4242 4242 4242, any future date, any CVC, and any address. You pay the $9 floor for the first month now; after that Stripe bills 1% of your revenue, at most $499.");
     let session = st.post("/v1/checkout/sessions", &f).await?;
     let url = s(&session["url"]);
     if url.is_empty() {

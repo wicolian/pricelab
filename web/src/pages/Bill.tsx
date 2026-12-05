@@ -398,7 +398,7 @@ function DemoPay() {
         Start the plan and pay $9 with a test card
       </button>
       <p className="sub" style={{ margin: '10px 0 0' }}>
-        Test mode only. Card 4242 4242 4242 4242, any future date, any CVC. Only this step writes on the demo; the rest stays view only.
+        Test mode only. Card 4242 4242 4242 4242, any future date, any CVC; any billing address works. Only this step writes on the demo; the rest stays view only.
       </p>
     </div>
   )
