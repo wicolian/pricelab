@@ -1276,6 +1276,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "hex",
+ "pricelab-pricing",
  "serde",
  "serde_json",
  "sha2",
