@@ -4,13 +4,13 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import OpenAI from 'openai'
-import { CapError, createPricelab, type PricelabOptions } from '../src/index.ts'
-import { fakePricelab, fakeProvider, type FakePricelab, type FakeProvider } from './helpers.ts'
+import { CapError, createClient, type ClientOptions } from '../src/index.ts'
+import { fakeSink, fakeProvider, type FakeSink, type FakeProvider } from './helpers.ts'
 
-let sink: FakePricelab
+let sink: FakeSink
 let provider: FakeProvider
 before(async () => {
-  sink = await fakePricelab()
+  sink = await fakeSink()
   provider = await fakeProvider()
 })
 after(async () => {
@@ -19,9 +19,9 @@ after(async () => {
 })
 const openai = () => new OpenAI({ apiKey: 'sk-test', baseURL: `${provider.url}/v1`, maxRetries: 0 })
 const ask = (client: OpenAI, model = 'gpt-6-luna', content = 'hello') => client.chat.completions.create({ model, messages: [{ role: 'user', content }] })
-const fresh = (o: PricelabOptions = {}) => {
+const fresh = (o: ClientOptions = {}) => {
   const warnings: string[] = []
-  const pl = createPricelab({ url: sink.url, apiKey: 'pl_live_abc', warn: (m) => warnings.push(m), retryBaseMs: 5, ...o })
+  const pl = createClient({ url: sink.url, apiKey: 'pl_live_abc', warn: (m) => warnings.push(m), retryBaseMs: 5, ...o })
   return { pl, warnings }
 }
 
@@ -89,8 +89,12 @@ test('guard: a 5xx, a page that is not json and an answer it does not know all l
     assert.equal(res.choices[0].message.content, 'the answer')
     assert.deepEqual(provider.models.slice(n), ['big-model'])
   }
+  const said = warnings.filter((w) => w.includes('check skipped')).length
+  assert.equal(said, 3, 'one warning per reason')
+  sink.check.status = 500
+  await pl.withCustomer('cus_open', () => ask(client, 'big-model'))
+  assert.equal(warnings.filter((w) => w.includes('check skipped')).length, said, 'the same reason is not said again on every call')
   sink.check.status = 200
-  assert.equal(warnings.filter((w) => w.includes('check skipped')).length, 1, 'said once, not on every call')
 })
 
 test('guard: an answer is reused for a while, so a busy customer does not add a request per call', async () => {
@@ -104,9 +108,9 @@ test('guard: an answer is reused for a while, so a busy customer does not add a 
 
 test('a 5xx from the sink is retried with the same record id, then dropped, and the call is never affected', async () => {
   let fails = 2
-  const flaky = await fakePricelab({ auditStatus: () => (fails-- > 0 ? 503 : 200) })
+  const flaky = await fakeSink({ auditStatus: () => (fails-- > 0 ? 503 : 200) })
   const warnings: string[] = []
-  const pl = createPricelab({ url: flaky.url, warn: (m) => warnings.push(m), retryBaseMs: 5 })
+  const pl = createClient({ url: flaky.url, warn: (m) => warnings.push(m), retryBaseMs: 5 })
   const res = await pl.withCustomer('cus_retry', () => ask(pl.wrap(openai())))
   assert.equal(res.choices[0].message.content, 'the answer')
   await pl.flush()
@@ -146,7 +150,7 @@ test('a call with no customer goes ahead, sends nothing, and says so once', asyn
 
 test('with no url the sdk does nothing and the call still works', async () => {
   const warnings: string[] = []
-  const pl = createPricelab({ warn: (m) => warnings.push(m), check: true, fetch: (() => assert.fail('no request may go out')) as typeof fetch })
+  const pl = createClient({ warn: (m) => warnings.push(m), check: true, fetch: (() => assert.fail('no request may go out')) as typeof fetch })
   const res = await pl.withCustomer('cus_x', () => ask(pl.wrap(openai())))
   assert.equal(res.choices[0].message.content, 'the answer')
   await pl.flush()
@@ -200,9 +204,9 @@ test('a run reports its calls and its outcome under one run id, and a throw mark
 })
 
 test('logs carry a status and a fixed word, never the text of a response or an exception', async () => {
-  const leaky = await fakePricelab({ auditStatus: () => 503 })
+  const leaky = await fakeSink({ auditStatus: () => 503 })
   const warnings: string[] = []
-  const pl = createPricelab({ url: leaky.url, warn: (m) => warnings.push(m), retries: 0, price: () => { throw new Error('SECRET-FROM-PRICE') } })
+  const pl = createClient({ url: leaky.url, warn: (m) => warnings.push(m), retries: 0, price: () => { throw new Error('SECRET-FROM-PRICE') } })
   pl.reportCost({ customer: 'cus_log', model: 'm', usage: { input_tokens: 1 } })
   pl.record({ spec_version: '1.1.0', record_id: 'record-for-log' })
   await pl.flush()

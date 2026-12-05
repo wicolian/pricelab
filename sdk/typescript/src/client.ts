@@ -24,11 +24,12 @@ import {
 import { wrapAnthropic } from './anthropic.ts'
 import { wrapOpenAI } from './openai.ts'
 import { middleware, type MiddlewareOptions } from './aisdk.ts'
+import { endpoint } from './routes.ts'
 
 export const SDK_NAME = '@pricelab/sdk'
 export const SDK_VERSION = '0.1.0'
 
-export interface PricelabOptions {
+export interface ClientOptions {
   /** pricelab base url, for example https://pricelab.example.com. Default: PRICELAB_URL. Without one the sdk does nothing and says so once */
   url?: string
   /** a workspace api key (pl_live_..., pl_test_...) or the server's PRICELAB_INGEST_TOKEN. Sent as `Authorization: Bearer`. Default: PRICELAB_API_KEY, then PRICELAB_INGEST_TOKEN */
@@ -67,7 +68,7 @@ export interface PricelabOptions {
   fetch?: typeof fetch
 }
 
-export type HarnessOptions = PricelabOptions
+export type HarnessOptions = ClientOptions
 
 /** thrown when pricelab caps a customer and the workspace turned that rule on */
 export class CapError extends Error {
@@ -114,8 +115,8 @@ export class Run {
   private closed = false
   /** the caller chose the run id, so another run may share it: spans then get a random tail, or two calls would merge into one */
   private readonly shared: boolean
-  private h: Pricelab
-  constructor(h: Pricelab, customer: string, opts: RunOptions = {}) {
+  private h: Client
+  constructor(h: Client, customer: string, opts: RunOptions = {}) {
     this.h = h
     this.customer = customer
     this.feature = opts.feature
@@ -183,20 +184,20 @@ const addUp = (a: IngestResult, b: IngestResult): IngestResult => ({
   tasks: { resolved: Math.max(a.tasks.resolved, b.tasks.resolved), total: Math.max(a.tasks.total, b.tasks.total) },
 })
 
-export class Pricelab {
+export class Client {
   private queue: AudrRecord[] = []
   private timer: ReturnType<typeof setTimeout> | undefined
   private sending: Promise<void> = Promise.resolve()
   private warned = new Map<string, number>()
   private answers = new Map<string, { at: number; answer: CheckResult }>()
-  private readonly o: Required<Pick<PricelabOptions, 'name' | 'version' | 'checkTimeoutMs' | 'checkCacheMs' | 'batchSize' | 'flushMs' | 'maxQueue' | 'sendTimeoutMs' | 'retries' | 'retryBaseMs'>> & PricelabOptions
+  private readonly o: Required<Pick<ClientOptions, 'name' | 'version' | 'checkTimeoutMs' | 'checkCacheMs' | 'batchSize' | 'flushMs' | 'maxQueue' | 'sendTimeoutMs' | 'retries' | 'retryBaseMs'>> & ClientOptions
   readonly url: string | undefined
   readonly environment: Environment
   /** false when no url is set: every method then does nothing */
   readonly enabled: boolean
   private readonly key: string | undefined
 
-  constructor(opts: PricelabOptions = {}) {
+  constructor(opts: ClientOptions = {}) {
     const url = (opts.url ?? env('PRICELAB_URL'))?.trim()
     this.key = opts.apiKey ?? opts.token ?? env('PRICELAB_API_KEY') ?? env('PRICELAB_INGEST_TOKEN')
     const fromEnv = env('PRICELAB_ENV') as Environment | undefined
@@ -220,12 +221,14 @@ export class Pricelab {
     if (!this.enabled) this.warn('url', 'PRICELAB_URL is not set and no url was given: nothing is reported and every call goes ahead')
   }
 
-  /** a warning goes out at most once a minute per kind, so a down pricelab does not flood a log */
+  /** the same warning goes out at most once a minute, so a down pricelab does not flood a log; a different reason is a new warning */
   private warn(kind: string, message: string) {
     const now = Date.now()
-    const last = this.warned.get(kind)
+    const key = `${kind}|${message}`
+    const last = this.warned.get(key)
     if (last !== undefined && now - last < 60_000) return
-    this.warned.set(kind, now)
+    this.warned.set(key, now)
+    if (this.warned.size > 200) this.warned.delete(this.warned.keys().next().value as string)
     try {
       ;(this.o.warn ?? console.warn)(`pricelab: ${message}`)
     } catch {
@@ -291,7 +294,7 @@ export class Pricelab {
     const hit = this.answers.get(key)
     if (hit && Date.now() - hit.at < this.o.checkCacheMs) return hit.answer
     try {
-      const res = await this.fetcher(`${this.url}/api/harness/check`, {
+      const res = await this.fetcher(endpoint(this.url!, 'check'), {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify({ customer, model }),
@@ -392,7 +395,7 @@ export class Pricelab {
     for (let attempt = 0; attempt <= this.o.retries; attempt++) {
       if (attempt > 0) await sleep(this.o.retryBaseMs * 4 ** (attempt - 1))
       try {
-        const res = await this.fetcher(`${this.url}/api/audr`, {
+        const res = await this.fetcher(endpoint(this.url!, 'records'), {
           method: 'POST',
           headers: { ...this.headers(), 'content-type': 'application/x-ndjson' },
           body: batch.map((r) => JSON.stringify(r)).join('\n'),
@@ -541,9 +544,9 @@ export function resolveCustomer(c: string | (() => string | undefined) | undefin
   }
 }
 
-export function createPricelab(opts: PricelabOptions = {}): Pricelab {
-  return new Pricelab(opts)
+export function createClient(opts: ClientOptions = {}): Client {
+  return new Client(opts)
 }
 
-export { Pricelab as Harness }
-export const createHarness = createPricelab
+export { Client as Harness }
+export const createHarness = createClient

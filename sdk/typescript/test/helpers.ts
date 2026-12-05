@@ -31,7 +31,7 @@ const body = (req: IncomingMessage) =>
     req.on('end', () => res(s))
   })
 
-export interface FakePricelab extends Fake {
+export interface FakeSink extends Fake {
   /** every record the sink took, parsed */
   records: any[]
   /** the Authorization header of each request */
@@ -41,7 +41,7 @@ export interface FakePricelab extends Fake {
   check: { status: number; body: unknown; asks: any[] }
 }
 
-export async function fakePricelab(opts: { auditStatus?: () => number } = {}): Promise<FakePricelab> {
+export async function fakeSink(opts: { auditStatus?: () => number } = {}): Promise<FakeSink> {
   const state = { records: [] as any[], auths: [] as (string | undefined)[], posts: 0, check: { status: 200, body: { decision: 'allow', model: '', losing: false, reason: 'ok' } as unknown, asks: [] as any[] } }
   const fake = await listen(async (req, res) => {
     const text = await body(req)
@@ -78,7 +78,7 @@ export async function fakePricelab(opts: { auditStatus?: () => number } = {}): P
     auths: { get: () => state.auths },
     posts: { get: () => state.posts },
     check: { get: () => state.check },
-  }) as FakePricelab
+  }) as FakeSink
 }
 
 export interface FakeProvider extends Fake {

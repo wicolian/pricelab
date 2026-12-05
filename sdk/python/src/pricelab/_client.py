@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any, Literal, TypedDict
 
+from ._routes import endpoint
 from ._audr import (
     LIMIT_ACCOUNT,
     LIMIT_ID,
@@ -74,11 +75,11 @@ _ctx: contextvars.ContextVar[_Ctx | None] = contextvars.ContextVar("pricelab_ctx
 
 
 class Run:
-    """one task for one customer: many calls, one outcome. Pricelab counts a resolved run as a resolved task."""
+    """one task for one customer: many calls, one outcome. Client counts a resolved run as a resolved task."""
 
     def __init__(
         self,
-        client: Pricelab,
+        client: Client,
         customer: str,
         *,
         feature: str | None = None,
@@ -179,8 +180,8 @@ class _Options:
     _warned: dict[str, float] = field(default_factory=dict)
 
 
-class Pricelab:
-    """report AI cost per Stripe customer and ask the guard. Sync; AsyncPricelab has the async twins."""
+class Client:
+    """report AI cost per Stripe customer and ask the guard. Sync; AsyncClient has the async twins."""
 
     def __init__(
         self,
@@ -245,22 +246,25 @@ class Pricelab:
     # ---- plumbing ----
 
     def _warn(self, kind: str, message: str) -> None:
-        """a warning goes out at most once a minute per kind, so a down pricelab does not flood a log"""
+        """the same warning goes out at most once a minute, so a down pricelab does not flood a log; a different reason is a new warning"""
         now = time.monotonic()
-        last = self._o._warned.get(kind)
+        key = f"{kind}|{message}"
+        last = self._o._warned.get(key)
         if last is not None and now - last < 60:
             return
-        self._o._warned[kind] = now
+        if len(self._o._warned) > 200:
+            self._o._warned.pop(next(iter(self._o._warned)), None)
+        self._o._warned[key] = now
         try:
             (self._o.warn or _log.warning)(f"pricelab: {message}")
         except Exception:
             pass  # a broken logger must not break the app either
 
-    def _request(self, path: str, body: bytes, content_type: str, timeout: float) -> tuple[int, bytes]:
+    def _request(self, route: str, body: bytes, content_type: str, timeout: float) -> tuple[int, bytes]:
         headers = {"content-type": content_type}
         if self._o.key:
             headers["authorization"] = f"Bearer {self._o.key}"
-        req = urllib.request.Request(f"{self.url}{path}", data=body, headers=headers, method="POST")
+        req = urllib.request.Request(endpoint(self.url or "", route), data=body, headers=headers, method="POST")
         try:
             with self._o.opener(req, timeout=timeout) as res:
                 return int(res.status), bytes(res.read())
@@ -328,7 +332,7 @@ class Pricelab:
             return hit[1]
         try:
             status, raw = self._request(
-                "/api/harness/check", json.dumps({"customer": customer, "model": model}).encode(), "application/json", self._o.check_timeout
+                "check", json.dumps({"customer": customer, "model": model}).encode(), "application/json", self._o.check_timeout
             )
             if not 200 <= status < 300:
                 return open_(f"pricelab answered {status}")
@@ -454,7 +458,7 @@ class Pricelab:
             if attempt:
                 time.sleep(self._o.retry_base * 4 ** (attempt - 1))
             try:
-                status, raw = self._request("/api/audr", body, "application/x-ndjson", self._o.send_timeout)
+                status, raw = self._request("records", body, "application/x-ndjson", self._o.send_timeout)
                 if 200 <= status < 300:
                     try:
                         out = json.loads(raw)
@@ -564,7 +568,7 @@ class Pricelab:
         return wrap_client(self, client, customer, feature)
 
 
-class AsyncPricelab(Pricelab):
+class AsyncClient(Client):
     """the same client for asyncio code: check, decide, flush and send_records are coroutines and never block the loop"""
 
     async def check(self, customer: str, model: str) -> CheckResult:  # type: ignore[override]

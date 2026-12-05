@@ -28,7 +28,7 @@ class _Server:
         self.server.server_close()
 
 
-class FakePricelab(_Server):
+class FakeSink(_Server):
     def __init__(self) -> None:
         self.records: list[dict[str, Any]] = []
         self.auths: list[str | None] = []
@@ -158,8 +158,8 @@ def provider() -> Iterator[FakeProvider]:
 
 
 @pytest.fixture()
-def sink() -> Iterator[FakePricelab]:
-    s = FakePricelab()
+def sink() -> Iterator[FakeSink]:
+    s = FakeSink()
     yield s
     s.close()
 
@@ -170,7 +170,7 @@ def warnings() -> list[str]:
 
 
 @pytest.fixture()
-def pl(sink: FakePricelab, warnings: list[str]) -> Iterator[pricelab.Pricelab]:
-    c = pricelab.Pricelab(sink.url, api_key="pl_live_abc", warn=warnings.append, retry_base=0.005, check_cache=0)
+def pl(sink: FakeSink, warnings: list[str]) -> Iterator[pricelab.Client]:
+    c = pricelab.Client(sink.url, api_key="pl_live_abc", warn=warnings.append, retry_base=0.005, check_cache=0)
     yield c
     c.flush()

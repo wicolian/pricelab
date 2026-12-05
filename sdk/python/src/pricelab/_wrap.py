@@ -14,13 +14,13 @@ from collections.abc import Callable
 from typing import Any
 
 from ._audr import g
-from ._client import CapError, Pricelab, Run
+from ._client import CapError, Client, Run
 
 Customer = "str | Callable[[], str | None] | None"
 _MARK = "_pricelab_wrapped"
 
 
-def wrap_client(pl: Pricelab, client: Any, customer: Any, feature: str | None) -> Any:
+def wrap_client(pl: Client, client: Any, customer: Any, feature: str | None) -> Any:
     if getattr(client, _MARK, False):
         return client
     try:
@@ -50,7 +50,7 @@ def _is_async(client: Any) -> bool:
     return type(client).__name__.startswith("Async")
 
 
-def _wrap_openai(pl: Pricelab, client: Any, customer: Any, feature: str | None) -> None:
+def _wrap_openai(pl: Client, client: Any, customer: Any, feature: str | None) -> None:
     is_async = _is_async(client)
     for path, operation in (("chat.completions", "generation"), ("responses", "generation"), ("embeddings", "embedding")):
         res: Any = client
@@ -60,7 +60,7 @@ def _wrap_openai(pl: Pricelab, client: Any, customer: Any, feature: str | None) 
             _patch(res, "create", lambda orig, op=operation: _make(pl, orig, "openai", op, customer, feature, _openai_watch, False, is_async))  # type: ignore[misc]
 
 
-def _wrap_anthropic(pl: Pricelab, client: Any, customer: Any, feature: str | None) -> None:
+def _wrap_anthropic(pl: Client, client: Any, customer: Any, feature: str | None) -> None:
     is_async = _is_async(client)
     for res in (client.messages, getattr(getattr(client, "beta", None), "messages", None)):
         if res is None:
@@ -73,7 +73,7 @@ def _wrap_anthropic(pl: Pricelab, client: Any, customer: Any, feature: str | Non
 
 
 def _make(
-    pl: Pricelab,
+    pl: Client,
     orig: Callable[..., Any],
     provider: str,
     operation: str,
@@ -138,7 +138,7 @@ def _make(
     return wrapper
 
 
-def _stream_call(pl: Pricelab, orig: Callable[..., Any], args: Any, kwargs: dict[str, Any], before: Callable[..., Any], after: Callable[..., Any]) -> Any:
+def _stream_call(pl: Client, orig: Callable[..., Any], args: Any, kwargs: dict[str, Any], before: Callable[..., Any], after: Callable[..., Any]) -> Any:
     run, asked, started = before(kwargs)
     use = asked
     if run is not None and asked and pl.guarding:
@@ -172,7 +172,7 @@ def _is_stream(res: Any) -> bool:
     return hasattr(res, "__aiter__") or (hasattr(res, "__iter__") and hasattr(res, "close") and not isinstance(res, (dict, list, str, bytes)))
 
 
-def _openai_watch(pl: Pricelab, run: Run, model: str, provider: str, operation: str, kwargs: dict[str, Any], res: Any, started: float) -> Any:
+def _openai_watch(pl: Client, run: Run, model: str, provider: str, operation: str, kwargs: dict[str, Any], res: Any, started: float) -> Any:
     def record(r: Any) -> None:
         pl._record_call(run, g(r, "model") or model, provider, operation, r, started)
 
@@ -193,7 +193,7 @@ def _openai_watch(pl: Pricelab, run: Run, model: str, provider: str, operation: 
     return res
 
 
-def _anthropic_watch(pl: Pricelab, run: Run, model: str, provider: str, operation: str, kwargs: dict[str, Any], res: Any, started: float) -> Any:
+def _anthropic_watch(pl: Client, run: Run, model: str, provider: str, operation: str, kwargs: dict[str, Any], res: Any, started: float) -> Any:
     def record(r: Any) -> None:
         pl._record_call(run, g(r, "model") or model, provider, operation, r, started)
 
@@ -217,7 +217,7 @@ def _anthropic_watch(pl: Pricelab, run: Run, model: str, provider: str, operatio
     return res
 
 
-def _anthropic_manager(pl: Pricelab, run: Run, model: str, provider: str, operation: str, kwargs: dict[str, Any], res: Any, started: float) -> Any:
+def _anthropic_manager(pl: Client, run: Run, model: str, provider: str, operation: str, kwargs: dict[str, Any], res: Any, started: float) -> Any:
     """messages.stream: read the usage from the stream's own running message when the block ends"""
 
     def record(stream: Any) -> None:

@@ -3,7 +3,7 @@
 // untouched. Only the create and stream methods are watched, and only the
 // model name, the stream flag and the response's usage numbers are read.
 
-import type { Pricelab, Run, WrapOptions } from './client.ts'
+import type { Client, Run, WrapOptions } from './client.ts'
 
 type Fn = (...args: any[]) => any
 
@@ -81,7 +81,7 @@ export interface Observe {
  * withResponse() and asResponse(). `sync` is for methods that return at once:
  * they use the last answer pricelab gave for that customer and model.
  */
-export function callThrough(h: Pricelab, opts: WrapOptions, orig: Fn, self: any, args: any[], observe: Observe, sync = false): any {
+export function callThrough(h: Client, opts: WrapOptions, orig: Fn, self: any, args: any[], observe: Observe, sync = false): any {
   const body = args[0]
   const asked = typeof body?.model === 'string' ? (body.model as string) : undefined
   const run = h.runFor(opts.customer, opts.feature)

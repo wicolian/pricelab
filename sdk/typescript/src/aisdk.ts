@@ -4,7 +4,7 @@
 // from withCustomer() and run.with(). Only the result's usage numbers and
 // model id are read, never the prompt or the text.
 
-import type { Pricelab, Run } from './client.ts'
+import type { Client, Run } from './client.ts'
 
 export interface MiddlewareOptions {
   specificationVersion?: 'v2' | 'v3' | 'v4'
@@ -12,7 +12,7 @@ export interface MiddlewareOptions {
   models?: Record<string, any>
 }
 
-export function middleware(h: Pricelab, opts: MiddlewareOptions = {}) {
+export function middleware(h: Client, opts: MiddlewareOptions = {}) {
   const who = (params: any): Run | undefined => {
     const p = params?.providerOptions?.pricelab
     if (p?.customer) return h.run(String(p.customer), { feature: p.feature, runId: p.runId, runType: 'single_call' })

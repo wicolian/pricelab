@@ -5,16 +5,16 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import OpenAI from 'openai'
 import Anthropic from '@anthropic-ai/sdk'
-import { createPricelab, type Pricelab } from '../src/index.ts'
-import { fakePricelab, fakeProvider, type FakePricelab, type FakeProvider } from './helpers.ts'
+import { createClient, type Client } from '../src/index.ts'
+import { fakeSink, fakeProvider, type FakeSink, type FakeProvider } from './helpers.ts'
 
-let sink: FakePricelab
+let sink: FakeSink
 let provider: FakeProvider
-let pl: Pricelab
+let pl: Client
 before(async () => {
-  sink = await fakePricelab()
+  sink = await fakeSink()
   provider = await fakeProvider()
-  pl = createPricelab({ url: sink.url, warn: () => {}, retryBaseMs: 5, check: true, checkCacheMs: 0 })
+  pl = createClient({ url: sink.url, warn: () => {}, retryBaseMs: 5, check: true, checkCacheMs: 0 })
 })
 after(async () => {
   await sink.close()
@@ -119,7 +119,7 @@ test('anthropic: the guard downgrades messages.create, and messages.stream uses 
   assert.deepEqual(provider.models.slice(n), ['small'])
 
   // messages.stream returns at once: the first call has no answer yet and goes ahead; once pricelab has answered, the next one is downgraded
-  const fast = createPricelab({ url: sink.url, warn: () => {}, check: true })
+  const fast = createClient({ url: sink.url, warn: () => {}, check: true })
   const c2 = fast.wrap(an())
   const m = provider.models.length
   await fast.withCustomer('cus_g2', async () => c2.messages.stream(params).finalMessage())

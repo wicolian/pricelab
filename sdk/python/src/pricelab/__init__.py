@@ -18,24 +18,24 @@ from ._audr import SPEC_VERSION, provider_slug, reported_cost_of, usage_of, uuid
 from ._client import (
     SDK_NAME,
     SDK_VERSION,
-    AsyncPricelab,
+    AsyncClient,
     CapError,
     CheckResult,
     Environment,
     Outcome,
-    Pricelab,
+    Client,
     Run,
     RunType,
 )
 
 __version__ = SDK_VERSION
 __all__ = [
-    "AsyncPricelab",
+    "AsyncClient",
     "CapError",
     "CheckResult",
     "Environment",
     "Outcome",
-    "Pricelab",
+    "Client",
     "Run",
     "RunType",
     "SDK_NAME",
@@ -53,14 +53,14 @@ __all__ = [
     "wrap",
 ]
 
-_default: Pricelab | None = None
+_default: Client | None = None
 
 
-def default() -> Pricelab:
+def default() -> Client:
     """the client the shortcuts below use. Built on first use from PRICELAB_URL, PRICELAB_API_KEY, PRICELAB_ENV and PRICELAB_CHECK"""
     global _default
     if _default is None:
-        _default = Pricelab()
+        _default = Client()
     return _default
 
 

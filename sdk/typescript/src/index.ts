@@ -2,20 +2,20 @@
 // pricelab before a call runs. Never breaks the app: when pricelab is down,
 // slow or misconfigured the call goes ahead and the sdk says so once.
 
-import { Pricelab, type Run, type RunOptions, type WrapOptions } from './client.ts'
+import { Client, type Run, type RunOptions, type WrapOptions } from './client.ts'
 import type { CheckResult } from './audr.ts'
 
-export { CapError, Harness, Pricelab, Run, SDK_NAME, SDK_VERSION, createHarness, createPricelab } from './client.ts'
-export type { CallInfo, HarnessOptions, PricelabOptions, RunOptions, WrapOptions } from './client.ts'
+export { CapError, Harness, Client, Run, SDK_NAME, SDK_VERSION, createHarness, createClient } from './client.ts'
+export type { CallInfo, HarnessOptions, ClientOptions, RunOptions, WrapOptions } from './client.ts'
 export { SPEC_VERSION, providerSlug, reportedCostOf, usageOf, uuidv7 } from './audr.ts'
 export type { AudrRecord, CheckResult, Decision, Environment, IngestResult, Operation, Outcome, RunType, Usage } from './audr.ts'
 export type { MiddlewareOptions } from './aisdk.ts'
 
-let shared: Pricelab | undefined
+let shared: Client | undefined
 
 /** the client the shortcuts below use. Built on first use from PRICELAB_URL, PRICELAB_API_KEY, PRICELAB_ENV and PRICELAB_CHECK */
-export function pricelab(): Pricelab {
-  return (shared ??= new Pricelab())
+export function pricelab(): Client {
+  return (shared ??= new Client())
 }
 
 /** wrap an OpenAI or Anthropic client. Returns the same type */
@@ -39,7 +39,7 @@ export function check(customer: string, model: string): Promise<CheckResult> {
 }
 
 /** report one AI call no wrapper saw */
-export function reportCost(...a: Parameters<Pricelab['reportCost']>): void {
+export function reportCost(...a: Parameters<Client['reportCost']>): void {
   pricelab().reportCost(...a)
 }
 
@@ -49,6 +49,6 @@ export function flush(): Promise<void> {
 }
 
 /** Vercel AI SDK middleware for wrapLanguageModel */
-export function middleware(...a: Parameters<Pricelab['middleware']>) {
+export function middleware(...a: Parameters<Client['middleware']>) {
   return pricelab().middleware(...a)
 }

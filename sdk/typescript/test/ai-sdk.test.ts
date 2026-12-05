@@ -4,14 +4,14 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generateText, streamText, wrapLanguageModel } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
-import { CapError, createPricelab, type Pricelab } from '../src/index.ts'
-import { fakePricelab, type FakePricelab } from './helpers.ts'
+import { CapError, createClient, type Client } from '../src/index.ts'
+import { fakeSink, type FakeSink } from './helpers.ts'
 
-let sink: FakePricelab
-let pl: Pricelab
+let sink: FakeSink
+let pl: Client
 before(async () => {
-  sink = await fakePricelab()
-  pl = createPricelab({ url: sink.url, warn: () => {}, check: true, checkCacheMs: 0 })
+  sink = await fakeSink()
+  pl = createClient({ url: sink.url, warn: () => {}, check: true, checkCacheMs: 0 })
 })
 after(async () => {
   await sink.close()

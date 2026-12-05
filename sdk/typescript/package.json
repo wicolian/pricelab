@@ -29,7 +29,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --test-concurrency=2 test/*.test.ts",
-    "prepublishOnly": "pnpm build && pnpm test"
+    "prepack": "pnpm build",
+    "prepublishOnly": "pnpm test"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

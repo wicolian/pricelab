@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import OpenAI from 'openai'
 import Anthropic from '@anthropic-ai/sdk'
-import { createPricelab, type IngestResult } from '../src/index.ts'
+import { createClient, type IngestResult } from '../src/index.ts'
 import { fakeProvider } from './helpers.ts'
 
 const url = process.env.PRICELAB_E2E_URL
@@ -27,7 +27,7 @@ test('every record a wrapped call, a run outcome and reportCost send is accepted
   const provider = await fakeProvider()
   const { answers, f } = recording()
   const warnings: string[] = []
-  const pl = createPricelab({ url, apiKey: token, fetch: f, warn: (m) => warnings.push(m), environment: 'test' })
+  const pl = createClient({ url, apiKey: token, fetch: f, warn: (m) => warnings.push(m), environment: 'test' })
   try {
     const openai = pl.wrap(new OpenAI({ apiKey: 'k', baseURL: `${provider.url}/v1`, maxRetries: 0 }))
     const claude = pl.wrap(new Anthropic({ apiKey: 'k', baseURL: provider.url, maxRetries: 0 }))
@@ -60,7 +60,7 @@ test('every record a wrapped call, a run outcome and reportCost send is accepted
 test('a wrong key is refused by the server, the sdk drops the batch, and the app is not told', { skip }, async () => {
   const { answers, f } = recording()
   const warnings: string[] = []
-  const pl = createPricelab({ url, apiKey: 'pl_test_wrong', fetch: f, warn: (m) => warnings.push(m), retries: 0 })
+  const pl = createClient({ url, apiKey: 'pl_test_wrong', fetch: f, warn: (m) => warnings.push(m), retries: 0 })
   pl.reportCost({ customer: 'cus_e2e_bad', model: 'm', usage: { input_tokens: 1 } })
   await pl.flush()
   assert.equal(answers[0].status, 401)

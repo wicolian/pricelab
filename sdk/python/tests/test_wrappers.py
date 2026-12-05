@@ -10,17 +10,17 @@ import anthropic
 import openai
 import pytest
 
-from pricelab import CapError, Pricelab
+from pricelab import CapError, Client
 
-from .conftest import FakePricelab, FakeProvider
+from .conftest import FakeSink, FakeProvider
 
 MSG = [{"role": "user", "content": "x"}]
 ANTHROPIC_USAGE = {"input_tokens": 90, "cache_read_tokens": 10, "cache_write_tokens": 5, "output_tokens": 40, "requests": 1}
 
 
 @pytest.fixture()
-def pl(sink: FakePricelab) -> Pricelab:
-    return Pricelab(sink.url, check=True, check_cache=0, retry_base=0.005, warn=lambda m: None)
+def pl(sink: FakeSink) -> Client:
+    return Client(sink.url, check=True, check_cache=0, retry_base=0.005, warn=lambda m: None)
 
 
 def oa(provider: FakeProvider) -> openai.OpenAI:
@@ -39,12 +39,12 @@ def aan(provider: FakeProvider) -> anthropic.AsyncAnthropic:
     return anthropic.AsyncAnthropic(api_key="k", base_url=provider.url, max_retries=0)
 
 
-def last(pl: Pricelab, sink: FakePricelab) -> dict[str, Any]:
+def last(pl: Client, sink: FakeSink) -> dict[str, Any]:
     pl.flush()
     return sink.records[-1]
 
 
-def test_the_wrapped_openai_client_is_still_an_openai_client_and_answers_like_the_plain_one(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+def test_the_wrapped_openai_client_is_still_an_openai_client_and_answers_like_the_plain_one(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(oa(provider))
     assert isinstance(client, openai.OpenAI)
     plain = oa(provider).chat.completions.create(model="m1", messages=MSG)  # type: ignore[arg-type]
@@ -60,7 +60,7 @@ def test_the_wrapped_openai_client_is_still_an_openai_client_and_answers_like_th
     assert len(sink.records) == 2  # one record per call, not two
 
 
-def test_openai_a_streamed_chat_reports_its_usage_after_the_app_has_read_it_and_the_chunks_are_unchanged(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+def test_openai_a_streamed_chat_reports_its_usage_after_the_app_has_read_it_and_the_chunks_are_unchanged(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(oa(provider))
     with pl.customer("cus_stream"):
         stream = client.chat.completions.create(model="m1", messages=MSG, stream=True, stream_options={"include_usage": True})
@@ -72,7 +72,7 @@ def test_openai_a_streamed_chat_reports_its_usage_after_the_app_has_read_it_and_
     assert r["usage"]["llm"] == {"input_tokens": 100, "cache_read_tokens": 20, "output_tokens": 20, "reasoning_tokens": 10, "requests": 1}
 
 
-def test_openai_a_stream_the_app_stops_reading_early_is_still_reported_once(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+def test_openai_a_stream_the_app_stops_reading_early_is_still_reported_once(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(oa(provider))
     with pl.customer("cus_break"):
         with client.chat.completions.create(model="m1", messages=MSG, stream=True) as stream:
@@ -82,7 +82,7 @@ def test_openai_a_stream_the_app_stops_reading_early_is_still_reported_once(pl: 
     assert len(sink.records) == 1
 
 
-def test_openai_responses_and_embeddings_report_usage_under_the_right_operation(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+def test_openai_responses_and_embeddings_report_usage_under_the_right_operation(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(oa(provider))
     with pl.customer("cus_resp"):
         client.responses.create(model="r1", input="x")
@@ -96,7 +96,7 @@ def test_openai_responses_and_embeddings_report_usage_under_the_right_operation(
     assert e["resource"]["operation"] == "embedding" and e["usage"]["llm"]["input_tokens"] == 8
 
 
-def test_openai_an_error_from_the_provider_reaches_the_app_as_it_is_and_nothing_is_reported(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+def test_openai_an_error_from_the_provider_reaches_the_app_as_it_is_and_nothing_is_reported(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(oa(provider))
     with pl.customer("cus_err"), pytest.raises(openai.InternalServerError):
         client.chat.completions.create(model="boom", messages=MSG)
@@ -104,7 +104,7 @@ def test_openai_an_error_from_the_provider_reaches_the_app_as_it_is_and_nothing_
     assert sink.records == []
 
 
-async def test_openai_async_client_create_stream_and_guard(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+async def test_openai_async_client_create_stream_and_guard(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(aoa(provider))
     assert isinstance(client, openai.AsyncOpenAI)
     with pl.customer("cus_async"):
@@ -131,7 +131,7 @@ async def test_openai_async_client_create_stream_and_guard(pl: Pricelab, sink: F
     assert len(provider.models) == n
 
 
-def test_anthropic_create_a_raw_stream_and_messages_stream_all_report_usage(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+def test_anthropic_create_a_raw_stream_and_messages_stream_all_report_usage(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(an(provider))
     assert isinstance(client, anthropic.Anthropic)
     plain = an(provider).messages.create(model="c1", max_tokens=50, messages=MSG)  # type: ignore[arg-type]
@@ -155,7 +155,7 @@ def test_anthropic_create_a_raw_stream_and_messages_stream_all_report_usage(pl: 
     assert sink.records[-1]["usage"]["llm"] == ANTHROPIC_USAGE and sink.records[-1]["resource"]["provider"] == "anthropic"
 
 
-async def test_anthropic_async_create_and_messages_stream(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+async def test_anthropic_async_create_and_messages_stream(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(aan(provider))
     assert isinstance(client, anthropic.AsyncAnthropic)
     with pl.customer("cus_aan"):
@@ -169,8 +169,8 @@ async def test_anthropic_async_create_and_messages_stream(pl: Pricelab, sink: Fa
     assert len(sink.records) - n == 1 and sink.records[-1]["usage"]["llm"] == ANTHROPIC_USAGE
 
 
-def test_anthropic_the_guard_downgrades_create_and_messages_stream_uses_the_last_answer(sink: FakePricelab, provider: FakeProvider) -> None:
-    pl = Pricelab(sink.url, check=True, check_cache=60, warn=lambda m: None)
+def test_anthropic_the_guard_downgrades_create_and_messages_stream_uses_the_last_answer(sink: FakeSink, provider: FakeProvider) -> None:
+    pl = Client(sink.url, check=True, check_cache=60, warn=lambda m: None)
     client = pl.wrap(an(provider))
     sink.check_body = {"decision": "downgrade", "model": "small", "losing": True, "reason": "losing"}
     n = len(provider.models)
@@ -179,7 +179,7 @@ def test_anthropic_the_guard_downgrades_create_and_messages_stream_uses_the_last
     assert provider.models[n:] == ["small"]
 
     # messages.stream returns at once: the first call has no answer yet and goes ahead; the next one is downgraded
-    pl2 = Pricelab(sink.url, check=True, check_cache=60, warn=lambda m: None)
+    pl2 = Client(sink.url, check=True, check_cache=60, warn=lambda m: None)
     c2 = pl2.wrap(an(provider))
     m = len(provider.models)
     for _ in range(2):

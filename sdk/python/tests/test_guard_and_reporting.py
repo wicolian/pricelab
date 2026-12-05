@@ -11,9 +11,9 @@ import openai
 import pytest
 
 import pricelab
-from pricelab import CapError, Pricelab
+from pricelab import CapError, Client
 
-from .conftest import FakePricelab, FakeProvider
+from .conftest import FakeSink, FakeProvider
 
 
 def make_client(provider: FakeProvider) -> openai.OpenAI:
@@ -24,7 +24,7 @@ def ask(client: openai.OpenAI, model: str = "gpt-6-luna", content: str = "hello"
     return client.chat.completions.create(model=model, messages=[{"role": "user", "content": content}])
 
 
-def test_a_wrapped_call_reports_the_customer_the_usage_and_the_model_the_provider_answered_and_never_the_text(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+def test_a_wrapped_call_reports_the_customer_the_usage_and_the_model_the_provider_answered_and_never_the_text(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(make_client(provider))
     with pl.customer("cus_report"):
         res = ask(client, "gpt-6-luna", "PROMPT-SECRET-7731")
@@ -42,8 +42,8 @@ def test_a_wrapped_call_reports_the_customer_the_usage_and_the_model_the_provide
     assert "PROMPT-SECRET-7731" not in wire and "the answer" not in wire
 
 
-def test_the_api_key_goes_as_a_bearer_token_and_a_pl_test_key_reports_as_test(sink: FakePricelab, provider: FakeProvider) -> None:
-    pl = Pricelab(sink.url, api_key="pl_test_abc")
+def test_the_api_key_goes_as_a_bearer_token_and_a_pl_test_key_reports_as_test(sink: FakeSink, provider: FakeProvider) -> None:
+    pl = Client(sink.url, api_key="pl_test_abc")
     with pl.customer("cus_key"):
         ask(pl.wrap(make_client(provider)))
     pl.flush()
@@ -51,8 +51,8 @@ def test_the_api_key_goes_as_a_bearer_token_and_a_pl_test_key_reports_as_test(si
     assert sink.records[-1]["attribution"]["environment"] == "test"
 
 
-def test_guard_allow_keeps_the_model_downgrade_calls_the_cheaper_one_cap_raises_before_the_provider_is_called(sink: FakePricelab, provider: FakeProvider, warnings: list[str]) -> None:
-    pl = Pricelab(sink.url, check=True, check_cache=0, warn=warnings.append, retry_base=0.005)
+def test_guard_allow_keeps_the_model_downgrade_calls_the_cheaper_one_cap_raises_before_the_provider_is_called(sink: FakeSink, provider: FakeProvider, warnings: list[str]) -> None:
+    pl = Client(sink.url, check=True, check_cache=0, warn=warnings.append, retry_base=0.005)
     client = pl.wrap(make_client(provider))
 
     sink.check_body = {"decision": "allow", "model": "", "losing": True, "reason": "losing"}
@@ -84,8 +84,8 @@ def test_guard_allow_keeps_the_model_downgrade_calls_the_cheaper_one_cap_raises_
     [(500, {"decision": "cap"}), (200, "<html>spa</html>"), (200, {"decision": "explode", "model": "x"})],
     ids=["5xx", "not json", "unknown answer"],
 )
-def test_guard_a_5xx_a_page_that_is_not_json_and_an_answer_it_does_not_know_all_let_the_call_go_ahead(sink: FakePricelab, provider: FakeProvider, warnings: list[str], status: int, body: object) -> None:
-    pl = Pricelab(sink.url, check=True, check_cache=0, warn=warnings.append)
+def test_guard_a_5xx_a_page_that_is_not_json_and_an_answer_it_does_not_know_all_let_the_call_go_ahead(sink: FakeSink, provider: FakeProvider, warnings: list[str], status: int, body: object) -> None:
+    pl = Client(sink.url, check=True, check_cache=0, warn=warnings.append)
     sink.check_status, sink.check_body = status, body
     n = len(provider.models)
     with pl.customer("cus_open"):
@@ -93,11 +93,14 @@ def test_guard_a_5xx_a_page_that_is_not_json_and_an_answer_it_does_not_know_all_
     assert res.choices[0].message.content == "the answer"
     assert provider.models[n:] == ["big-model"]
     assert len([w for w in warnings if "check skipped" in w]) == 1
+    with pl.customer("cus_open"):
+        ask(pl.wrap(make_client(provider)), "big-model")
+    assert len([w for w in warnings if "check skipped" in w]) == 1  # the same reason is not said again on every call
 
 
-def test_guard_a_pricelab_that_hangs_costs_the_call_only_the_check_timeout(sink: FakePricelab, provider: FakeProvider, warnings: list[str]) -> None:
+def test_guard_a_pricelab_that_hangs_costs_the_call_only_the_check_timeout(sink: FakeSink, provider: FakeProvider, warnings: list[str]) -> None:
     sink.check_delay = 3.0
-    pl = Pricelab(sink.url, check=True, check_timeout=0.1, warn=warnings.append)
+    pl = Client(sink.url, check=True, check_timeout=0.1, warn=warnings.append)
     started = time.monotonic()
     with pl.customer("cus_hang"):
         res = ask(pl.wrap(make_client(provider)))
@@ -106,8 +109,8 @@ def test_guard_a_pricelab_that_hangs_costs_the_call_only_the_check_timeout(sink:
     assert any("check skipped" in w and "timeout" in w for w in warnings), warnings
 
 
-def test_guard_an_answer_is_reused_for_a_while(sink: FakePricelab, provider: FakeProvider) -> None:
-    pl = Pricelab(sink.url, check=True, check_cache=60)
+def test_guard_an_answer_is_reused_for_a_while(sink: FakeSink, provider: FakeProvider) -> None:
+    pl = Client(sink.url, check=True, check_cache=60)
     client = pl.wrap(make_client(provider))
     for _ in range(3):
         with pl.customer("cus_cache"):
@@ -115,7 +118,7 @@ def test_guard_an_answer_is_reused_for_a_while(sink: FakePricelab, provider: Fak
     assert len(sink.check_asks) == 1
 
 
-def test_a_5xx_from_the_sink_is_retried_then_dropped_and_the_call_is_never_affected(sink: FakePricelab, provider: FakeProvider, warnings: list[str]) -> None:
+def test_a_5xx_from_the_sink_is_retried_then_dropped_and_the_call_is_never_affected(sink: FakeSink, provider: FakeProvider, warnings: list[str]) -> None:
     fails = [2]
 
     def status() -> int:
@@ -123,7 +126,7 @@ def test_a_5xx_from_the_sink_is_retried_then_dropped_and_the_call_is_never_affec
         return 503 if fails[0] >= 0 else 200
 
     sink.audr_status = status
-    pl = Pricelab(sink.url, warn=warnings.append, retry_base=0.005)
+    pl = Client(sink.url, warn=warnings.append, retry_base=0.005)
     with pl.customer("cus_retry"):
         assert ask(pl.wrap(make_client(provider))).choices[0].message.content == "the answer"
     pl.flush()
@@ -137,14 +140,14 @@ def test_a_5xx_from_the_sink_is_retried_then_dropped_and_the_call_is_never_affec
 
 
 def test_a_sink_that_is_down_drops_the_batch_with_a_warning(provider: FakeProvider, warnings: list[str]) -> None:
-    pl = Pricelab("http://127.0.0.1:9", warn=warnings.append, retries=0)
+    pl = Client("http://127.0.0.1:9", warn=warnings.append, retries=0)
     with pl.customer("cus_down"):
         assert ask(pl.wrap(make_client(provider))).choices[0].message.content == "the answer"
     pl.flush()
     assert any("dropped 1 records" in w for w in warnings), warnings
 
 
-def test_one_record_the_sink_refuses_does_not_sink_the_good_ones_in_its_batch(pl: Pricelab, sink: FakePricelab, warnings: list[str]) -> None:
+def test_one_record_the_sink_refuses_does_not_sink_the_good_ones_in_its_batch(pl: Client, sink: FakeSink, warnings: list[str]) -> None:
     good = lambda i: {"spec_version": "1.1.0", "record_id": f"good-record-{i}"}  # noqa: E731
     for rec in (good(1), good(2), {**good(3), "poison": True}, good(4)):
         pl.record(rec)
@@ -153,7 +156,7 @@ def test_one_record_the_sink_refuses_does_not_sink_the_good_ones_in_its_batch(pl
     assert any("dropped 1 records" in w for w in warnings)
 
 
-def test_a_call_with_no_customer_goes_ahead_sends_nothing_and_says_so_once(pl: Pricelab, sink: FakePricelab, provider: FakeProvider, warnings: list[str]) -> None:
+def test_a_call_with_no_customer_goes_ahead_sends_nothing_and_says_so_once(pl: Client, sink: FakeSink, provider: FakeProvider, warnings: list[str]) -> None:
     client = pl.wrap(make_client(provider))
     ask(client)
     ask(client)
@@ -164,14 +167,14 @@ def test_a_call_with_no_customer_goes_ahead_sends_nothing_and_says_so_once(pl: P
 
 def test_with_no_url_the_sdk_does_nothing_and_the_call_still_works(provider: FakeProvider, warnings: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PRICELAB_URL", raising=False)
-    pl = Pricelab(check=True, warn=warnings.append, opener=lambda *a, **k: pytest.fail("no request may go out"))
+    pl = Client(check=True, warn=warnings.append, opener=lambda *a, **k: pytest.fail("no request may go out"))
     with pl.customer("cus_x"):
         assert ask(pl.wrap(make_client(provider))).choices[0].message.content == "the answer"
     pl.flush()
     assert pl.enabled is False and len(warnings) == 1
 
 
-def test_a_record_the_server_would_refuse_is_never_built(pl: Pricelab, sink: FakePricelab, warnings: list[str]) -> None:
+def test_a_record_the_server_would_refuse_is_never_built(pl: Client, sink: FakeSink, warnings: list[str]) -> None:
     run = pl.run("cus_limits", run_id="x" * 100)
     assert run.run_id != "x" * 100 and 8 <= len(run.run_id) <= 64
     pl.report_cost("cus_limits", "m", usage={"input_tokens": 1}, cost=250)
@@ -183,8 +186,8 @@ def test_a_record_the_server_would_refuse_is_never_built(pl: Pricelab, sink: Fak
     assert any("over what pricelab takes" in w for w in warnings)
 
 
-def test_report_cost_sends_a_call_no_wrapper_saw_with_the_cost_from_price(sink: FakePricelab) -> None:
-    pl = Pricelab(sink.url, price=lambda m, u: u.get("input_tokens", 0) * 0.000001)
+def test_report_cost_sends_a_call_no_wrapper_saw_with_the_cost_from_price(sink: FakeSink) -> None:
+    pl = Client(sink.url, price=lambda m, u: u.get("input_tokens", 0) * 0.000001)
     pl.report_cost("cus_manual", "my-model", provider="self-hosted", usage={"input_tokens": 2000, "output_tokens": 10}, feature="search")
     pl.flush()
     r = sink.records[-1]
@@ -193,7 +196,7 @@ def test_report_cost_sends_a_call_no_wrapper_saw_with_the_cost_from_price(sink: 
     assert r["run"]["run_type"] == "single_call"
 
 
-def test_a_run_reports_its_calls_and_its_outcome_under_one_run_id_and_a_raise_marks_it_failed(pl: Pricelab, sink: FakePricelab, provider: FakeProvider) -> None:
+def test_a_run_reports_its_calls_and_its_outcome_under_one_run_id_and_a_raise_marks_it_failed(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:
     client = pl.wrap(make_client(provider))
     with pl.run("cus_run", name="ticket") as run:
         ask(client)
@@ -212,13 +215,13 @@ def test_a_run_reports_its_calls_and_its_outcome_under_one_run_id_and_a_raise_ma
     assert "bad input" not in str(sink.records)
 
 
-def test_logs_carry_a_status_and_a_fixed_word_never_the_text_of_a_response_or_an_exception(sink: FakePricelab, warnings: list[str]) -> None:
+def test_logs_carry_a_status_and_a_fixed_word_never_the_text_of_a_response_or_an_exception(sink: FakeSink, warnings: list[str]) -> None:
     sink.audr_status = lambda: 503
 
     def price(model: str, usage: dict[str, int]) -> float:
         raise RuntimeError("SECRET-FROM-PRICE")
 
-    pl = Pricelab(sink.url, warn=warnings.append, retries=0, price=price)
+    pl = Client(sink.url, warn=warnings.append, retries=0, price=price)
     pl.report_cost("cus_log", "m", usage={"input_tokens": 1})
     pl.record({"spec_version": "1.1.0", "record_id": "record-for-log"})
     pl.flush()
@@ -227,7 +230,7 @@ def test_logs_carry_a_status_and_a_fixed_word_never_the_text_of_a_response_or_an
     assert "SECRET" not in "\n".join(warnings)
 
 
-def test_two_calls_that_share_a_run_id_get_different_span_ids(pl: Pricelab, sink: FakePricelab) -> None:
+def test_two_calls_that_share_a_run_id_get_different_span_ids(pl: Client, sink: FakeSink) -> None:
     pl.report_cost("cus_span", "m", usage={"input_tokens": 1}, run_id="shared-run-id-1")
     pl.report_cost("cus_span", "m", usage={"input_tokens": 1}, run_id="shared-run-id-1")
     pl.flush()
@@ -235,8 +238,8 @@ def test_two_calls_that_share_a_run_id_get_different_span_ids(pl: Pricelab, sink
     assert a["run"]["run_id"] == b["run"]["run_id"] and a["run"]["span_id"] != b["run"]["span_id"]
 
 
-def test_the_background_thread_sends_without_a_flush_call(sink: FakePricelab) -> None:
-    pl = Pricelab(sink.url, flush_interval=0.05)
+def test_the_background_thread_sends_without_a_flush_call(sink: FakeSink) -> None:
+    pl = Client(sink.url, flush_interval=0.05)
     pl.report_cost("cus_bg", "m", usage={"input_tokens": 1})
     deadline = time.monotonic() + 3
     while not sink.records and time.monotonic() < deadline:
@@ -245,7 +248,7 @@ def test_the_background_thread_sends_without_a_flush_call(sink: FakePricelab) ->
     assert threading.current_thread().name != "pricelab-flush"
 
 
-def test_the_default_client_reads_the_environment(sink: FakePricelab, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_default_client_reads_the_environment(sink: FakeSink, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PRICELAB_URL", sink.url)
     monkeypatch.setenv("PRICELAB_API_KEY", "pl_test_env")
     monkeypatch.setattr(pricelab, "_default", None)

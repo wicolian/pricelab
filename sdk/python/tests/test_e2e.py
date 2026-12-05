@@ -17,7 +17,7 @@ import anthropic
 import openai
 import pytest
 
-from pricelab import Pricelab
+from pricelab import Client
 
 from .conftest import FakeProvider
 
@@ -61,7 +61,7 @@ def recording() -> tuple[list[tuple[int, Any]], Any]:
 def test_every_record_a_wrapped_call_a_run_outcome_and_report_cost_send_is_accepted_by_the_real_server(provider: FakeProvider) -> None:
     answers, opener = recording()
     warnings: list[str] = []
-    pl = Pricelab(URL, api_key=TOKEN, environment="test", opener=opener, warn=warnings.append)
+    pl = Client(URL, api_key=TOKEN, environment="test", opener=opener, warn=warnings.append)
     gpt = pl.wrap(openai.OpenAI(api_key="k", base_url=f"{provider.url}/v1", max_retries=0))
     claude = pl.wrap(anthropic.Anthropic(api_key="k", base_url=provider.url, max_retries=0))
     customer = f"cus_e2e_py_{int(time.time())}"
@@ -84,7 +84,7 @@ def test_every_record_a_wrapped_call_a_run_outcome_and_report_cost_send_is_accep
 def test_a_wrong_key_is_refused_by_the_server_the_sdk_drops_the_batch_and_the_app_is_not_told() -> None:
     answers, opener = recording()
     warnings: list[str] = []
-    pl = Pricelab(URL, api_key="pl_test_wrong", opener=opener, warn=warnings.append, retries=0)
+    pl = Client(URL, api_key="pl_test_wrong", opener=opener, warn=warnings.append, retries=0)
     pl.report_cost("cus_e2e_py_bad", "m", usage={"input_tokens": 1})
     pl.flush()
     assert answers[0][0] == 401

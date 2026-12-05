@@ -2,10 +2,10 @@
 // embeddings.create report usage and honour the guard. The returned client is
 // the same type, so streaming, .withResponse() and the rest keep working.
 
-import type { Pricelab, WrapOptions } from './client.ts'
+import type { Client, WrapOptions } from './client.ts'
 import { callThrough, intercept, isAsyncIterable, once, watchStream, type Observe } from './wrap.ts'
 
-const watchOpenAI = (h: Pricelab, operation: 'generation' | 'embedding'): Observe => (res, w) => {
+const watchOpenAI = (h: Client, operation: 'generation' | 'embedding'): Observe => (res, w) => {
   const done = once((r: any) => h.recordCall(w.run, { model: r?.model ?? w.model, provider: 'openai', operation }, r, w.started))
   Promise.resolve(res).then(
     (r) => {
@@ -28,7 +28,7 @@ const watchOpenAI = (h: Pricelab, operation: 'generation' | 'embedding'): Observ
   )
 }
 
-export function wrapOpenAI<T extends object>(h: Pricelab, client: T, opts: WrapOptions = {}): T {
+export function wrapOpenAI<T extends object>(h: Client, client: T, opts: WrapOptions = {}): T {
   const handler = (operation: 'generation' | 'embedding') => (orig: any, self: any) => (...args: any[]) => callThrough(h, opts, orig, self, args, watchOpenAI(h, operation))
   return intercept(client, {
     'chat.completions.create': handler('generation'),

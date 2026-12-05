@@ -1,10 +1,10 @@
 // wrap an Anthropic client: messages.create and messages.stream (and the beta
 // ones) report usage and honour the guard. The returned client is the same type.
 
-import type { Pricelab, WrapOptions } from './client.ts'
+import type { Client, WrapOptions } from './client.ts'
 import { callThrough, intercept, isAsyncIterable, once, watchStream, type Observe } from './wrap.ts'
 
-const watchAnthropic = (h: Pricelab, kind: 'create' | 'stream'): Observe => (res, w) => {
+const watchAnthropic = (h: Client, kind: 'create' | 'stream'): Observe => (res, w) => {
   const done = once((r: any) => h.recordCall(w.run, { model: r?.model ?? w.model, provider: 'anthropic' }, r, w.started))
   if (kind === 'stream') {
     // messages.stream returns a MessageStream that is not a promise: its finalMessage event carries the usage
@@ -33,7 +33,7 @@ const watchAnthropic = (h: Pricelab, kind: 'create' | 'stream'): Observe => (res
   )
 }
 
-export function wrapAnthropic<T extends object>(h: Pricelab, client: T, opts: WrapOptions = {}): T {
+export function wrapAnthropic<T extends object>(h: Client, client: T, opts: WrapOptions = {}): T {
   const create = (orig: any, self: any) => (...args: any[]) => callThrough(h, opts, orig, self, args, watchAnthropic(h, 'create'))
   const stream = (orig: any, self: any) => (...args: any[]) => callThrough(h, opts, orig, self, args, watchAnthropic(h, 'stream'), true)
   return intercept(client, {
