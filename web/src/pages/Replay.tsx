@@ -2,7 +2,7 @@ import { ArrowRight, Play, RotateCcw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api, ApiError, type Proposals, type Replay as ReplayT } from '../api'
 import { useApp } from '../App'
-import { Count, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, SubNav, usd, usdK, useLoad, usePoll } from '../ui'
+import { Count, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, SubNav, targetMargin, usd, usdK, useLoad, usePoll } from '../ui'
 
 const sum = (v: number[] = []) => v.reduce((a, b) => a + b, 0)
 const ZERO = new Set(['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'])
@@ -17,6 +17,7 @@ const money = (v: number, cur?: string) =>
 
 export default function Replay() {
   const { go, refresh, toast, state, connect } = useApp()
+  const target = targetMargin(state)
   const { data, setData, error, loading, reload } = useLoad(async () => {
     const [r, p] = await Promise.all([
       api<ReplayT>('/api/replay'),
@@ -216,11 +217,17 @@ export default function Replay() {
               <div>
                 <div className="sub">Gross margin, same 90 days</div>
                 <div className="big-delta" style={{ marginTop: 8 }}>
-                  <span className="loss-t">{pct(base.margin_pct)}</span>
+                  <span className={base.margin_pct < target ? 'loss-t' : 'gain-t'}>{pct(base.margin_pct)}</span>
                   <span className="arrow">to</span>
-                  <span className="gain-t">
+                  <span className={best.margin_pct < target ? 'loss-t' : 'gain-t'}>
                     <Count value={best.margin_pct} format={(v) => pct(v)} />
                   </span>
+                </div>
+                <div className="sub" style={{ marginTop: 6 }}>
+                  Your target is{' '}
+                  <a className="link" href="/models" onClick={(e) => { e.preventDefault(); go('/models') }}>
+                    {target}%
+                  </a>
                 </div>
               </div>
               <div>
@@ -316,7 +323,7 @@ export default function Replay() {
                       {m.name} {m.id === p.recommended && <span className="tag blue">Recommended</span>}
                     </td>
                     <td className="r num">{usdK(m.revenue_cents)}</td>
-                    <td className={'r num ' + (m.margin_pct < 55 ? 'loss-t' : 'gain-t')}>{pct(m.margin_pct)}</td>
+                    <td className={'r num ' + (m.margin_pct < target ? 'loss-t' : 'gain-t')}>{pct(m.margin_pct)}</td>
                     <td className={'r num ' + (m.loss_customers ? 'loss-t' : '')}>{m.loss_customers}</td>
                     <td className="r num">{m.id === 'current' ? '' : pct(m.median_change_pct, true)}</td>
                   </tr>

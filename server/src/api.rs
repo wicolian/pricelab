@@ -335,6 +335,8 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
         "customers": snap.as_ref().map(|s| s.customers.len()),
         "cost_events": ws.db.cost_count().unwrap_or(0),
         "has_proposals": proposals.is_some(),
+        "target_margin_pct": target_margin(&ws),
+        "markup": pricing::markup_label(target_margin(&ws)),
         "has_sources": ws.db.get::<Value>("sources_report")?.is_some(),
         "replay_status": saved_replay.unwrap_or_default(),
         "switch_status": saved_switch.unwrap_or_default(),

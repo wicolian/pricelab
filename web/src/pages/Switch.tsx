@@ -3,7 +3,7 @@ import { api, ApiError, type AnalysisResponse, type AuthStatus, type Proposals, 
 import { useApp } from '../App'
 import { ArrowRightLeft, Check, ClipboardCheck, ExternalLink, Info, Lock, Mail, ShieldCheck } from 'lucide-react'
 import EmailsSheet from '../Emails'
-import { Count, day, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
+import { Count, day, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, Spin, SubNav, targetMargin, usd, useLoad, usePoll } from '../ui'
 import Code from '../Code'
 
 const count = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
@@ -19,6 +19,7 @@ const RULE_NAME: Record<string, string> = { max_increase: 'Max 50% increase', pr
 
 export default function Switch() {
   const { go, refresh, toast, state, connect } = useApp()
+  const target = targetMargin(state)
   const { data, setData, error, loading, reload } = useLoad(async () => {
     const [p, r, a, run] = await Promise.all([
       api<Proposals>('/api/proposals').catch((e) => {
@@ -505,7 +506,7 @@ export default function Switch() {
                   <td className="r num hide-sm">{usd(x.old, 0)}</td>
                   <td className="r num">{usd(x.next, 0)}</td>
                   <td className="r num hide-sm">{x.capped !== null ? <span className="gain-t">{usd(x.capped, 0)}</span> : <span className="faint">Same</span>}</td>
-                  <td className={'r num ' + (x.margin_after < 0 ? 'loss-t' : '')}>{x.margin_after ? pct(x.margin_after) : ''}</td>
+                  <td className={'r num ' + (x.margin_after < 0 ? 'loss-t' : x.margin_after >= target ? 'gain-t' : '')}>{x.margin_after ? pct(x.margin_after) : ''}</td>
                 </tr>
               ))}
             </tbody>

@@ -376,6 +376,9 @@ export type AppState = {
   demo?: boolean
   /** the demo's start-up step, empty when ready */
   warming?: string
+  /** the gross margin on ai usage the pricing drafts aim for, and the markup it means */
+  target_margin_pct?: number
+  markup?: string
 }
 
 export type ActivityItem = {

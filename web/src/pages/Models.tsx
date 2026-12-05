@@ -217,6 +217,7 @@ export default function Models() {
     setSavingMargin(true)
     try {
       margin.setData(await api<TargetMargin>('/api/target-margin', { method: 'POST', body: { target_margin_pct: pct } }))
+      refresh()
     } catch (e) {
       margin.setData(before)
       toast((e as Error).message)
