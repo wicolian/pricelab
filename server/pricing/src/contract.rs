@@ -338,7 +338,7 @@ impl Contract {
         if self.end.is_some_and(|e| e <= self.start) {
             return bad("the contract must end after it starts".into());
         }
-        self.check_book()?;
+        check_plan(&self.list)?;
         for o in &self.overrides {
             let w = o.window();
             if let (Some(f), Some(u)) = (w.from, w.until)
@@ -374,67 +374,6 @@ impl Contract {
             }
         }
         self.check_blocks()
-    }
-
-    fn check_book(&self) -> Result<(), Error> {
-        let bad = |m: String| Err(Error::Invalid(m));
-        let mut ids = BTreeSet::new();
-        for u in &self.list.units {
-            if !ids.insert(u.id.as_str()) {
-                return bad(format!("unit {} appears twice", u.id));
-            }
-            if let Source::Derived { per, .. } = u.source
-                && per <= 0
-            {
-                return bad(format!("unit {}: per must be above zero", u.id));
-            }
-        }
-        let mut charge_ids = BTreeSet::new();
-        for c in &self.list.charges {
-            if !charge_ids.insert(c.id.as_str()) {
-                return bad(format!("charge {} appears twice", c.id));
-            }
-            let fixed = self.list.is_fixed(c);
-            if let Some(u) = &c.unit
-                && self.list.unit(u).is_none()
-            {
-                return bad(format!(
-                    "charge {} bills unit {u}, which is not defined",
-                    c.id
-                ));
-            }
-            if c.unit.is_none() && !matches!(c.price, Price::Flat { .. }) {
-                return bad(format!(
-                    "charge {} has no unit, so it must be a flat price",
-                    c.id
-                ));
-            }
-            if c.cap.is_some() && fixed {
-                return bad(format!("charge {}: a cap is only for usage charges", c.id));
-            }
-            if let Some(a) = &c.included {
-                if fixed {
-                    return bad(format!(
-                        "charge {}: an allowance is only for usage charges",
-                        c.id
-                    ));
-                }
-                if a.times
-                    .as_ref()
-                    .is_some_and(|t| self.list.unit(t).is_none())
-                {
-                    return bad(format!(
-                        "charge {}: the allowance scales by an unknown unit",
-                        c.id
-                    ));
-                }
-                if a.units.0 < 0 {
-                    return bad(format!("charge {}: the allowance cannot be negative", c.id));
-                }
-            }
-            check_price(&self.list, &c.id, &c.price)?;
-        }
-        Ok(())
     }
 
     fn check_blocks(&self) -> Result<(), Error> {
@@ -491,6 +430,64 @@ impl Contract {
         }
         Ok(())
     }
+}
+
+pub(crate) fn check_plan(plan: &Plan) -> Result<(), Error> {
+    let bad = |m: String| Err(Error::Invalid(m));
+    let mut ids = BTreeSet::new();
+    for u in &plan.units {
+        if !ids.insert(u.id.as_str()) {
+            return bad(format!("unit {} appears twice", u.id));
+        }
+        if let Source::Derived { per, .. } = u.source
+            && per <= 0
+        {
+            return bad(format!("unit {}: per must be above zero", u.id));
+        }
+    }
+    let mut charge_ids = BTreeSet::new();
+    for c in &plan.charges {
+        if !charge_ids.insert(c.id.as_str()) {
+            return bad(format!("charge {} appears twice", c.id));
+        }
+        let fixed = plan.is_fixed(c);
+        if let Some(u) = &c.unit
+            && plan.unit(u).is_none()
+        {
+            return bad(format!(
+                "charge {} bills unit {u}, which is not defined",
+                c.id
+            ));
+        }
+        if c.unit.is_none() && !matches!(c.price, Price::Flat { .. }) {
+            return bad(format!(
+                "charge {} has no unit, so it must be a flat price",
+                c.id
+            ));
+        }
+        if c.cap.is_some() && fixed {
+            return bad(format!("charge {}: a cap is only for usage charges", c.id));
+        }
+        if let Some(a) = &c.included {
+            if fixed {
+                return bad(format!(
+                    "charge {}: an allowance is only for usage charges",
+                    c.id
+                ));
+            }
+            if a.times.as_ref().is_some_and(|t| plan.unit(t).is_none()) {
+                return bad(format!(
+                    "charge {}: the allowance scales by an unknown unit",
+                    c.id
+                ));
+            }
+            if a.units.0 < 0 {
+                return bad(format!("charge {}: the allowance cannot be negative", c.id));
+            }
+        }
+        check_price(plan, &c.id, &c.price)?;
+    }
+    Ok(())
 }
 
 fn check_price(plan: &Plan, charge: &str, p: &Price) -> Result<(), Error> {

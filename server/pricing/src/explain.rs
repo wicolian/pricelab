@@ -266,6 +266,14 @@ fn block_words(c: &Contract) -> Vec<String> {
     out
 }
 
+/// a price book in plain words: its units, then each charge
+#[must_use]
+pub fn plan_words(plan: &Plan) -> Vec<String> {
+    let mut out: Vec<String> = plan.units.iter().map(unit_words).collect();
+    out.extend(plan.charges.iter().map(|ch| format!("{}, {}", plan.name, charge_words(plan, ch))));
+    out
+}
+
 /// the contract's terms in plain words
 #[must_use]
 pub fn contract_words(c: &Contract) -> Vec<String> {

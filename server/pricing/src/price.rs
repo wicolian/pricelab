@@ -113,6 +113,15 @@ fn usd() -> String {
 }
 
 impl Plan {
+    /// check the price book: unique unit and charge ids, every billed unit defined, fixed
+    /// charges flat, allowances and caps only on usage, prices that make sense
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] naming the first problem
+    pub fn validate(&self) -> Result<(), crate::error::Error> {
+        crate::contract::check_plan(self)
+    }
+
     #[must_use]
     pub fn unit(&self, id: &str) -> Option<&crate::unit::UnitDef> {
         self.units.iter().find(|u| u.id == id)
