@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pricelab changelog</title>
+    <meta name="description" content="What shipped in pricelab, by day, with a link to each pull request." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- include:header -->
+    <main id="main">
+      <header class="wrap page-head">
+        <h1>Changelog</h1>
+        <p class="lede">What is live on the demo, by the day it merged. Each line links to its pull request.</p>
+      </header>
+
+      <section class="wrap section" aria-label="Changes">
+        <ol class="log" reversed>
+          <li>
+            <h2>In review</h2>
+            <ul>
+              <li>A modular Rust core: the pricing math in <code>pricelab-core</code>, Stripe and provider reads in <code>pricelab-connect</code>.</li>
+              <li>SDKs for TypeScript and Python that report the cost of each AI call per customer, and fail open.</li>
+              <li>Workspace API keys, stored as a hash, each reaching only its own workspace.</li>
+              <li>This site.</li>
+            </ul>
+            <p class="small muted" style="margin-top:8px">Not on the live demo yet.</p>
+          </li>
+          <li>
+            <h2>5 Dec 2026</h2>
+            <ul>
+              <li>Demo business: pipwick, a made-up AI coding assistant, with 45 customers. <a href="https://github.com/wicolian/pricelab/pull/36">#36</a></li>
+              <li>Target margin setting for drafted prices. <a href="https://github.com/wicolian/pricelab/pull/42">#42</a></li>
+              <li>Switch: plain words on why the server refused a customer. <a href="https://github.com/wicolian/pricelab/pull/37">#37</a> <a href="https://github.com/wicolian/pricelab/pull/41">#41</a></li>
+              <li>Simpler screens: one job and one main action each, phone-sized targets. <a href="https://github.com/wicolian/pricelab/pull/35">#35</a> <a href="https://github.com/wicolian/pricelab/pull/44">#44</a></li>
+              <li>Start here: the path through the demo stays in the sidebar on every page. <a href="https://github.com/wicolian/pricelab/pull/45">#45</a></li>
+            </ul>
+          </li>
+          <li>
+            <h2>4 Dec 2026</h2>
+            <ul>
+              <li>Invoices: the next invoice explained line by line, customer questions, and credits before it is final. <a href="https://github.com/wicolian/pricelab/pull/32">#32</a></li>
+              <li>Locked rules the server checks before any switch, and a log of every block. <a href="https://github.com/wicolian/pricelab/pull/28">#28</a></li>
+              <li>Crash test: simulated customers on Stripe test clocks, every invoice checked against the plan. <a href="https://github.com/wicolian/pricelab/pull/30">#30</a></li>
+              <li>Billing: 1% of Stripe revenue, $9 floor, $499 cap. <a href="https://github.com/wicolian/pricelab/pull/25">#25</a></li>
+            </ul>
+          </li>
+          <li>
+            <h2>2 Dec 2026</h2>
+            <ul>
+              <li>Margin check: find the customers who cost more in AI than they pay. <a href="https://github.com/wicolian/pricelab/pull/3">#3</a></li>
+              <li>Replay on Stripe invoice previews, safe switch and credits. <a href="https://github.com/wicolian/pricelab/pull/4">#4</a> <a href="https://github.com/wicolian/pricelab/pull/5">#5</a></li>
+              <li>Connect Claude, ChatGPT and other MCP clients. <a href="https://github.com/wicolian/pricelab/pull/18">#18</a></li>
+              <li>The weekly margin check, posted to Slack. <a href="https://github.com/wicolian/pricelab/pull/19">#19</a></li>
+              <li>Draft customer emails for a price change. <a href="https://github.com/wicolian/pricelab/pull/17">#17</a></li>
+              <li>Replay in the currency each customer pays in. <a href="https://github.com/wicolian/pricelab/pull/22">#22</a></li>
+              <li>Run pricelab with npx, and <code>pricelab init</code> to connect your AI cost. <a href="https://github.com/wicolian/pricelab/pull/11">#11</a> <a href="https://github.com/wicolian/pricelab/pull/12">#12</a></li>
+              <li>The live demo, view only, on made-up data. <a href="https://github.com/wicolian/pricelab/pull/8">#8</a></li>
+            </ul>
+          </li>
+        </ol>
+      </section>
+    </main>
+    <!-- include:footer -->
+  </body>
+</html>

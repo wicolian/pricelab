@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pricelab: find every dollar you lose on pricing</title>
+    <meta name="description" content="pricelab reads your Stripe account, names the customers who cost more than they pay, and tests a fairer price on your real Stripe invoices before anyone is charged." />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0e1013" media="(prefers-color-scheme: dark)" />
+    <meta property="og:title" content="pricelab: find every dollar you lose on pricing" />
+    <meta property="og:description" content="Ask your agent which customers cost more than they pay. Prove a fix on Stripe's own invoice math. Move only the customers you pick." />
+    <meta property="og:image" content="/shots/margin-light.webp" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- include:header -->
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="wrap hero-grid">
+          <div>
+            <h1 id="hero-title">Find every dollar you lose on pricing, and get it back safely.</h1>
+            <p class="lede">
+              pricelab reads the Stripe account you already have, adds what each customer costs you to serve, and names the
+              customers who lose you money. Then it tests a fairer price on your real Stripe invoices before anyone is charged.
+            </p>
+            <div class="actions">
+              <a class="btn" href="https://pricelab.kelashik.workers.dev/margin">Open the live demo</a>
+              <a class="btn btn-quiet" href="https://pricelab.kelashik.workers.dev/connect">Connect a Stripe sandbox</a>
+            </div>
+            <p class="hero-note">
+              The demo is {{demo.business}}, a made-up AI coding assistant in a Stripe sandbox. Nothing is charged, and the
+              demo is view only.
+            </p>
+          </div>
+
+          <figure class="transcript" aria-labelledby="transcript-title">
+            <div class="transcript-head">
+              <span id="transcript-title">Ask your agent, over MCP</span>
+              <span>Real answer from the demo, {{demo.date}}</span>
+            </div>
+            <div class="turn">
+              <p class="who">You ask</p>
+              <p class="ask">Which of my customers lose money?</p>
+            </div>
+            <div class="turn">
+              <p class="who">The agent calls pricelab, read only</p>
+              <p class="call">losing_customers {"limit": 1}</p>
+            </div>
+            <div class="turn">
+              <p class="who">pricelab answers</p>
+              <pre class="answer" tabindex="0" aria-label="The JSON answer from the losing_customers tool">{{{raw.hero_json}}}</pre>
+              <p class="pen-note">{{worst.name}} paid {{worst.billed}} and cost {{worst.cost}} in AI over the {{demo.window}}.</p>
+            </div>
+            <figcaption class="transcript-foot">
+              Captured with a plain MCP client, <code>site/scripts/capture.mjs</code> in the repo.
+              Claude, ChatGPT and Cursor call the same tool.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="wrap doors" aria-labelledby="doors-title">
+        <h2 id="doors-title">Start where you already work</h2>
+        <ul class="door-list">
+          <li>
+            <h3>In Claude, ChatGPT or Cursor <span class="live">live</span></h3>
+            <p>Add the demo address as an MCP server and ask in plain words. {{demo.tools}} read-only tools answer today.</p>
+            <div class="addr">
+              <code>{{demo.endpoint}}</code>
+              <button type="button" data-copy="{{demo.endpoint}}">Copy</button>
+            </div>
+          </li>
+          <li>
+            <h3>In a terminal</h3>
+            <p>
+              <code>npx github:wicolian/pricelab</code> runs pricelab on your machine against your own Stripe sandbox.
+              The one-number answer, <code>npx pricelab found --demo</code>, is <span class="soon">coming</span>
+            </p>
+          </li>
+          <li>
+            <h3>In the Stripe Dashboard <span class="soon">coming</span></h3>
+            <p>A Stripe App that shows each customer's AI cost and margin on their Stripe customer page.</p>
+          </li>
+        </ul>
+      </section>
+
+      <section class="wrap section" aria-labelledby="shapes">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="shapes">Any pricing, not just AI tokens.</h2>
+            <p>pricelab reads the plans, prices and meters you already have in Stripe, and drafts new prices in the same shapes.</p>
+          </div>
+          <div class="copy">
+            <ul class="facts" aria-label="Pricing shapes">
+              <li><span>Flat fees, seats, metered usage with included units, a credit pool, one price set per plan</span><span class="live">live</span></li>
+              <li><span>Volume tiers, commits and minimums, ramps, sales contracts, units you define, accounts with their own tenants</span><span class="soon">coming</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap step" aria-labelledby="s1">
+        <p class="step-rule"><b>1</b> See who loses you money</p>
+        <div class="step-grid">
+          <div class="copy">
+            <h2 id="s1">Who costs more than they pay, by name.</h2>
+            <p>
+              Stripe knows what each customer paid. Your AI bill knows what they cost. pricelab puts the two side by side,
+              customer by customer.
+            </p>
+            <ul class="facts" aria-label="Demo numbers, {{demo.window}}">
+              <li><span>Customers losing money</span><span class="loss">{{demo.losing}} of {{demo.customers}}</span></li>
+              <li><span>Money that leaks out</span><span class="loss">{{demo.leak}} a month</span></li>
+              <li><span>Gross margin, all customers</span><span>{{demo.margin}}</span></li>
+              <li><span>Where most of it goes</span><span>{{top_feature.name}}, {{top_feature.share}} of AI cost</span></li>
+            </ul>
+            <blockquote class="quote">
+              <p>"by March our 10 heaviest users cost more API than our whole revenue from the bottom 60"</p>
+              <cite>A founder of an AI writing tool, on <a href="https://www.reddit.com/r/AI_Agents/comments/1xjcdqd/we_changed_our_ai_pricing_3_times_this_year_and/">r/AI_Agents</a>, 30 Oct 2026. Not a pricelab customer.</cite>
+            </blockquote>
+            <p class="small muted">
+              Customers below margin is the first leak pricelab checks, and the only one with dollars today. Usage that was
+              never billed, discounts past their term, unpaid customers still using AI, and a cheaper model for losing
+              customers are <span class="soon">coming</span>
+            </p>
+          </div>
+          <div>
+            <x-shot name="margin" alt="The pricelab Margin screen on the demo: 7 customers cost more in AI than they pay, $2,217 a month leaks out, billed $58.2k, AI cost $30.5k, gross margin 47.5%."></x-shot>
+            <p class="caption">The Margin screen on the live demo, {{demo.date}}.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap step" aria-labelledby="s2">
+        <p class="step-rule"><b>2</b> Hear about it every week</p>
+        <div class="step-grid">
+          <div class="copy">
+            <h2 id="s2">One message a week, where you already read.</h2>
+          </div>
+          <div class="copy">
+            <p>
+              After each weekly margin check, pricelab posts to the Slack channel you pick: the headline, gross margin, how
+              many customers lose money, and the worst of them by name. On the demo this week the headline is
+              "{{demo.alarm}}".
+            </p>
+            <p>The same digest by email, with one button for the one decision that matters this week, is <span class="soon">coming</span></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap step" aria-labelledby="s3">
+        <p class="step-rule"><b>3</b> Prove the fix on Stripe's own math</p>
+        <div class="step-grid">
+          <div class="copy">
+            <h2 id="s3">Test a new price on your real past invoices first.</h2>
+            <p>
+              pricelab drafts pricing models, then replays the last 90 days for every customer through Stripe's own invoice
+              preview. The numbers are Stripe's, not a spreadsheet's.
+            </p>
+            <ul class="facts" aria-label="Replay on the demo">
+              <li><span>Stripe invoice previews</span><span>{{replay.previews}}</span></li>
+              <li><span>Margin today</span><span>{{today.margin}}</span></li>
+              <li><span>Margin on unified credits</span><span class="kept">{{credits.margin}}</span></li>
+              <li><span>Customers losing money after</span><span class="kept">{{credits.losing}}</span></li>
+              <li><span>Pay more, the same, less</span><span>{{credits.more}}, {{credits.same}}, {{credits.less}}</span></li>
+            </ul>
+            <p class="small muted">A price slider that estimates before you run the replay is <span class="soon">coming</span></p>
+          </div>
+          <div>
+            <x-shot name="replay" alt="The pricelab Replay screen on the demo: gross margin today 47.5% with 7 customers losing money, seat plus overage 76.9%, unified credits 79.0%, pay per output 68.0%, priced by 405 Stripe invoice previews."></x-shot>
+            <p class="caption">Replay on the live demo. Every row is priced by a Stripe invoice preview; nothing is charged.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap step" aria-labelledby="s4">
+        <p class="step-rule"><b>4</b> Change it safely</p>
+        <div class="step-grid">
+          <div class="copy">
+            <h2 id="s4">Move only the customers you pick, at their renewal.</h2>
+            <p>
+              The server checks five locked rules against Stripe before it writes anything. The first new bill is never more
+              than 50% above the last one, no bill goes above $2,000 a month, the new price starts at the first renewal at
+              least 30 days away, and a customer with an open dispute or an unpaid invoice is never moved.
+            </p>
+            <p>pricelab drafts each customer's email from their own bills. You read it and you send it.</p>
+            <p class="small muted">
+              A rehearsal of each customer's day of change, a named approver for every switch, and a receipt 30 days later
+              are <span class="soon">coming</span>
+            </p>
+          </div>
+          <div>
+            <x-shot name="switch" alt="The pricelab Switch screen on the demo: 5 locked rules keep every switch safe; the server refused Birchwood Dev because an invoice of $120 is still unpaid."></x-shot>
+            <p class="caption">On the demo the server refuses to move Birchwood Dev: an invoice of $120 is unpaid.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap step" aria-labelledby="s5">
+        <p class="step-rule"><b>5</b> Fair to your customers</p>
+        <div class="step-grid">
+          <div class="copy">
+            <h2 id="s5">Every customer can read their next bill before it is final.</h2>
+            <p>
+              Send a customer one link. They see their next invoice with a plain note under each line, and can ask about a
+              line before Stripe makes it final. You answer with a credit, and the total changes at once.
+            </p>
+            <p>The same view as a component inside your own app is <span class="soon">coming</span> <a href="/embed/">See embed</a></p>
+          </div>
+          <div>
+            <x-shot name="customer" size="1110x675" alt="The customer's view of their next invoice on the demo: $1,900 for pipwick Business, each line explained, with an Ask about this line link."></x-shot>
+            <p class="caption">What a demo customer sees from their invoice link.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap step" aria-labelledby="s6">
+        <p class="step-rule"><b>6</b> Exact when you want it</p>
+        <div class="step-grid">
+          <div class="copy">
+            <h2 id="s6">Two lines in your app send the cost of every AI call.</h2>
+            <p>
+              Wrap your OpenAI or Anthropic client and name the Stripe customer. The SDK sends ids and numbers, never prompts
+              or answers. If pricelab is slow or down, your call still goes through.
+            </p>
+            <p><a href="/developers/">Read the developer page</a> or <a href="/security/">see what is sent</a>.</p>
+          </div>
+          <div>
+<pre class="code" tabindex="0" aria-label="TypeScript example"><span class="c">// TypeScript. Python has the same two calls.</span>
+import { wrap, withCustomer } from '@pricelab/sdk'
+
+const openai = wrap(new OpenAI())
+await withCustomer('cus_123', () =&gt;
+  openai.chat.completions.create({ model, messages }))</pre>
+            <p class="caption">From the SDK in review. Packages on npm and PyPI are <span class="soon">coming</span></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap step" aria-labelledby="s7">
+        <p class="step-rule"><b>7</b> Pay when it pays</p>
+        <div class="step-grid">
+          <div class="copy">
+            <h2 id="s7">Free to find the leak. 1% of revenue to fix it.</h2>
+          </div>
+          <div class="copy">
+            <p>
+              Growth is 1% of your Stripe revenue a month, never under $9. On the demo's revenue, about
+              $19,384 a month, that is $193.84, next to a leak of {{demo.leak}} a month.
+            </p>
+            <p><a href="/pricing/">See all plans</a></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap close" aria-labelledby="close-title">
+        <div class="close-box">
+          <div class="copy">
+            <h2 id="close-title">Ask the demo who loses money.</h2>
+            <p>It takes one address and one question. No sign-up.</p>
+          </div>
+          <div class="stack">
+            <div class="addr">
+              <code>{{demo.endpoint}}</code>
+              <button type="button" data-copy="{{demo.endpoint}}">Copy</button>
+            </div>
+            <div class="actions">
+              <a class="btn" href="https://pricelab.kelashik.workers.dev/margin">Open the live demo</a>
+              <a class="btn btn-quiet" href="https://pricelab.kelashik.workers.dev/connect">Connect a Stripe sandbox</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!-- include:footer -->
+  </body>
+</html>
