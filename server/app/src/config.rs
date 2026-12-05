@@ -28,6 +28,9 @@ pub struct Config {
     /// a live Stripe account and the licence that covers it. never set from env
     pub live_account: Option<String>,
     pub licence: Option<crate::licence::Licence>,
+    /// the money levers (`GET /api/levers`): off unless PRICELAB_MONEY_LEVERS=on, so the demo
+    /// and self hosted servers see no change. the platform layer's flags take this over
+    pub money_levers: bool,
 }
 
 fn env(k: &str) -> Option<String> {
@@ -61,6 +64,7 @@ impl Config {
             oauth_app: None,
             live_account: None,
             licence: None,
+            money_levers: env("PRICELAB_MONEY_LEVERS").map(|v| v == "on").unwrap_or(false),
         })
     }
 

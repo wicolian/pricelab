@@ -33,6 +33,16 @@ pub fn detect(snap: &Snapshot, facts: &Facts, store: &dyn CostStore, s: &Setting
     let mut findings = vec![];
     let mut notes = vec![];
     let late: Vec<_> = snap.customers.iter().filter(|c| c.sub_status == "past_due" || c.sub_status == "unpaid").collect();
+    if !facts.overdue_read && !late.is_empty() {
+        return Ok(Out {
+            findings,
+            status: Status::no_data(
+                lever,
+                format!("{} customers are past due, but their open invoices were not read in this run", late.len()),
+                "Run the levers again; pricelab reads open invoices read only",
+            ),
+        });
+    }
     let unread = late.iter().filter(|c| !facts.overdue.iter().any(|o| o.customer == c.id)).count();
     if unread > 0 {
         notes.push(format!("{unread} past due customers have no open invoice in this read, so their cost since the due date was not counted"));

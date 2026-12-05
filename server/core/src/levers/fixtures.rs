@@ -183,6 +183,8 @@ impl Leaky {
         let facts = Facts {
             terms_read: true,
             terms,
+            overdue_read: true,
+            lines_read: true,
             overdue: vec![Overdue { customer: "cus_morrow".into(), status: "past_due".into(), invoice: "in_cus_morrow_2".into(), due: day(70), amount_due_cents: 9_900 }],
             meters: vec![
                 MeterRule { event_name: "agent_run".into(), formula: "sum".into(), rate: Some(rate) },

@@ -90,6 +90,9 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
     }
     let rules: BTreeMap<&str, &super::MeterRule> = facts.meters.iter().map(|m| (m.event_name.as_str(), m)).collect();
     let mut notes = vec![];
+    if !facts.lines_read {
+        notes.push("Invoice lines of usage prices were not read in this run, so only your records and the Stripe meter were compared".to_string());
+    }
     let mut skipped_formula = BTreeSet::new();
     let comparable = |meter: &str, skipped: &mut BTreeSet<String>| -> bool {
         match rules.get(meter) {

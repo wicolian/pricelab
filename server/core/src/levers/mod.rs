@@ -338,7 +338,11 @@ pub struct Facts {
     /// false when the source could not read subscriptions; the discount lever then has no data
     pub terms_read: bool,
     pub terms: Vec<Terms>,
+    /// false when open invoices of past due customers could not be read
+    pub overdue_read: bool,
     pub overdue: Vec<Overdue>,
+    /// false when invoice lines of usage prices could not be read
+    pub lines_read: bool,
     pub meters: Vec<MeterRule>,
     pub usage_lines: Vec<UsageLine>,
     pub meter_days: Vec<MeterDay>,
