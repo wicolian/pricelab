@@ -112,8 +112,8 @@ exec sleep 60
       PATH: `${shim}:${process.env.PATH}`,
       PRICELAB_BIN: server,
       PRICELAB_DOCS_PORT: '18799',
-      STRIPE_SECRET_KEY: 'rk_test_Abc123fictional000',
-      PRICELAB_DOCS_SANDBOX_KEY: 'rk_test_Abc123fictional000',
+      STRIPE_SECRET_KEY: 'rk_test_' + 'x'.repeat(18),
+      PRICELAB_DOCS_SANDBOX_KEY: 'rk_test_' + 'x'.repeat(18),
     }
     delete env.NO_COLOR
     spawnSync('bash', [join(here, 'scripts', 'local-stack.sh'), '--only', 'quickstart'], { encoding: 'utf8', env, timeout: 60_000 })
