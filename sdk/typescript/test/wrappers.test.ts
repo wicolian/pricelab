@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import OpenAI from 'openai'
 import Anthropic from '@anthropic-ai/sdk'
-import { createClient, type Client } from '../src/index.ts'
+import { CapError, createClient, createHarness, Harness, type Client, type ClientOptions } from '../src/index.ts'
 import { fakeSink, fakeProvider, type FakeSink, type FakeProvider } from './helpers.ts'
 
 let sink: FakeSink
@@ -127,4 +127,35 @@ test('anthropic: the guard downgrades messages.create, and messages.stream uses 
   await fast.withCustomer('cus_g2', async () => c2.messages.stream(params).finalMessage())
   assert.deepEqual(provider.models.slice(m), ['big', 'small'])
   sink.check.body = { decision: 'allow', model: '', losing: false, reason: 'ok' }
+})
+
+test('anthropic: legacy harness streams use recent downgrades and caps until they expire', async (t) => {
+  const originalAnswer = sink.check.body
+  t.after(() => { sink.check.body = originalAnswer })
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const params = { model: 'big', max_tokens: 50, messages: [{ role: 'user' as const, content: 'x' }] }
+
+  for (const make of [(opts: ClientOptions) => new Harness(opts), createHarness]) {
+    const harness = make({ url: sink.url, warn: () => {}, check: true })
+    const client = harness.wrap(an())
+    const stream = () => harness.withCustomer('cus_legacy_stream', () => client.messages.stream(params))
+    const n = provider.models.length
+
+    sink.check.body = { decision: 'downgrade', model: 'small', losing: true, reason: 'losing' }
+    await harness.withCustomer('cus_legacy_stream', () => client.messages.create(params))
+    await stream().finalMessage()
+    assert.deepEqual(provider.models.slice(n), ['small', 'small'])
+
+    sink.check.body = { decision: 'cap', model: 'big', losing: true, reason: 'capped' }
+    await assert.rejects(harness.withCustomer('cus_legacy_stream', () => client.messages.create(params)), CapError)
+    assert.throws(stream, { name: 'CapError', message: 'capped' })
+    assert.deepEqual(provider.models.slice(n), ['small', 'small'])
+
+    now += 30_000
+    sink.check.body = { decision: 'allow', model: 'big', losing: false, reason: 'ok' }
+    await stream().finalMessage()
+    assert.deepEqual(provider.models.slice(n), ['small', 'small', 'big'])
+    await harness.flush()
+  }
 })

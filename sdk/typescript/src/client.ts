@@ -29,6 +29,7 @@ import { PaymentApiError, type Quote, type QuoteRequest, type PaidReceipt, type 
 
 export const SDK_NAME = '@pricelab/sdk'
 export const SDK_VERSION = '0.1.0'
+const DEFAULT_CHECK_CACHE_MS = 30_000
 
 export interface ClientOptions {
   /** pricelab base url, for example https://pricelab.example.com. Default: PRICELAB_URL. Without one the sdk does nothing and says so once */
@@ -48,7 +49,7 @@ export interface ClientOptions {
   check?: boolean
   /** how long a check may take before the call goes ahead. Default 150 ms */
   checkTimeoutMs?: number
-  /** how long an answer for one customer and model is reused. Default 30000 ms for Client, 0 for Harness (ask every time) */
+  /** how long an answer for one customer and model is reused. Default 30000 ms, except awaited Harness checks ask every time */
   checkCacheMs?: number
   /** records per POST. Default 50 */
   batchSize?: number
@@ -192,7 +193,8 @@ export class Client {
   private sending: Promise<void> = Promise.resolve()
   private warned = new Map<string, number>()
   private answers = new Map<string, { at: number; answer: CheckResult }>()
-  private readonly o: Required<Pick<ClientOptions, 'name' | 'version' | 'checkTimeoutMs' | 'checkCacheMs' | 'batchSize' | 'flushMs' | 'maxQueue' | 'sendTimeoutMs' | 'retries' | 'retryBaseMs'>> & ClientOptions
+  private readonly o: Required<Pick<ClientOptions, 'name' | 'version' | 'checkTimeoutMs' | 'batchSize' | 'flushMs' | 'maxQueue' | 'sendTimeoutMs' | 'retries' | 'retryBaseMs'>> & ClientOptions
+  protected readonly defaultAwaitedCheckCacheMs: number = DEFAULT_CHECK_CACHE_MS
   readonly url: string | undefined
   readonly environment: Environment
   /** false when no url is set: every method then does nothing */
@@ -208,7 +210,6 @@ export class Client {
       name: SDK_NAME,
       version: SDK_VERSION,
       checkTimeoutMs: 150,
-      checkCacheMs: 30_000,
       batchSize: 50,
       flushMs: 2000,
       maxQueue: 10_000,
@@ -317,13 +318,18 @@ export class Client {
 
   // ---- the guard ----
 
+  private get streamCheckCacheMs(): number {
+    return this.o.checkCacheMs ?? DEFAULT_CHECK_CACHE_MS
+  }
+
   /** ask pricelab what to do. Any error or a slow answer means allow */
   async check(customer: string, model: string): Promise<CheckResult> {
     const open = (why: string): CheckResult => ({ decision: 'allow', model, losing: false, reason: why, failedOpen: true })
     if (!this.enabled) return open('pricelab is not configured')
     const key = `${customer}\u0000${model}`
     const hit = this.answers.get(key)
-    if (hit && Date.now() - hit.at < this.o.checkCacheMs) return hit.answer
+    const cacheMs = this.o.checkCacheMs ?? this.defaultAwaitedCheckCacheMs
+    if (cacheMs > 0 && hit && Date.now() - hit.at < cacheMs) return hit.answer
     try {
       const res = await this.fetcher(endpoint(this.url!, 'check'), {
         method: 'POST',
@@ -334,7 +340,7 @@ export class Client {
       if (!res.ok) return open(`pricelab answered ${res.status}`)
       const d = (await res.json()) as CheckResult
       if (!['allow', 'downgrade', 'cap'].includes(d?.decision) || typeof d.model !== 'string' || !d.model) return open('pricelab sent an answer the sdk does not know')
-      if (this.o.checkCacheMs > 0) {
+      if (this.streamCheckCacheMs > 0) {
         this.answers.set(key, { at: Date.now(), answer: d })
         if (this.answers.size > 1000) this.answers.delete(this.answers.keys().next().value as string)
       }
@@ -365,7 +371,7 @@ export class Client {
   decideNow(customer: string, model: string): string {
     if (!this.guarding) return model
     const hit = this.answers.get(`${customer}\u0000${model}`)
-    if (!hit || Date.now() - hit.at >= this.o.checkCacheMs) {
+    if (!hit || Date.now() - hit.at >= this.streamCheckCacheMs) {
       void this.check(customer, model).then((d) => {
         if (d.failedOpen) this.warn('check', `check skipped, calling ${model}: ${d.reason}`)
       })
@@ -582,8 +588,10 @@ export function createClient(opts: ClientOptions = {}): Client {
 }
 
 export class Harness extends Client {
+  protected override readonly defaultAwaitedCheckCacheMs = 0
+
   constructor(opts: HarnessOptions = {}) {
-    super({ ...opts, checkCacheMs: opts.checkCacheMs ?? 0, retries: opts.retries ?? 0 })
+    super({ ...opts, retries: opts.retries ?? 0 })
   }
 }
 
