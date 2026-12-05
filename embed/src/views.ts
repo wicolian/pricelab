@@ -285,16 +285,19 @@ function questionForm(invoice: string, line: string, ask: Ask) {
 }
 
 function customer(root: HTMLElement, d: CustomerData, f: Format, display: Display, ask?: Ask, preview = false) {
-  root.append(node('p', '', d.name))
-  if (d.plan) root.append(node('p', 'muted', `${d.plan} plan`))
+  const who = node('div', 'compact tight')
+  who.append(node('p', '', d.name))
+  if (d.plan) who.append(node('p', 'muted', `${d.plan} plan`))
+  root.append(who)
   if (preview) root.append(node('div', 'pill align-start', 'Rehearsal'))
   const usage = panel('Current period')
   if (d.usage_error) usage.append(node('p', 'muted', 'Current usage is temporarily unavailable.'))
   else if (!d.usage.length) usage.append(node('p', 'muted', 'There is no metered usage for this period yet.'))
   for (const meter of d.usage) {
-    usage.append(row(meter.label, meter.included === null ? f.number(meter.used) :
-      `${f.number(meter.used)} of ${f.number(meter.included)} included`, `Through ${f.date(meter.through)}`))
-    if (meter.included && meter.used >= 0) usage.append(progress(meter.label, meter.used, meter.included))
+    const line = row(meter.label, meter.included === null ? f.number(meter.used) :
+      `${f.number(meter.used)} of ${f.number(meter.included)} included`, `Through ${f.date(meter.through)}`)
+    if (meter.included && meter.used >= 0) line.append(progress(meter.label, meter.used, meter.included))
+    usage.append(line)
   }
   root.append(usage)
   if (d.change) {
@@ -323,11 +326,13 @@ function customer(root: HTMLElement, d: CustomerData, f: Format, display: Displa
   else {
     const draft = d.invoice
     const kind = draft.id ? 'Draft from Stripe' : 'Estimate from Stripe'
-    invoice.append(node('strong', 'number', f.money(draft.total, draft.currency)), node('p', 'meta', kind))
+    const total = node('div', 'compact tight')
+    total.append(node('strong', 'number', f.money(draft.total, draft.currency)), node('p', 'meta', kind))
     if (draft.finalizes_at) {
       const when = `${f.date(draft.finalizes_at)}, ${f.utcTime(draft.finalizes_at)}`
-      invoice.append(node('p', 'meta', `${draft.id ? 'Expected to finalize' : 'Estimated billing date'} ${when}`))
+      total.append(node('p', 'meta', `${draft.id ? 'Expected to finalize' : 'Estimated billing date'} ${when}`))
     }
+    invoice.append(total)
     for (const line of draft.lines) {
       const details = node('details')
       const summary = node('summary')
