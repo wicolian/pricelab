@@ -21,6 +21,7 @@ fn plan(source: Source, price: Price) -> Plan {
             about: String::new(),
         }],
         charges: vec![Charge {
+            currency: None,
             id: "c".into(),
             label: "c".into(),
             unit: Some("u".into()),
@@ -164,7 +165,7 @@ proptest! {
     #[test]
     fn any_i64_input_is_a_bill_or_an_error_never_a_panic(rate in any::<i64>(), amount in any::<i64>(), q1 in any::<i64>(), q2 in any::<i64>(), bps in 0_u32..=10_000) {
         let mut c = discounted(rate, bps);
-        c.list.charges.push(Charge { id: "fee".into(), label: "fee".into(), unit: None, price: Price::Flat { amount }, included: None, cap: None, per_tenant: false });
+        c.list.charges.push(Charge { currency: None, id: "fee".into(), label: "fee".into(), unit: None, price: Price::Flat { amount }, included: None, cap: None, per_tenant: false });
         let u = [usage(day(2026, 1, 10), "calls", "", q1), usage(day(2026, 1, 11), "calls", "", q2)];
         if let Ok(s) = pricelab_pricing::statement(&c, &u, day(2026, 3, 1)) {
             // when it bills, the total is the exact sum of its lines

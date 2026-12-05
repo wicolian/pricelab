@@ -150,7 +150,7 @@ impl Tier {
             if let Some(u) = unit.filter(|u| !units.iter().any(|x| x.id == u.id)) {
                 units.push(u);
             }
-            charges.push(Charge { id: c.key.clone(), label: c.label.clone(), unit: unit_id, price, included, cap: None, per_tenant: false });
+            charges.push(Charge { currency: None, id: c.key.clone(), label: c.label.clone(), unit: unit_id, price, included, cap: None, per_tenant: false });
         }
         Plan { id: format!("{}:{}", m.id, self.plan), name: self.name.clone(), currency: "usd".into(), units, charges }
     }

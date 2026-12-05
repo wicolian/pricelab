@@ -349,6 +349,7 @@ fn fixture_3_a_monthly_minimum_tops_up_a_short_month_and_is_prorated_when_the_te
 {
     let mut c = fixtures::volume_tiers();
     c.minimum = Some(pricelab_pricing::Minimum {
+        currency: None,
         per_period: 15_000,
         counts: pricelab_pricing::Counts::Usage,
     });

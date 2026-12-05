@@ -234,6 +234,14 @@ pub fn map(c: &Contract) -> Vec<Mapping> {
             m(block, false, stripe, format!("{note}; it starts or ends mid-period, and pricelab splits that period at the exact day, where Stripe would prorate"))
         });
     }
+    if c.currencies().len() > 1 {
+        out.push(m(
+            "currencies",
+            false,
+            "separate billing documents by currency",
+            "pricelab prices the currencies separately on one statement",
+        ));
+    }
     if c.minimum.is_some() {
         out.push(m(
             "minimum",
@@ -248,6 +256,14 @@ pub fn map(c: &Contract) -> Vec<Mapping> {
             false,
             "a one-off invoice item for the true-up at each contract year end",
             "Stripe Billing has no yearly usage minimum on a subscription",
+        ));
+    }
+    if c.commit.as_ref().is_some_and(|cm| cm.prepaid.is_some()) {
+        out.push(m(
+            "prepaid_commit",
+            false,
+            "a signing invoice item and currency-specific usage offsets",
+            "pricelab tracks the signing balance and works out what is due after each draw",
         ));
     }
     if c.credits.is_some() {

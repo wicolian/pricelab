@@ -238,6 +238,9 @@ impl Override {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Minimum {
     pub per_period: Cents,
+    /// Counts spend in this currency. Defaults to the price book currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     #[serde(default)]
     pub counts: Counts,
 }
@@ -247,6 +250,12 @@ pub struct Minimum {
 pub struct Commit {
     /// the commit for contract year 1, 2, ...; later years keep the last one (a ramp when they grow)
     pub years: Vec<Cents>,
+    /// Currency of the annual targets and signing payment. Defaults to the price book currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Money paid once at signing and applied to usage in this currency over the term.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepaid: Option<Cents>,
     #[serde(default)]
     pub counts: Counts,
 }
@@ -268,6 +277,9 @@ pub struct Credits {
     pub charge: String,
     /// units granted at the start of each period
     pub grant: Qty,
+    /// Must match the covered charge currency, which is also the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     /// what one pack costs, billed with the fixed fees
     pub price: Cents,
     /// how many more periods unused credits stay usable (0: they expire at period end)
@@ -554,6 +566,69 @@ impl Contract {
         self.check_blocks()
     }
 
+    /// The effective currencies of charges and spend blocks on the agreement.
+    #[must_use]
+    pub fn currencies(&self) -> BTreeSet<&str> {
+        let mut currencies: BTreeSet<_> = self
+            .list
+            .charges
+            .iter()
+            .map(|charge| self.list.charge_currency(charge))
+            .collect();
+        currencies.extend(
+            self.minimum
+                .iter()
+                .map(|block| self.spend_currency(block.currency.as_deref())),
+        );
+        currencies.extend(
+            self.commit
+                .iter()
+                .map(|block| self.spend_currency(block.currency.as_deref())),
+        );
+        if currencies.is_empty() {
+            currencies.insert(&self.list.currency);
+        }
+        currencies
+    }
+
+    pub(crate) fn spend_currency<'a>(&'a self, currency: Option<&'a str>) -> &'a str {
+        currency.unwrap_or(&self.list.currency)
+    }
+
+    pub(crate) fn credits_currency(&self, credits: &Credits) -> &str {
+        self.list
+            .charge(&credits.charge)
+            .map_or(&self.list.currency, |charge| {
+                self.list.charge_currency(charge)
+            })
+    }
+
+    /// Whether the agreement uses monetary prepayment or attaches currency to a charge or block.
+    #[must_use]
+    pub fn uses_extended_billing(&self) -> bool {
+        self.has_explicit_currencies()
+            || self
+                .commit
+                .as_ref()
+                .is_some_and(|commit| commit.prepaid.is_some())
+    }
+
+    fn has_explicit_currencies(&self) -> bool {
+        self.list.has_charge_currencies()
+            || self
+                .minimum
+                .as_ref()
+                .is_some_and(|minimum| minimum.currency.is_some())
+            || self
+                .commit
+                .as_ref()
+                .is_some_and(|commit| commit.currency.is_some())
+            || self
+                .credits
+                .as_ref()
+                .is_some_and(|credits| credits.currency.is_some())
+    }
+
     fn check_blocks(&self) -> Result<(), Error> {
         let bad = |m: String| Err(Error::Invalid(m));
         if self.minimum.as_ref().is_some_and(|m| m.per_period < 0) {
@@ -564,7 +639,27 @@ impl Contract {
         {
             return bad("a commit needs one amount (0 or more) per contract year".into());
         }
+        if let Some(cm) = &self.commit {
+            check_currency(cm.currency.as_deref())?;
+            if cm.prepaid.is_some_and(|prepaid| prepaid < 0) {
+                return bad("commit.prepaid cannot be negative".into());
+            }
+        }
+        if let Some(min) = &self.minimum {
+            check_currency(min.currency.as_deref())?;
+        }
+        if self.uses_extended_billing() {
+            check_currency(Some(&self.list.currency))?;
+        }
         if let Some(cr) = &self.credits {
+            check_currency(cr.currency.as_deref())?;
+            if cr
+                .currency
+                .as_deref()
+                .is_some_and(|currency| currency != self.credits_currency(cr))
+            {
+                return bad("credits.currency must match the covered charge currency".into());
+            }
             match self.list.charge(&cr.charge) {
                 Some(c) if !self.list.is_fixed(c) => {}
                 _ => {
@@ -613,6 +708,17 @@ impl Contract {
     }
 }
 
+fn check_currency(code: Option<&str>) -> Result<(), Error> {
+    if let Some(code) = code
+        && (code.len() != 3 || !code.bytes().all(|c| c.is_ascii_lowercase()))
+    {
+        return Err(Error::Invalid(
+            "Use a three-letter lowercase currency code, such as usd or eur".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_plan(plan: &Plan) -> Result<(), Error> {
     let bad = |m: String| Err(Error::Invalid(m));
     let mut ids = BTreeSet::new();
@@ -632,7 +738,11 @@ pub(crate) fn check_plan(plan: &Plan) -> Result<(), Error> {
         }
     }
     let mut charge_ids = BTreeSet::new();
+    if plan.has_charge_currencies() {
+        check_currency(Some(&plan.currency))?;
+    }
     for c in &plan.charges {
+        check_currency(c.currency.as_deref())?;
         if !charge_ids.insert(c.id.as_str()) {
             return bad(format!("charge {} appears twice", c.id));
         }

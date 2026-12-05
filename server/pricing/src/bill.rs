@@ -51,15 +51,14 @@
 
 use crate::contract::{Billing, Contract, Counts, Proration, Timing};
 use crate::error::Error;
-use crate::explain::price_words;
+use crate::explain::{money_words, price_words_in};
 use crate::money::{
-    Cents, MICRO, Qty, Rounding, add, exact_cents, fmt_cents, fmt_qty, share, share_kept, sum,
-    to_cents_kept,
+    Cents, MICRO, Qty, Rounding, add, exact_cents, fmt_qty, share, share_kept, sum, to_cents_kept,
 };
 use crate::price::{AllowancePer, Charge, Plan, Price};
 use crate::unit::{Ledger, OverTime, Source, Usage, midnight};
 use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -74,6 +73,8 @@ pub enum LineKind {
     TrueUp,
     /// the top-up to a period's minimum spend
     Minimum,
+    CommitFunding,
+    CommitDrawdown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +82,8 @@ pub struct Line {
     pub kind: LineKind,
     pub charge: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<String>,
     /// the service days this line covers: `[start, end)`
@@ -103,23 +106,99 @@ pub struct CreditState {
     pub balance: Qty,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Invoice {
     pub issued_on: NaiveDate,
     pub lines: Vec<Line>,
+    /// Single-currency total. Use the currency subtotals on a mixed agreement.
+    #[serde(default)]
     pub total: Cents,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
+    pub totals_by_currency: Option<BTreeMap<String, Cents>>,
+    #[serde(default)]
     pub notes: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub credits: Option<CreditState>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Statement {
     pub contract: String,
+    #[serde(default)]
     pub currency: String,
     pub invoices: Vec<Invoice>,
+    /// Single-currency total. Use the currency subtotals on a mixed agreement.
+    #[serde(default)]
     pub total: Cents,
+    #[serde(default)]
+    pub totals_by_currency: Option<BTreeMap<String, Cents>>,
+}
+
+impl Statement {
+    /// Totals in the agreement's currencies, including legacy single-currency statements.
+    #[must_use]
+    pub fn currency_totals(&self) -> BTreeMap<String, Cents> {
+        self.totals_by_currency
+            .clone()
+            .unwrap_or_else(|| BTreeMap::from([(self.currency.clone(), self.total)]))
+    }
+}
+
+impl Serialize for Invoice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct(
+            "Invoice",
+            3 + usize::from(!self.notes.is_empty()) + usize::from(self.credits.is_some()),
+        )?;
+        out.serialize_field("issued_on", &self.issued_on)?;
+        out.serialize_field("lines", &self.lines)?;
+        if let Some(totals) = &self.totals_by_currency {
+            out.serialize_field("totals_by_currency", totals)?;
+        } else {
+            out.serialize_field("total", &self.total)?;
+        }
+        if !self.notes.is_empty() {
+            out.serialize_field("notes", &self.notes)?;
+        }
+        if let Some(credits) = &self.credits {
+            out.serialize_field("credits", credits)?;
+        }
+        out.end()
+    }
+}
+
+impl Serialize for Statement {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct(
+            "Statement",
+            if self.totals_by_currency.is_some() {
+                3
+            } else {
+                4
+            },
+        )?;
+        out.serialize_field("contract", &self.contract)?;
+        if self.totals_by_currency.is_none() {
+            out.serialize_field("currency", &self.currency)?;
+        }
+        out.serialize_field("invoices", &self.invoices)?;
+        if let Some(totals) = &self.totals_by_currency {
+            out.serialize_field("totals_by_currency", totals)?;
+        } else {
+            out.serialize_field("total", &self.total)?;
+        }
+        out.end()
+    }
+}
+
+fn add_to_currency(
+    totals: &mut BTreeMap<String, Cents>,
+    currency: &str,
+    amount: Cents,
+) -> Result<(), Error> {
+    let total = totals.entry(currency.to_owned()).or_default();
+    *total = add(*total, amount)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +221,7 @@ struct Run {
     grants: Vec<Grant>,
     year_allowance: BTreeMap<(String, u32, String), Qty>,
     spend: BTreeMap<u32, Cents>,
+    prepaid: Cents,
 }
 
 struct Group {
@@ -170,18 +250,89 @@ pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Stateme
     check_usage(usage)?;
     let ledger = Ledger { usage };
     let periods = periods(c, to)?;
-    let mut run = Run::default();
+    let currencies = c.currencies();
+    let mixed = currencies.len() > 1;
+    let mut run = Run {
+        prepaid: c
+            .commit
+            .as_ref()
+            .and_then(|cm| cm.prepaid)
+            .unwrap_or_default(),
+        ..Run::default()
+    };
+    let opening = (c.start <= to && run.prepaid > 0).then(|| funding_line(c, run.prepaid));
     let mut groups = Vec::with_capacity(periods.len());
     for (k, p) in periods.iter().enumerate() {
         groups.push(period(c, &ledger, *p, k, &mut run)?);
     }
+    let mut invoices = issue_invoices(c, &periods, groups, mixed)?;
+    if let Some(funding) = opening {
+        if let Some(first) = invoices
+            .first_mut()
+            .filter(|first| first.issued_on == c.start)
+        {
+            let mut lines = std::mem::take(&mut first.lines);
+            lines.insert(0, funding);
+            *first = invoice(
+                c.start,
+                lines,
+                std::mem::take(&mut first.notes),
+                first.credits.take(),
+                mixed,
+            )?;
+        } else {
+            invoices.insert(0, invoice(c.start, vec![funding], vec![], None, mixed)?);
+        }
+    }
+    invoices.retain(|i| !i.lines.is_empty() || !i.notes.is_empty());
+    let (total, totals_by_currency) = if mixed {
+        let mut totals = currencies
+            .iter()
+            .map(|&code| (code.to_owned(), 0))
+            .collect();
+        for (code, amount) in invoices
+            .iter()
+            .filter_map(|i| i.totals_by_currency.as_ref())
+            .flatten()
+        {
+            add_to_currency(&mut totals, code, *amount)?;
+        }
+        (0, Some(totals))
+    } else {
+        (sum(invoices.iter().map(|i| i.total))?, None)
+    };
+    tracing::debug!(invoices = invoices.len(), "priced");
+    Ok(Statement {
+        contract: c.id.clone(),
+        currency: if mixed {
+            String::new()
+        } else {
+            currencies
+                .first()
+                .copied()
+                .unwrap_or(&c.list.currency)
+                .to_owned()
+        },
+        invoices,
+        total,
+        totals_by_currency,
+    })
+}
+
+/// Place rated lines on their issue dates, keeping advance fees with the previous period's usage.
+fn issue_invoices(
+    c: &Contract,
+    periods: &[Period],
+    groups: Vec<Group>,
+    mixed: bool,
+) -> Result<Vec<Invoice>, Error> {
     let mut invoices = vec![];
     match c.billing.fixed_fees {
         Timing::Arrears => {
             for (p, g) in periods.iter().zip(groups) {
                 let mut lines = g.fixed;
                 lines.extend(g.usage);
-                invoices.push(invoice(p.ce, lines, g.notes, g.credits)?);
+                invoices.push(invoice(p.ce, lines, g.notes, g.credits, mixed)?);
             }
         }
         Timing::Advance => {
@@ -200,7 +351,7 @@ pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Stateme
                     n = prev.notes;
                     cr = prev.credits;
                 }
-                invoices.push(invoice(p.cs, lines, n, cr)?);
+                invoices.push(invoice(p.cs, lines, n, cr, mixed)?);
                 carry = Some(Group {
                     fixed: vec![],
                     usage,
@@ -216,19 +367,17 @@ pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Stateme
                     || !prev.notes.is_empty()
                     || prev.usage.iter().any(|l| l.amount != 0))
             {
-                invoices.push(invoice(last.ce, prev.usage, prev.notes, prev.credits)?);
+                invoices.push(invoice(
+                    last.ce,
+                    prev.usage,
+                    prev.notes,
+                    prev.credits,
+                    mixed,
+                )?);
             }
         }
     }
-    invoices.retain(|i| !i.lines.is_empty() || !i.notes.is_empty());
-    let total = sum(invoices.iter().map(|i| i.total))?;
-    tracing::debug!(invoices = invoices.len(), total, "priced");
-    Ok(Statement {
-        contract: c.id.clone(),
-        currency: c.list.currency.clone(),
-        invoices,
-        total,
-    })
+    Ok(invoices)
 }
 
 /// one window of a list price book with no contract on top: what replay and what-if call for
@@ -276,7 +425,7 @@ pub fn price_window(
     let g = period(&c, &Ledger { usage }, p, 0, &mut Run::default())?;
     let mut lines = g.fixed;
     lines.extend(g.usage);
-    invoice(to, lines, g.notes, None)
+    invoice(to, lines, g.notes, None, c.currencies().len() > 1)
 }
 
 /// usage is a count of events: never below zero (credit notes are not modelled)
@@ -295,12 +444,25 @@ fn invoice(
     lines: Vec<Line>,
     notes: Vec<String>,
     credits: Option<CreditState>,
+    mixed: bool,
 ) -> Result<Invoice, Error> {
-    let total = sum(lines.iter().map(|l| l.amount))?;
+    let (total, totals_by_currency) = if mixed {
+        let mut totals = BTreeMap::new();
+        for line in &lines {
+            let currency = line.currency.as_deref().ok_or_else(|| {
+                Error::Invalid("Every mixed invoice line needs a currency".into())
+            })?;
+            add_to_currency(&mut totals, currency, line.amount)?;
+        }
+        (0, Some(totals))
+    } else {
+        (sum(lines.iter().map(|l| l.amount))?, None)
+    };
     Ok(Invoice {
         issued_on,
         lines,
         total,
+        totals_by_currency,
         notes,
         credits,
     })
@@ -366,18 +528,25 @@ fn period(
     let mut fixed = fixed_lines(con, ledger, per, &segs)?;
     let mut credits = None;
     if let Some(cr) = &con.credits {
-        let (line, state) = open_credits(cr, per, idx, run)?;
+        let (line, state) = open_credits(
+            cr,
+            per,
+            idx,
+            run,
+            shown_currency(con, con.credits_currency(cr)),
+        )?;
         fixed.push(line);
         credits = Some(state);
     }
     let mut usage = vec![];
+    let explicit_currency = con.uses_extended_billing();
     for ch in con.list.charges.iter().filter(|ch| !con.list.is_fixed(ch)) {
         usage.extend(usage_lines(
             con,
             ledger,
             per,
             &segs,
-            ch,
+            (ch, explicit_currency.then(|| con.list.charge_currency(ch))),
             run,
             credits.as_mut(),
         )?);
@@ -385,23 +554,19 @@ fn period(
     if let Some(state) = credits.as_mut() {
         state.balance = Qty(sum(run.grants.iter().map(|gr| gr.left.0))?);
     }
-    let counted = |line: &Line| match con.commit.as_ref().map(|cm| cm.counts) {
-        Some(Counts::All) => !matches!(line.kind, LineKind::TrueUp | LineKind::Minimum),
-        _ => matches!(line.kind, LineKind::Usage | LineKind::Cap),
-    };
     if let Some(min) = &con.minimum {
         usage.extend(minimum_line(con, min, per, &fixed, &usage)?);
     }
-    for line in fixed
-        .iter()
-        .chain(usage.iter())
-        .filter(|line| counted(line))
-    {
-        let spent = run.spend.entry(con.year_of(line.start)?).or_default();
-        *spent = add(*spent, line.amount)?;
-    }
     let mut notes = vec![];
     if let Some(cm) = &con.commit {
+        let commit_currency = con.spend_currency(cm.currency.as_deref());
+        for line in counted_lines(con, &fixed, &usage, cm.counts, commit_currency) {
+            let spent = run.spend.entry(con.year_of(line.start)?).or_default();
+            *spent = add(*spent, line.amount)?;
+        }
+        if let Some(drawdown) = drawdown_line(con, per, run, &usage, commit_currency)? {
+            usage.push(drawdown);
+        }
         trueups(con, cm, per, run, &mut usage, &mut notes)?;
     }
     if let Some(note) = band_note(con, ledger, per)? {
@@ -415,12 +580,88 @@ fn period(
     })
 }
 
+fn shown_currency<'a>(contract: &Contract, currency: &'a str) -> Option<&'a str> {
+    contract.uses_extended_billing().then_some(currency)
+}
+
+fn counted_lines<'a>(
+    con: &'a Contract,
+    fixed: &'a [Line],
+    usage: &'a [Line],
+    counts: Counts,
+    currency: &'a str,
+) -> impl Iterator<Item = &'a Line> {
+    fixed.iter().chain(usage.iter()).filter(move |line| {
+        line.currency.as_deref().unwrap_or(&con.list.currency) == currency
+            && match line.kind {
+                LineKind::Usage | LineKind::Cap => true,
+                LineKind::Fixed | LineKind::Credits => counts == Counts::All,
+                _ => false,
+            }
+    })
+}
+
+fn funding_line(con: &Contract, amount: Cents) -> Line {
+    let currency = con.spend_currency(con.commit.as_ref().and_then(|cm| cm.currency.as_deref()));
+    Line {
+        kind: LineKind::CommitFunding,
+        charge: "commit".into(),
+        label: "Commit paid at signing".into(),
+        currency: shown_currency(con, currency).map(str::to_owned),
+        tenant: None,
+        start: con.start,
+        end: con.start,
+        quantity: Qty(0),
+        amount,
+        how: format!(
+            "{} paid at signing for future usage",
+            money_words(amount, Some(currency))
+        ),
+    }
+}
+
+fn drawdown_line(
+    con: &Contract,
+    per: Period,
+    run: &mut Run,
+    usage: &[Line],
+    currency: &str,
+) -> Result<Option<Line>, Error> {
+    if run.prepaid == 0 {
+        return Ok(None);
+    }
+    let rated =
+        sum(counted_lines(con, &[], usage, Counts::Usage, currency).map(|line| line.amount))?;
+    let drawn = run.prepaid.min(rated).max(0);
+    if drawn == 0 {
+        return Ok(None);
+    }
+    run.prepaid -= drawn;
+    Ok(Some(Line {
+        kind: LineKind::CommitDrawdown,
+        charge: "commit".into(),
+        label: "Used from prepaid balance".into(),
+        currency: shown_currency(con, currency).map(str::to_owned),
+        tenant: None,
+        start: per.cs,
+        end: per.ce,
+        quantity: Qty(0),
+        amount: -drawn,
+        how: format!(
+            "{} covered by the signing payment, {} left for future usage",
+            money_words(drawn, Some(currency)),
+            money_words(run.prepaid, Some(currency))
+        ),
+    }))
+}
+
 /// open a period of prepaid credits: expire old grants, add this one, cut it to the most a customer may hold
 fn open_credits(
     cr: &crate::contract::Credits,
     per: Period,
     idx: usize,
     run: &mut Run,
+    currency: Option<&str>,
 ) -> Result<(Line, CreditState), Error> {
     let expired = sum(run
         .grants
@@ -448,6 +689,7 @@ fn open_credits(
         kind: LineKind::Credits,
         charge: cr.charge.clone(),
         label: "Prepaid credits".into(),
+        currency: currency.map(str::to_owned),
         tenant: None,
         start: per.cs,
         end: per.ce,
@@ -456,7 +698,7 @@ fn open_credits(
         how: format!(
             "a pack of {} units for {}",
             fmt_qty(cr.grant),
-            fmt_cents(cr.price)
+            money_words(cr.price, currency)
         ),
     };
     Ok((line, state))
@@ -470,15 +712,9 @@ fn minimum_line(
     fixed: &[Line],
     usage: &[Line],
 ) -> Result<Option<Line>, Error> {
-    let counts = |line: &&Line| match min.counts {
-        Counts::All => !matches!(line.kind, LineKind::TrueUp | LineKind::Minimum),
-        Counts::Usage => matches!(line.kind, LineKind::Usage | LineKind::Cap),
-    };
-    let spend: Cents = sum(fixed
-        .iter()
-        .chain(usage.iter())
-        .filter(counts)
-        .map(|l| l.amount))?;
+    let code = con.spend_currency(min.currency.as_deref());
+    let currency = shown_currency(con, code);
+    let spend = sum(counted_lines(con, fixed, usage, min.counts, code).map(|line| line.amount))?;
     let (used, full) = (days(per.cs, per.ce), days(per.ns, per.ne));
     let floor = if used < full {
         share(
@@ -495,7 +731,10 @@ fn minimum_line(
         return Ok(None);
     }
     let cut = if used < full {
-        format!(" ({used} of {full} days of {})", fmt_cents(min.per_period))
+        format!(
+            " ({used} of {full} days of {})",
+            money_words(min.per_period, currency)
+        )
     } else {
         String::new()
     };
@@ -503,6 +742,7 @@ fn minimum_line(
         kind: LineKind::Minimum,
         charge: "minimum".into(),
         label: "Minimum top-up".into(),
+        currency: currency.map(str::to_owned),
         tenant: None,
         start: per.cs,
         end: per.ce,
@@ -510,9 +750,9 @@ fn minimum_line(
         amount: short,
         how: format!(
             "minimum {}{cut}, spend {}: top-up {}",
-            fmt_cents(floor),
-            fmt_cents(spend),
-            fmt_cents(short)
+            money_words(floor, currency),
+            money_words(spend, currency),
+            money_words(short, currency)
         ),
     }))
 }
@@ -526,6 +766,7 @@ fn trueups(
     usage: &mut Vec<Line>,
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
+    let currency = shown_currency(con, con.spend_currency(cm.currency.as_deref()));
     let mut year = 1;
     loop {
         let ys = con.year_start(year)?;
@@ -556,27 +797,28 @@ fn trueups(
                     " ({} of {} days of {})",
                     days(ys, ye),
                     days(ys, nominal),
-                    fmt_cents(full)
+                    money_words(full, currency)
                 )
             } else {
                 String::new()
             };
             let what = format!(
                 "year {year} commit {}{cut}, spend {}",
-                fmt_cents(commit),
-                fmt_cents(spend)
+                money_words(commit, currency),
+                money_words(spend, currency)
             );
             if short > 0 {
                 usage.push(Line {
                     kind: LineKind::TrueUp,
                     charge: "commit".into(),
                     label: format!("Commit true-up, year {year}"),
+                    currency: currency.map(str::to_owned),
                     tenant: None,
                     start: ys,
                     end: ye,
                     quantity: Qty(0),
                     amount: short,
-                    how: format!("{what}: true-up {}", fmt_cents(short)),
+                    how: format!("{what}: true-up {}", money_words(short, currency)),
                 });
             } else {
                 notes.push(format!("The {what}: the commit is met."));
@@ -643,11 +885,16 @@ fn band_note(con: &Contract, ledger: &Ledger, per: Period) -> Result<Option<Stri
         crate::contract::BandPricing::Illustrative => {
             "Bands are a guide, not a minimum: the bill is the actual units.".to_string()
         }
-        crate::contract::BandPricing::Priced { rates, .. } => format!(
+        crate::contract::BandPricing::Priced { charge, rates } => format!(
             "This band sets this period's rate: {} per {}. Bands are not a minimum: the bill is the actual units.",
             rates
                 .get(idx)
-                .map_or_else(String::new, |r| crate::money::fmt_rate(*r)),
+                .map_or_else(String::new, |r| crate::explain::rate_words(
+                    *r,
+                    con.list
+                        .charge(charge)
+                        .and_then(|ch| shown_currency(con, con.list.charge_currency(ch)))
+                )),
             unit.name
         ),
     };
@@ -667,7 +914,9 @@ fn fixed_lines(
     let r = c.billing.rounding;
     let full = days(p.ns, p.ne);
     let mut out = vec![];
+    let explicit_currency = c.uses_extended_billing();
     for ch in c.list.charges.iter().filter(|ch| c.list.is_fixed(ch)) {
+        let currency = explicit_currency.then(|| c.list.charge_currency(ch));
         let unit = ch.unit.as_deref().and_then(|u| c.list.unit(u));
         for (a, b) in segs {
             let quote = c.quote(&ch.id, *a, None)?;
@@ -690,10 +939,10 @@ fn fixed_lines(
                     "{} {}s at {}",
                     fmt_qty(q),
                     unit_name(&c.list, ch),
-                    price_words(&price)
+                    price_words_in(&price, currency)
                 )
             } else {
-                price_words(&price)
+                price_words_in(&price, currency)
             };
             let how = if used == full {
                 what
@@ -702,6 +951,7 @@ fn fixed_lines(
             };
             out.push(Line {
                 kind: LineKind::Fixed,
+                currency: currency.map(str::to_owned),
                 charge: ch.id.clone(),
                 label: ch.label.clone(),
                 tenant: None,
@@ -741,11 +991,12 @@ fn usage_lines(
     ledger: &Ledger,
     per: Period,
     segs: &[(NaiveDate, NaiveDate)],
-    ch: &Charge,
+    charge: (&Charge, Option<&str>),
     run: &mut Run,
     mut credits: Option<&mut CreditState>,
 ) -> Result<Vec<Line>, Error> {
     let rnd = con.billing.rounding;
+    let (ch, currency) = charge;
     let Some(unit) = ch.unit.as_deref().and_then(|u| con.list.unit(u)) else {
         return Ok(vec![]);
     };
@@ -983,7 +1234,12 @@ fn usage_lines(
             if !included.is_zero() || !covered.is_zero() || total.0 != all.0 {
                 let _ = write!(how, ", {} billed", fmt_qty(over));
             }
-            let _ = write!(how, " at {} = {}", price_words(&price), fmt_cents(amount));
+            let _ = write!(
+                how,
+                " at {} = {}",
+                price_words_in(&price, currency),
+                money_words(amount, currency)
+            );
             if let Some(s) = select {
                 let _ = write!(
                     how,
@@ -994,6 +1250,7 @@ fn usage_lines(
             }
             lines.push(Line {
                 kind: LineKind::Usage,
+                currency: currency.map(str::to_owned),
                 charge: ch.id.clone(),
                 label: ch.label.clone(),
                 tenant: group.clone(),
@@ -1009,6 +1266,7 @@ fn usage_lines(
             if billed > cap {
                 lines.push(Line {
                     kind: LineKind::Cap,
+                    currency: currency.map(str::to_owned),
                     charge: ch.id.clone(),
                     label: format!("{} cap", ch.label),
                     tenant: group.clone(),
@@ -1018,8 +1276,8 @@ fn usage_lines(
                     amount: cap - billed,
                     how: format!(
                         "{} is capped at {} a period",
-                        fmt_cents(billed),
-                        fmt_cents(cap)
+                        money_words(billed, currency),
+                        money_words(cap, currency)
                     ),
                 });
             }

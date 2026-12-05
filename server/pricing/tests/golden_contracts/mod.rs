@@ -46,6 +46,7 @@ fn metered(id: &str, customer: &str, rate: &str) -> Contract {
 
 fn platform_fee(amount: Cents) -> Charge {
     Charge {
+        currency: None,
         id: "platform".into(),
         label: "Platform fee".into(),
         unit: None,
@@ -84,6 +85,8 @@ fn annual_commit() -> (Contract, [Usage; 4], NaiveDate) {
     c.end = Some(to);
     c.billing.every_months = 3;
     c.commit = Some(Commit {
+        prepaid: None,
+        currency: None,
         years: vec![100_000],
         counts: Counts::Usage,
     });
@@ -113,10 +116,9 @@ fn quarterly_usage_counts_against_the_annual_commit_before_the_true_up() {
 }
 
 #[test]
-#[ignore = "engine has no prepaid monetary balance to offset usage under an annual commit"]
 fn annual_commit_draws_down_upfront_dollars_and_still_trues_up() {
     let (c, u, to) = annual_commit();
-    // Proposed input field. The current contract reader has no prepaid commit amount.
+    // Send the funded amount through the contract JSON reader.
     let mut input = serde_json::to_value(c).unwrap();
     input["commit"]["prepaid"] = json!(50_000);
     let c = serde_json::from_value(input).unwrap();
@@ -251,7 +253,6 @@ fn one_agreement_can_be_rated_as_independent_eur_and_inr_statements() {
 }
 
 #[test]
-#[ignore = "engine has one currency per statement and no currencies on individual lines"]
 fn a_mixed_currency_invoice_keeps_eur_and_inr_lines_and_totals() {
     let mut c = metered("contract-nacre-regional", "Nacre Loom Analytics", "0.37");
     c.list.currency = "eur".into();
@@ -262,7 +263,7 @@ fn a_mixed_currency_invoice_keeps_eur_and_inr_lines_and_totals() {
         rate: Rate::dollars("6.25").unwrap(),
     };
     c.list.charges.push(inr);
-    // Proposed per-charge currency fields. The current contract reader ignores them.
+    // Send the currency tags through the contract JSON reader.
     let mut input = serde_json::to_value(c).unwrap();
     input["list"]["charges"][0]["currency"] = json!("eur");
     input["list"]["charges"][1]["currency"] = json!("inr");
@@ -290,6 +291,7 @@ fn a_minimum_counts_the_platform_fee_and_usage_and_bills_usage_above_it() {
     let mut c = metered("contract-minimum-overage", "Mallow Antler Research", "0.03");
     c.list.charges.push(platform_fee(6_000));
     c.minimum = Some(Minimum {
+        currency: None,
         per_period: 12_000,
         counts: Counts::All,
     });

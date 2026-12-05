@@ -86,6 +86,9 @@ pub struct Charge {
     /// the unit it bills; none for a flat fee
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// Currency of all money on this charge. Omitted means the price book currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     pub price: Price,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub included: Option<Allowance>,
@@ -114,6 +117,15 @@ fn usd() -> String {
 }
 
 impl Plan {
+    #[must_use]
+    pub fn charge_currency<'a>(&'a self, charge: &'a Charge) -> &'a str {
+        charge.currency.as_deref().unwrap_or(&self.currency)
+    }
+
+    pub(crate) fn has_charge_currencies(&self) -> bool {
+        self.charges.iter().any(|charge| charge.currency.is_some())
+    }
+
     /// check the price book: unique unit and charge ids, every billed unit defined, fixed
     /// charges flat, allowances and caps only on usage, prices that make sense
     ///

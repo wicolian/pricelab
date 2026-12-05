@@ -3,7 +3,7 @@
 use crate::bill::{Statement, statement};
 use crate::contract::{Anchor, Contract, Counts, Override, Timing};
 use crate::error::Error;
-use crate::money::{Qty, fmt_cents, fmt_qty, fmt_rate};
+use crate::money::{Cents, Qty, Rate, fmt_cents, fmt_qty, fmt_rate};
 use crate::price::{AllowancePer, Charge, Plan, Price, TierMode};
 use crate::unit::{OverTime, Source, TenantAggregation, UnitDef, UnitRounding, Usage};
 use chrono::NaiveDate;
@@ -12,9 +12,28 @@ use std::fmt::Write as _;
 /// a price shape in a few words: "$0.81 per unit", "volume tiers: up to 10,000 at $0.01, ..."
 #[must_use]
 pub fn price_words(p: &Price) -> String {
+    price_words_in(p, None)
+}
+
+pub(crate) fn money_words(amount: Cents, currency: Option<&str>) -> String {
+    currency_words(fmt_cents(amount), currency)
+}
+
+pub(crate) fn rate_words(rate: Rate, currency: Option<&str>) -> String {
+    currency_words(fmt_rate(rate), currency)
+}
+
+fn currency_words(dollars: String, currency: Option<&str>) -> String {
+    match currency {
+        None => dollars,
+        Some(code) => format!("{} {}", code.to_ascii_uppercase(), dollars.replace('$', "")),
+    }
+}
+
+pub(crate) fn price_words_in(p: &Price, currency: Option<&str>) -> String {
     match p {
-        Price::Flat { amount } => format!("{} a period", fmt_cents(*amount)),
-        Price::PerUnit { rate } => format!("{} each", fmt_rate(*rate)),
+        Price::Flat { amount } => format!("{} a period", money_words(*amount, currency)),
+        Price::PerUnit { rate } => format!("{} each", rate_words(*rate, currency)),
         Price::Package {
             size,
             amount,
@@ -22,7 +41,7 @@ pub fn price_words(p: &Price) -> String {
         } => {
             format!(
                 "{} per {}{}",
-                fmt_cents(*amount),
+                money_words(*amount, currency),
                 fmt_qty(*size),
                 if *round_down {
                     " (full packs only)"
@@ -45,7 +64,7 @@ pub fn price_words(p: &Price) -> String {
                         .map_or_else(|| "above".into(), |q| format!("up to {}", fmt_qty(q)));
                     let mut s = edge;
                     if t.rate.0 != 0 || t.flat == 0 {
-                        let _ = write!(s, " at {}", fmt_rate(t.rate));
+                        let _ = write!(s, " at {}", rate_words(t.rate, currency));
                     }
                     if t.flat != 0 {
                         let _ = write!(
@@ -56,7 +75,7 @@ pub fn price_words(p: &Price) -> String {
                             } else {
                                 "plus"
                             },
-                            fmt_cents(t.flat)
+                            money_words(t.flat, currency)
                         );
                     }
                     s
@@ -136,7 +155,8 @@ pub fn unit_words(u: &UnitDef) -> String {
     }
 }
 
-fn charge_words(plan: &Plan, ch: &Charge) -> String {
+fn charge_words(plan: &Plan, ch: &Charge, explicit_currency: bool) -> String {
+    let currency = explicit_currency.then(|| plan.charge_currency(ch));
     let unit = ch
         .unit
         .as_deref()
@@ -146,9 +166,9 @@ fn charge_words(plan: &Plan, ch: &Charge) -> String {
         Some(n) => format!(
             "{}: {} per {n}",
             ch.label,
-            price_words(&ch.price).trim_end_matches(" each")
+            price_words_in(&ch.price, currency).trim_end_matches(" each")
         ),
-        None => format!("{}: {}", ch.label, price_words(&ch.price)),
+        None => format!("{}: {}", ch.label, price_words_in(&ch.price, currency)),
     };
     if let Price::Tiered {
         select_by: Some(sel),
@@ -173,7 +193,7 @@ fn charge_words(plan: &Plan, ch: &Charge) -> String {
         let _ = write!(s, ", {} included{times} {per}", fmt_qty(a.units));
     }
     if let Some(cap) = ch.cap {
-        let _ = write!(s, ", capped at {} a period", fmt_cents(cap));
+        let _ = write!(s, ", capped at {} a period", money_words(cap, currency));
     }
     if ch.per_tenant {
         s.push_str(", billed per tenant");
@@ -206,6 +226,7 @@ fn window_words(w: &crate::contract::Window) -> String {
 /// the commit, credits, bands and tenants in plain words
 fn block_words(c: &Contract) -> Vec<String> {
     let mut out = vec![];
+    let scope = |currency| c.uses_extended_billing().then_some(currency);
     if let Some(m) = &c.minimum {
         let what = match m.counts {
             Counts::Usage => "of usage",
@@ -213,7 +234,7 @@ fn block_words(c: &Contract) -> Vec<String> {
         };
         out.push(format!(
             "Minimum: at least {} {what} each billing period; a shortfall is billed as a top-up.",
-            fmt_cents(m.per_period)
+            money_words(m.per_period, scope(c.spend_currency(m.currency.as_deref())))
         ));
     }
     match &c.commit {
@@ -222,18 +243,29 @@ fn block_words(c: &Contract) -> Vec<String> {
         }
         None => {}
         Some(cm) => {
+            let currency = c.spend_currency(cm.currency.as_deref());
+            if let Some(prepaid) = cm.prepaid {
+                out.push(format!(
+                    "Prepaid balance: {} is paid once at signing. After credits and caps, usage in {} uses the balance first. Usage above the balance is due in cash. The annual true-up uses eligible spend before the balance is applied.",
+                    money_words(prepaid, Some(currency)),
+                    currency.to_ascii_uppercase()
+                ));
+            }
             let years: Vec<String> = cm
                 .years
                 .iter()
                 .enumerate()
-                .map(|(i, a)| format!("year {} {}", i + 1, fmt_cents(*a)))
+                .map(|(i, a)| format!("year {} {}", i + 1, money_words(*a, scope(currency))))
                 .collect();
-            let counts = match cm.counts {
-                Counts::Usage => "usage",
-                Counts::All => "everything billed",
+            let counts = match (cm.counts, c.uses_extended_billing()) {
+                (Counts::Usage, _) => "usage counts",
+                (Counts::All, true) => {
+                    "fixed fees, credit packs and rated usage in that currency count"
+                }
+                (Counts::All, false) => "everything billed counts",
             };
             out.push(format!(
-                "Annual commit ({}; later years keep the last amount). {counts} counts toward it, and a shortfall is billed as a true-up at the end of each contract year.",
+                "Annual commit ({}; later years keep the last amount). {counts} toward it, and a shortfall is billed as a true-up at the end of each contract year.",
                 years.join(", ")
             ));
         }
@@ -250,7 +282,7 @@ fn block_words(c: &Contract) -> Vec<String> {
         out.push(format!(
             "Prepaid credits: {} units each period for {}, used first for {}; {roll}{max}. Usage past the credits is billed at the {} price.",
             fmt_qty(cr.grant),
-            fmt_cents(cr.price),
+            money_words(cr.price, scope(c.credits_currency(cr))),
             cr.charge,
             cr.charge
         ));
@@ -266,7 +298,8 @@ fn block_words(c: &Contract) -> Vec<String> {
                 format!("Illustrative tiers: {}+ {name}s a year. They are not a minimum commitment and do not change the price: the bill is the actual units.", edges.join(", "))
             }
             crate::contract::BandPricing::Priced { charge, rates } => {
-                let r: Vec<String> = rates.iter().map(|x| fmt_rate(*x)).collect();
+                let currency = c.list.charge(charge).and_then(|ch| scope(c.list.charge_currency(ch)));
+                let r: Vec<String> = rates.iter().map(|x| rate_words(*x, currency)).collect();
                 format!(
                     "Priced tiers: {}+ {name}s a year, at {} per {name} for {charge}. The band the contract year reaches by a period's end sets that period's rate. They are not a minimum commitment.",
                     edges.join(", "),
@@ -295,11 +328,14 @@ fn block_words(c: &Contract) -> Vec<String> {
 #[must_use]
 pub fn plan_words(plan: &Plan) -> Vec<String> {
     let mut out: Vec<String> = plan.units.iter().map(unit_words).collect();
-    out.extend(
-        plan.charges
-            .iter()
-            .map(|ch| format!("{}, {}", plan.name, charge_words(plan, ch))),
-    );
+    let explicit_currency = plan.has_charge_currencies();
+    out.extend(plan.charges.iter().map(|ch| {
+        format!(
+            "{}, {}",
+            plan.name,
+            charge_words(plan, ch, explicit_currency)
+        )
+    }));
     out
 }
 
@@ -318,8 +354,15 @@ pub fn contract_words(c: &Contract) -> Vec<String> {
     for u in &c.list.units {
         out.push(unit_words(u));
     }
+    if c.currencies().len() > 1 {
+        out.push("Each currency has its own subtotal. Minimums, commitments and credits apply only in their stated currency.".into());
+    }
+    let explicit_currency = c.uses_extended_billing();
     for ch in &c.list.charges {
-        out.push(format!("List price, {}", charge_words(&c.list, ch)));
+        out.push(format!(
+            "List price, {}",
+            charge_words(&c.list, ch, explicit_currency)
+        ));
     }
     out.extend(c.overrides.iter().map(|o| override_words(c, o)));
     let every = match c.billing.every_months {
@@ -357,12 +400,17 @@ pub fn contract_words(c: &Contract) -> Vec<String> {
 
 fn override_words(c: &Contract, o: &Override) -> String {
     let w = window_words(o.window());
+    let currency = o
+        .charge()
+        .and_then(|charge| c.list.charge(charge))
+        .filter(|_| c.uses_extended_billing())
+        .map(|ch| c.list.charge_currency(ch));
     let after = |ch: &str| {
         if o.window().until.is_some() {
             c.list.charge(ch).map_or_else(String::new, |x| {
                 format!(
                     " After that the list price applies ({}).",
-                    price_words(&x.price)
+                    price_words_in(&x.price, currency)
                 )
             })
         } else {
@@ -376,9 +424,11 @@ fn override_words(c: &Contract, o: &Override) -> String {
                 Some(ch) => {
                     let list = c.list.charge(ch).map(|x| &x.price);
                     let now = list
-                        .map(|p| price_words(&p.less_bps(*bps)))
+                        .map(|p| price_words_in(&p.less_bps(*bps), currency))
                         .unwrap_or_default();
-                    let was = list.map(price_words).unwrap_or_default();
+                    let was = list
+                        .map(|p| price_words_in(p, currency))
+                        .unwrap_or_default();
                     format!(
                         "Contract price for {ch}: {now}, which is {pct} off the {was} list price, {w}.{}",
                         after(ch)
@@ -389,17 +439,17 @@ fn override_words(c: &Contract, o: &Override) -> String {
         }
         Override::Rate { charge, rate, .. } => format!(
             "Contract rate for {charge}: {} each, {w}.{}",
-            fmt_rate(*rate),
+            rate_words(*rate, currency),
             after(charge)
         ),
         Override::Price { charge, price, .. } => format!(
             "Custom price for {charge}, agreed for this contract: {}, {w}.{}",
-            price_words(price),
+            price_words_in(price, currency),
             after(charge)
         ),
         Override::Amount { charge, amount, .. } => format!(
             "Contract amount for {charge}: {} a period, {w}.{}",
-            fmt_cents(*amount),
+            money_words(*amount, currency),
             after(charge)
         ),
     }
@@ -409,6 +459,12 @@ fn override_words(c: &Contract, o: &Override) -> String {
 #[must_use]
 pub fn statement_words(s: &Statement) -> Vec<String> {
     let mut out = vec![];
+    let currency = s
+        .invoices
+        .iter()
+        .flat_map(|inv| &inv.lines)
+        .any(|line| line.currency.is_some())
+        .then_some(s.currency.as_str());
     for inv in &s.invoices {
         let mut lines: Vec<String> = inv
             .lines
@@ -418,6 +474,9 @@ pub fn statement_words(s: &Statement) -> Vec<String> {
                     .tenant
                     .as_deref()
                     .map_or_else(String::new, |t| format!(" (tenant {t})"));
+                if l.kind == crate::bill::LineKind::CommitFunding {
+                    return format!("{} on {}. {}", l.label, l.start, l.how);
+                }
                 format!(
                     "{}{who}, {} to {}: {}",
                     l.label,
@@ -436,11 +495,30 @@ pub fn statement_words(s: &Statement) -> Vec<String> {
             "Invoice of {}: {}. Total {}.",
             inv.issued_on,
             lines.join("; "),
-            fmt_cents(inv.total)
+            total_words(inv.total, inv.totals_by_currency.as_ref(), currency)
         ));
     }
-    out.push(format!("All invoices: {}.", fmt_cents(s.total)));
+    out.push(format!(
+        "All invoices: {}.",
+        total_words(s.total, s.totals_by_currency.as_ref(), currency)
+    ));
     out
+}
+
+fn total_words(
+    total: Cents,
+    subtotals: Option<&std::collections::BTreeMap<String, Cents>>,
+    currency: Option<&str>,
+) -> String {
+    match subtotals {
+        Some(totals) if totals.is_empty() => "no charges".into(),
+        Some(totals) => totals
+            .iter()
+            .map(|(code, amount)| money_words(*amount, Some(code)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => money_words(total, currency),
+    }
 }
 
 /// the contract in plain words, then what it bills for this customer's usage up to `to`

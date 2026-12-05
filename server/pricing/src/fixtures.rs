@@ -62,6 +62,7 @@ fn unit(id: &str, name: &str, source: Source, over_time: OverTime) -> UnitDef {
 
 fn charge(id: &str, label: &str, unit: Option<&str>, price: Price) -> Charge {
     Charge {
+        currency: None,
         id: id.into(),
         label: label.into(),
         unit: unit.map(Into::into),
@@ -367,6 +368,7 @@ pub fn prepaid_credits() -> Contract {
         Timing::Advance,
     );
     c.credits = Some(Credits {
+        currency: None,
         charge: "credits".into(),
         grant: Qty::units(1_000),
         price: 10_000,
@@ -419,6 +421,8 @@ pub fn ramped_commit() -> Contract {
         },
     }];
     c.commit = Some(Commit {
+        prepaid: None,
+        currency: None,
         years: vec![1_200_000, 1_800_000],
         counts: Counts::Usage,
     });
