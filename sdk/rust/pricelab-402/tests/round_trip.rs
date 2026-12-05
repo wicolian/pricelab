@@ -66,45 +66,9 @@ async fn sandbox_retries_keep_one_receipt_and_one_handler_execution() {
         Sandbox::new(api, input, key.clone()).protect(Router::new().route("/answer", handler));
     let url = format!("{}/answer", serve(protected).await);
     let http = reqwest::Client::new();
-    let challenge = http.get(&url).send().await.unwrap();
-    assert_eq!(challenge.status(), StatusCode::PAYMENT_REQUIRED);
-    assert_eq!(challenge.headers()["cache-control"], "no-store");
-    assert!(challenge.headers().contains_key("payment-required"));
-    assert!(
-        challenge.headers()["www-authenticate"]
-            .to_str()
-            .unwrap()
-            .starts_with("Payment ")
-    );
-    let id = challenge.headers()[QUOTE_ID_HEADER]
-        .to_str()
-        .unwrap()
-        .to_owned();
-    let price: Value = challenge.json().await.unwrap();
-    assert_eq!(price["price"]["price_cents"], 6);
+    let id = get_challenge(&http, &url).await;
 
-    let bad = http
-        .get(&url)
-        .header(QUOTE_ID_HEADER, &id)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad.status(), StatusCode::FORBIDDEN);
-    let protocol = http
-        .get(&url)
-        .header("payment-signature", "fixture")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(protocol.status(), StatusCode::BAD_REQUEST);
-    let different_resource = http
-        .get(format!("{url}?changed=1"))
-        .header(QUOTE_ID_HEADER, &id)
-        .header(TEST_KEY_HEADER, key.expose())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(different_resource.status(), StatusCode::CONFLICT);
+    assert_refused_retries(&http, &url, &id, &key).await;
     assert_eq!(
         (posts.load(Ordering::SeqCst), calls.load(Ordering::SeqCst)),
         (0, 0)
@@ -134,6 +98,77 @@ async fn sandbox_retries_keep_one_receipt_and_one_handler_execution() {
         (posts.load(Ordering::SeqCst), calls.load(Ordering::SeqCst)),
         (2, 1)
     );
+}
+
+async fn get_challenge(http: &reqwest::Client, url: &str) -> String {
+    let challenge = http.get(url).send().await.unwrap();
+    assert_eq!(challenge.status(), StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(challenge.headers()["cache-control"], "no-store");
+    assert!(challenge.headers().contains_key("payment-required"));
+    assert!(
+        challenge.headers()["www-authenticate"]
+            .to_str()
+            .unwrap()
+            .starts_with("Payment ")
+    );
+    let id = challenge.headers()[QUOTE_ID_HEADER]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let price: Value = challenge.json().await.unwrap();
+    assert_eq!(price["price"]["price_cents"], 6);
+    id
+}
+
+async fn assert_refused_retries(http: &reqwest::Client, url: &str, id: &str, key: &SimulationKey) {
+    let bad = http
+        .get(url)
+        .header(QUOTE_ID_HEADER, id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::FORBIDDEN);
+    let protocol = http
+        .get(url)
+        .header("payment-signature", "fixture")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(protocol.status(), StatusCode::BAD_REQUEST);
+    let different_resource = http
+        .get(format!("{url}?changed=1"))
+        .header(QUOTE_ID_HEADER, id)
+        .header(TEST_KEY_HEADER, key.expose())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(different_resource.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_challenge_with_a_different_body_and_header_is_refused() {
+    let source = Router::new().route(
+        "/v1/quotes",
+        post(|| async {
+            let mut mismatched = quote();
+            mismatched["x402"]["accepts"][0]["payTo"] = json!("different_recipient");
+            (StatusCode::CREATED, Json(mismatched))
+        }),
+    );
+    let api = Client::new(&serve(source).await, None).unwrap();
+    let input = QuoteRequest {
+        feature: "app_events".into(),
+        expected_cost_micros: 20_001,
+        customer: None,
+    };
+    let sandbox = Sandbox::new(api, input, SimulationKey::generate());
+    let router = sandbox.protect(Router::new().route("/answer", get(|| async { "done" })));
+    let response = reqwest::get(format!("{}/answer", serve(router).await))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(!response.headers().contains_key("payment-required"));
+    assert!(!response.headers().contains_key("www-authenticate"));
 }
 
 fn sandbox_price() -> Value {

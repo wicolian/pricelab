@@ -66,7 +66,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("simulated retry: {body_status}; receipt={receipt}; body={body}; repeat: {replay}");
     bare_server.abort();
     protected_server.abort();
-    if body_status != StatusCode::OK || !receipt || replay != StatusCode::CONFLICT {
+    if body_status != StatusCode::OK
+        || !receipt
+        || body != "answer"
+        || replay != StatusCode::CONFLICT
+    {
         return Err("the sandbox exchange did not complete exactly once".into());
     }
     Ok(())
