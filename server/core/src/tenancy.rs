@@ -93,10 +93,36 @@ pub enum Scope {
     /// read margin and data source coverage, for scripts
     #[serde(rename = "read")]
     Read,
+    /// drafts, sync, ontology drafts and other workspace writes that move no money
+    #[serde(rename = "write")]
+    Write,
+    /// money actions: run a replay (it makes shadow prices in Stripe) and propose a price switch
+    /// (it does not run until someone confirms it). only an owner, admin or finance member makes one
+    #[serde(rename = "switch:write")]
+    SwitchWrite,
+    /// confirm a proposed price switch. only an owner or admin can make a key with it
+    #[serde(rename = "switch:approve")]
+    SwitchApprove,
+    /// add, remove and test outgoing webhook endpoints. only an owner or admin makes a key with it
+    #[serde(rename = "webhooks:write")]
+    WebhooksWrite,
+    /// ask for HTTP 402 price quotes and record paid requests. only an owner, admin or finance member makes one
+    #[serde(rename = "quote:write")]
+    QuoteWrite,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 4] = [Scope::IngestWrite, Scope::PolicyRead, Scope::OntologyRead, Scope::Read];
+    pub const ALL: [Scope; 9] = [
+        Scope::IngestWrite,
+        Scope::PolicyRead,
+        Scope::OntologyRead,
+        Scope::Read,
+        Scope::Write,
+        Scope::SwitchWrite,
+        Scope::SwitchApprove,
+        Scope::WebhooksWrite,
+        Scope::QuoteWrite,
+    ];
     /// what a harness key gets when the caller names no scopes
     pub const HARNESS_DEFAULT: [Scope; 3] = [Scope::IngestWrite, Scope::PolicyRead, Scope::OntologyRead];
 
@@ -106,6 +132,11 @@ impl Scope {
             Scope::PolicyRead => "policy:read",
             Scope::OntologyRead => "ontology:read",
             Scope::Read => "read",
+            Scope::Write => "write",
+            Scope::SwitchWrite => "switch:write",
+            Scope::SwitchApprove => "switch:approve",
+            Scope::WebhooksWrite => "webhooks:write",
+            Scope::QuoteWrite => "quote:write",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {

@@ -51,18 +51,23 @@ pub async fn flags_put(
     Json(body): Json<FlagChange>,
 ) -> R<Value> {
     let flag = Flag::parse(&name).ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such flag"))?;
-    let set = match body.scope.as_deref().unwrap_or("workspace") {
+    let (scope, who) = match body.scope.as_deref().unwrap_or("workspace") {
         "global" => {
             owner(&headers)?;
-            app.gov.set_flag(flag, Scope::Global, body.on, Actor::operator()).await?
+            (Scope::Global, Actor::operator())
         }
         "workspace" => {
             let ws = ws.ok_or_else(|| bad(StatusCode::PRECONDITION_REQUIRED, "Connect a Stripe sandbox key to start"))?;
             let who = super::roles::require(&app, &ws, &headers, caller.as_ref().map(|c| &c.0))?;
-            app.gov.set_flag(flag, Scope::Workspace(ws.id.clone()), body.on, who).await?
+            (Scope::Workspace(ws.id.clone()), who)
         }
         _ => return Err(bad(StatusCode::BAD_REQUEST, "scope is \"workspace\" or \"global\"")),
     };
+    if body.on && flag.needs_sqlite() && app.gov.pg().is_some() {
+        tracing::info!(target: "pricelab::flags", flag = flag.as_str(), "flag refused: its store is SQLite only and this server runs on postgres");
+        return Err(bad(StatusCode::NOT_IMPLEMENTED, format!("{} keeps its data in SQLite tables, and this server runs on Postgres. It stays off here for now", flag.as_str())));
+    }
+    let set = app.gov.set_flag(flag, scope, body.on, who).await?;
     Ok(Json(flags_view(&set)))
 }
 
@@ -136,6 +141,20 @@ pub async fn audit_get(State(app): State<App>, W(ws): W, caller: Option<Extensio
     super::roles::require(&app, &ws, &headers, caller.as_ref().map(|c| &c.0))?;
     let rows = app.gov.audit(&ws.id).await?;
     let check = crate::platform::audit::verify(&rows);
-    let newest: Vec<_> = rows.iter().rev().take(500).collect();
-    Ok(Json(json!({"intact": check.is_ok(), "break": check.err(), "count": rows.len(), "entries": newest})))
+    let count = rows.len();
+    let newest: Vec<_> = rows.into_iter().rev().take(500).map(|mut row| {
+        row.tenant = crate::platform::handle(&ws.id);
+        row.actor = super::v1::display_actor(&row.actor, &ws.id);
+        if row.target_id == ws.id {
+            row.target_id = row.tenant.clone();
+        }
+        if row.action == "webhook.created" {
+            if let Some(url) = row.detail.as_object_mut().and_then(|d| d.remove("url")) {
+                row.detail["host"] = json!(url.as_str().and_then(|u| reqwest::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_string)));
+            }
+        }
+        super::v1::display_value(&mut row.detail, &ws.id);
+        row
+    }).collect();
+    Ok(Json(json!({"intact": check.is_ok(), "break": check.err(), "count": count, "entries": newest})))
 }

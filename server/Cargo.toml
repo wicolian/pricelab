@@ -41,4 +41,6 @@ base64 = "0.23.1"
 getrandom = "0.4.3"
 chacha20poly1305 = "0.11.0"
 # postgres for the hosted product (sqlx 0.9.1, 18 Nov 2026); sqlite stays the default store
+# openapi 3.1 generated from the handlers (utoipa 6.0.0, 22 Sep 2026)
+utoipa = { version = "6.0.0", features = ["preserve_order"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "migrate", "macros"] }

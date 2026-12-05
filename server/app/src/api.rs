@@ -475,7 +475,7 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
             return Ok(wrap(ws, Via::Legacy));
         }
         if let Cred::Key(key) = cred {
-            let ws = key_access(app, &parts.headers, key, S::SCOPE).await?;
+            let (ws, _) = key_access(app, &parts.headers, key, S::SCOPE).await?;
             if let Some(slot) = parts.extensions.get::<gate::KeyWs>() {
                 let _ = slot.0.set(ws.id.clone());
             }
@@ -488,7 +488,25 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
 
 /// a request with a pricelab api key: refused unless the key is known, live, for this
 /// workspace, in its environment and carries the scope. logs show the 12-character prefix only
-async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::keys::Scope) -> Result<Arc<Ws>, Response> {
+async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::keys::Scope) -> Result<(Arc<Ws>, crate::keys::KeyRecord), Response> {
+    let (ws, rec) = check_key_access(app, headers, key, scope).await?;
+    let prefix = crate::keys::shown_prefix(key);
+    let class = if scope == crate::keys::Scope::IngestWrite { crate::platform::limits::Class::Ingest } else { crate::platform::limits::Class::Reads };
+    if let Err(wait) = app.gov.limits.take(&rec.id, class, std::time::Instant::now()) {
+        tracing::info!(target: "pricelab::keys", key = %prefix, wait, "api key rate limited");
+        let mut res = refusal(StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("Too many requests for this key. Try again in {wait} s"));
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        return Err(res);
+    }
+    let now = chrono::Utc::now().timestamp();
+    ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
+    app.keys.touch(&rec, now);
+    tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %crate::platform::handle(&ws.id), scope = scope.as_str(), "api key accepted");
+    Ok((ws, rec))
+}
+
+/// the key checks without the rate limit or a touch, also used to check a key again before a switch runs
+async fn check_key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::keys::Scope) -> Result<(Arc<Ws>, crate::keys::KeyRecord), Response> {
     use crate::keys::{Refusal, bound, identify, permit, shown_prefix};
     let prefix = shown_prefix(key);
     if !app.keys.enabled() {
@@ -529,25 +547,27 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
     }
     bound(rec, ws_account(&ws), app.ingest_token.is_some()).map_err(refuse)?;
     permit(rec, scope, ws_env(&ws)).map_err(refuse)?;
-    let class = if scope == crate::keys::Scope::IngestWrite { crate::platform::limits::Class::Ingest } else { crate::platform::limits::Class::Reads };
-    if let Err(wait) = app.gov.limits.take(&rec.id, class, std::time::Instant::now()) {
-        tracing::info!(target: "pricelab::keys", key = %prefix, wait, "api key rate limited");
-        let mut res = refusal(StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("Too many requests for this key. Try again in {wait} s"));
-        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
-        return Err(res);
-    }
-    let now = chrono::Utc::now().timestamp();
-    ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
-    app.keys.touch(rec, now);
-    tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %crate::platform::handle(id.as_str()), scope = scope.as_str(), "api key accepted");
-    Ok(ws)
+    Ok((ws, rec.clone()))
 }
 
 pub fn router(app: App) -> Router {
+    let mut workspaces = app.workspaces.write().unwrap();
+    workspaces.retain(|_, ws| match v1::act::recover(&ws.db) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!("could not recover switch proposals: {}", error.message);
+            false
+        }
+    });
+    drop(workspaces);
     table()
         .router
+        // inside the gate: an Idempotency-Key is kept per workspace, after the caller is known
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), v1::idem::layer))
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), gate::gate))
         .layer(axum::middleware::from_fn(workspace_routes::count))
+        // outside everything: every /v1 refusal leaves in the /v1 error shape
+        .layer(axum::middleware::from_fn(v1::error::normalize))
         .with_state(app)
 }
 
@@ -555,7 +575,7 @@ pub fn router(app: App) -> Router {
 /// route without a rule, and `gate` refuses any request whose route has none
 pub fn table() -> gate::Routes {
     use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, KEY_ADMINS, MONEY, OWNER, Rule::*};
-    gate::Routes::new()
+    let api = gate::Routes::new()
         .get("/api/state", state, Public("what the app shows before a workspace exists"))
         .get("/healthz", workspace_routes::healthz, Public("health check for the load balancer"))
         .get("/metrics", workspace_routes::metrics_text, Public("process counters, no workspace data"))
@@ -659,7 +679,8 @@ pub fn table() -> gate::Routes {
         .get("/api/members", platform_routes::members_list, Roles(ADMINS))
         .post("/api/members", platform_routes::members_add, Roles(ADMINS))
         .delete("/api/members/{id}", platform_routes::members_revoke, Roles(ADMINS))
-        .get("/api/audit", platform_routes::audit_get, Roles(MONEY))
+        .get("/api/audit", platform_routes::audit_get, Roles(MONEY));
+    v1::routes(api)
 }
 
 fn account_name(a: &Value) -> String {
@@ -857,7 +878,7 @@ fn connect_cfg(app: &App, req: &ConnectReq) -> Config {
     cfg
 }
 
-fn data_dir(cfg: &Config) -> String {
+pub(crate) fn data_dir(cfg: &Config) -> String {
     std::path::Path::new(&cfg.db_path).parent().map(|p| p.display().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| ".".into())
 }
 
@@ -1177,11 +1198,13 @@ fn write_allowed(demo: bool, what: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub async fn do_sync(_app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
+pub async fn do_sync(app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
     let _guard = ws.syncing.lock().await;
     let snap = sync::run(ws.billing.as_ref(), &ws.db).await?;
     let a = margin::analyse(&snap, &ws.db)?;
+    let before: Option<Analysis> = ws.db.get("analysis").ok().flatten();
     ws.db.put("analysis", &a)?;
+    v1::webhooks::analysis_changed(app, ws, before.as_ref(), &a).await;
     let mut history: Vec<margin::Alarm> = ws.db.get("alarms")?.unwrap_or_default();
     history.insert(0, a.alarm.clone());
     history.truncate(12);
@@ -1246,19 +1269,29 @@ async fn get_proposals(W(ws): W) -> R<Value> {
 }
 
 async fn make_proposals(State(app): State<App>, W(ws): W) -> R<Proposals> {
-    writable(&app, &ws, "draft new pricing models")?;
+    Ok(Json(make_proposals_for(&app, &ws).await?))
+}
+
+/// draft pricing models with the llm, for the app and for /v1
+async fn make_proposals_for(app: &App, ws: &Ws) -> Result<Proposals, ApiError> {
+    writable(app, ws, "draft new pricing models")?;
     let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
     let a: Analysis = ws.db.get("analysis")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
     if a.by_feature.iter().all(|f| f.cost_cents == 0) {
         return Err(bad(StatusCode::CONFLICT, "pricelab needs AI cost to price against. Set a cost per unit on the workspace page, or send cost events"));
     }
-    let ctx = with_finance(&ws, ws.db.get("pricing_context")?)?;
-    let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), target_margin(&ws), &mut |_| {}).await?;
+    let ctx = with_finance(ws, ws.db.get("pricing_context")?)?;
+    let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), target_margin(ws), &mut |_| {}).await?;
     ws.db.put("proposals", &p)?;
-    Ok(Json(p))
+    Ok(p)
 }
 
 async fn get_replay(W(ws): W) -> R<Replay> {
+    Ok(Json(replay_now(&ws)?))
+}
+
+/// the running or last saved replay, as the app shows it
+fn replay_now(ws: &Ws) -> Result<Replay, ApiError> {
     let mut r = ws.replay.lock().unwrap().clone();
     if r.status.is_empty() {
         if let Some(saved) = ws.db.get::<Replay>("replay")? {
@@ -1276,7 +1309,7 @@ async fn get_replay(W(ws): W) -> R<Replay> {
             }
         }
     }
-    Ok(Json(r))
+    Ok(r)
 }
 
 fn customer_of(ws: &Ws, id: &str) -> Result<(Snapshot, sync::Customer), ApiError> {
@@ -1449,7 +1482,12 @@ async fn start_crash(State(app): State<App>, W(ws): W) -> R<crash::Run> {
 }
 
 async fn start_replay(State(app): State<App>, W(ws): W) -> R<Replay> {
-    writable(&app, &ws, "run a new replay")?;
+    Ok(Json(start_replay_for(&app, &ws)?))
+}
+
+/// start a replay in the background, for the app and for /v1
+fn start_replay_for(app: &App, ws: &Arc<Ws>) -> Result<Replay, ApiError> {
+    writable(app, ws, "run a new replay")?;
     let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
     let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?;
     let previous = {
@@ -1486,7 +1524,8 @@ async fn start_replay(State(app): State<App>, W(ws): W) -> R<Replay> {
             }
         }
     });
-    Ok(Json(ws.replay.lock().unwrap().clone()))
+    let started = ws.replay.lock().unwrap().clone();
+    Ok(started)
 }
 
 async fn get_switch(W(ws): W) -> R<switch::Run> {
@@ -1610,29 +1649,69 @@ async fn switch_plan(W(ws): W, Query(q): Query<PlanQuery>) -> R<Value> {
 }
 
 #[derive(Deserialize)]
-struct SwitchReq {
-    model: String,
-    customers: Vec<String>,
+pub(crate) struct SwitchReq {
+    pub(crate) model: String,
+    pub(crate) customers: Vec<String>,
+}
+
+enum SwitchFailure {
+    App(ApiError),
+    Approval(v1::error::V1Error),
+}
+
+impl From<ApiError> for SwitchFailure {
+    fn from(error: ApiError) -> Self {
+        Self::App(error)
+    }
+}
+
+impl From<anyhow::Error> for SwitchFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::App(error.into())
+    }
+}
+
+impl From<v1::error::V1Error> for SwitchFailure {
+    fn from(error: v1::error::V1Error) -> Self {
+        Self::Approval(error)
+    }
 }
 
 async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchReq>) -> R<switch::Run> {
+    let run = begin_switch(app, ws, req, None).await.map_err(|error| match error {
+        SwitchFailure::App(error) => error,
+        SwitchFailure::Approval(error) => bad(error.status, error.message),
+    })?;
+    Ok(Json(run))
+}
+
+/// check and start a switch in the background, for the app and for a confirmed /v1 proposal
+async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(String, v1::act::Execution, &v1::Principal)>) -> Result<switch::Run, SwitchFailure> {
     writable(&app, &ws, "run the switch")?;
     if ws.link.as_ref().is_some_and(|l| l.1 == oauth::AppKind::Reader) {
-        return Err(bad(StatusCode::UPGRADE_REQUIRED, "Moving customers needs permission to write to your Stripe account. Review what pricelab will change, then grant it"));
+        return Err(bad(StatusCode::UPGRADE_REQUIRED, "Moving customers needs permission to write to your Stripe account. Review what pricelab will change, then grant it").into());
     }
     if ws.st.is_live() {
         let (_, db) = app.billing_for(&ws);
         if outcome::state(&db, &ws.id)?.and_then(|s| s.subscription).is_none() {
-            return Err(bad(StatusCode::PAYMENT_REQUIRED, "Add a card on Your bill before a live switch. Nothing is charged until moved customers pay more"));
+            return Err(bad(StatusCode::PAYMENT_REQUIRED, "Add a card on Your bill before a live switch. Nothing is charged until moved customers pay more").into());
         }
     }
-    let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
-    let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?;
-    if !p.models.iter().any(|m| m.id == req.model) {
-        return Err(bad(StatusCode::BAD_REQUEST, "Unknown pricing model"));
-    }
+    let approved = match approved {
+        Some((id, plan, who)) => Some((id, plan.recheck(&ws, &req.model, &req.customers).await?, who)),
+        None => None,
+    };
+    let (snap, p) = match approved.as_ref() {
+        Some((_, plan, _)) => (plan.snapshot.clone(), plan.proposals.clone()),
+        None => (
+            ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?,
+            ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?,
+        ),
+    };
+    let model = p.models.iter().find(|m| m.id == req.model)
+        .ok_or_else(|| bad(StatusCode::BAD_REQUEST, "Unknown pricing model"))?;
     let valid: Vec<String> =
-        req.customers.into_iter().filter(|id| snap.customers.iter().any(|c| &c.id == id)).collect();
+        req.customers.iter().filter(|id| snap.customers.iter().any(|c| &c.id == *id)).cloned().collect();
     // a running price lock or custom deal from the finance notes keeps a customer where they are
     let notes: Vec<finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
@@ -1646,9 +1725,15 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
         .collect();
     let valid: Vec<String> = valid.into_iter().filter(|v| !held.iter().any(|(id, _)| id == v)).collect();
     // locked guardrails: checked here, on the server, against stripe as it is now. a blocked customer is skipped and logged
-    let replay_now: Option<Replay> = ws.db.get("replay")?;
+    let replay_now: Option<Replay> = match approved.as_ref() {
+        Some((_, plan, _)) => Some(plan.replay.clone()),
+        None => ws.db.get("replay")?,
+    };
     let picked: Vec<&crate::sync::Customer> = snap.customers.iter().filter(|c| valid.contains(&c.id)).collect();
-    let accounts = account_blocks(&ws, &picked, true).await?;
+    let accounts = match &approved {
+        Some((_, plan, _)) => plan.account_guards.iter().map(|(id, block)| (id.clone(), Some(block.clone()))).collect(),
+        None => account_blocks(&ws, &picked, true).await?,
+    };
     let mut guarded: Vec<(String, String)> = vec![];
     let mut entries = vec![];
     for c in &picked {
@@ -1659,31 +1744,44 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
         }
     }
     guard::log(&ws.db, entries)?;
-    let valid: Vec<String> = valid.into_iter().filter(|v| !guarded.iter().any(|(id, _)| id == v)).collect();
-    if valid.is_empty() && !guarded.is_empty() {
-        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is blocked by a locked rule. {}", guarded[0].1)));
+    let mut held: Vec<(String, String)> = held.into_iter().chain(guarded.iter().cloned()).collect();
+    if let Some((_, plan, _)) = &approved {
+        for customer in picked.iter().filter(|c| !plan.schedule.contains_key(&c.id) && !guarded.iter().any(|(id, _)| id == &c.id)) {
+            held.push((customer.id.clone(), format!("Skipped {}: no eligible subscription", customer.name)));
+        }
     }
-    let held: Vec<(String, String)> = held.into_iter().chain(guarded).collect();
+    let valid: Vec<String> = valid.into_iter().filter(|v| !held.iter().any(|(id, _)| id == v)).collect();
+    if valid.is_empty() && !guarded.is_empty() {
+        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is blocked by a locked rule. {}", guarded[0].1)).into());
+    }
     if valid.is_empty() && !held.is_empty() {
-        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is on hold. {}", held[0].1)));
+        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is on hold. {}", held[0].1)).into());
     }
     if valid.is_empty() {
-        return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer"));
+        return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer").into());
     }
-    let replay: Option<Replay> = ws.db.get("replay")?;
+    let (run_id, replay, bound_schedule, credits_meter) = match approved {
+        Some((id, plan, who)) => {
+            let meter = switch::CreditsMeter::read(&ws.st, &ws.cfg, model).await?;
+            v1::act::authorize_dispatch(&app, &ws, who).await?;
+            plan.check_local(&ws, &req.model, &req.customers)?;
+            (id, Some(plan.replay), Some(plan.schedule), Some(meter))
+        }
+        None => (uuid::Uuid::new_v4().to_string(), ws.db.get("replay")?, None, None),
+    };
     if replay.as_ref().map(|r| r.proposals_hash != p.hash).unwrap_or(true) {
-        return Err(bad(StatusCode::CONFLICT, "The pricing models changed after the last replay. Replay again before you switch"));
+        return Err(bad(StatusCode::CONFLICT, "The pricing models changed after the last replay. Replay again before you switch").into());
     }
-    let model_name = p.models.iter().find(|m| m.id == req.model).map(|m| m.name.clone()).unwrap_or_default();
+    let model_name = model.name.clone();
     let previous = {
         let mut r = ws.switch.lock().unwrap();
         if r.status == "running" {
-            return Err(bad(StatusCode::CONFLICT, "A switch is already running"));
+            return Err(bad(StatusCode::CONFLICT, "A switch is already running").into());
         }
         std::mem::replace(
             &mut *r,
             switch::Run {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: run_id,
                 status: "running".into(),
                 model_id: req.model.clone(),
                 model_name,
@@ -1713,10 +1811,12 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
             req.model,
             valid.clone(),
             ws2.switch.clone(),
+            bound_schedule,
+            credits_meter,
         )
         .await;
         let ok = res.is_ok();
-        {
+        let run = {
             let mut r = ws2.switch.lock().unwrap();
             r.finished_at = chrono::Utc::now().timestamp();
             match res {
@@ -1726,17 +1826,24 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
                     r.error = Some(format!("{e:#}"));
                 }
             }
-        }
-        let run = ws2.switch.lock().unwrap().clone();
-        let _ = ws2.db.put("switch_run", &run);
+            if let Err(error) = ws2.db.put("switch_run", &*r) {
+                tracing::error!(run = %r.id, "could not persist switch receipt: {error:#}");
+            }
+            if let Err(error) = v1::act::finish(&ws2, &r) {
+                tracing::error!(run = %r.id, "could not persist proposal result: {}", error.message);
+            }
+            r.clone()
+        };
         if ok {
             if let Err(e) = outcome::record_moved(&ws2.db, &run, &snap2) {
                 tracing::warn!("could not record moved customers: {e:#}");
             }
         }
+        v1::webhooks::switch_finished(&app, &ws2, &run).await;
         let _ = do_sync(&app, &ws2).await;
     });
-    Ok(Json(ws.switch.lock().unwrap().clone()))
+    let started = ws.switch.lock().unwrap().clone();
+    Ok(started)
 }
 
 // ---------- your bill: pricelab's outcome fee ----------
@@ -2608,7 +2715,9 @@ async fn ontology_get(access: Access<OntologyRead>) -> R<Value> {
     let ws = access.ws;
     if let Some(o) = crate::ontology::approved(&ws.db)? {
         let pending = crate::ontology::draft(&ws.db)?.is_some();
-        return Ok(Json(json!({"ontology": o, "draft_pending": pending})));
+        let mut doc = serde_json::to_value(o).map_err(anyhow::Error::from)?;
+        v1::display_value(&mut doc, &ws.id);
+        return Ok(Json(json!({"ontology": doc, "draft_pending": pending})));
     }
     if let Some(d) = crate::ontology::draft(&ws.db)? {
         return Ok(Json(json!({"ontology": d, "saved": true})));
@@ -2621,7 +2730,9 @@ async fn ontology_get(access: Access<OntologyRead>) -> R<Value> {
 /// the ontology the MCP tool reports: (document, approved, saved), same order as GET /api/ontology
 fn current_ontology(ws: &Ws) -> anyhow::Result<(Value, bool, bool)> {
     if let Some(o) = crate::ontology::approved(&ws.db)? {
-        return Ok((serde_json::to_value(o)?, true, true));
+        let mut doc = serde_json::to_value(o).map_err(anyhow::Error::from)?;
+        v1::display_value(&mut doc, &ws.id);
+        return Ok((doc, true, true));
     }
     if let Some(d) = crate::ontology::draft(&ws.db)? {
         return Ok((serde_json::to_value(d)?, false, true));
@@ -2698,7 +2809,16 @@ struct NewKey {
     environment: Option<String>,
 }
 
-async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(req): Json<NewKey>) -> Result<Json<Value>, Response> {
+/// every scope word, for error messages: "a, b and c"
+fn scope_words() -> String {
+    let words: Vec<&str> = crate::keys::Scope::ALL.iter().map(|s| s.as_str()).collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => words.join(""),
+    }
+}
+
+async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Extension<gate::Caller>>, headers: HeaderMap, Json(req): Json<NewKey>) -> Result<Json<Value>, Response> {
     use crate::keys::{Environment, Scope};
     key_admin(&app, &ws, &headers)?;
     write_allowed(is_demo(&app, &ws), "create api keys").map_err(IntoResponse::into_response)?;
@@ -2711,10 +2831,28 @@ async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
             let parsed: Option<Vec<Scope>> = words.iter().map(|w| Scope::parse(w.trim())).collect();
             match parsed {
                 Some(v) if !v.is_empty() => v,
-                _ => return Err(refusal(StatusCode::BAD_REQUEST, "error", "Scopes are ingest:write, policy:read, ontology:read and read. Pick at least one")),
+                _ => return Err(refusal(StatusCode::BAD_REQUEST, "error", format!("Scopes are {}. Pick at least one", scope_words()))),
             }
         }
     };
+    // a key never does more than its maker's role does in the app: each scope past the harness
+    // and read ones needs the role set of the routes it opens
+    let role = caller.as_ref().and_then(|c| c.role);
+    for s in &scopes {
+        let (needs_role, who) = match s {
+            Scope::IngestWrite | Scope::PolicyRead | Scope::OntologyRead | Scope::Read => (false, ""),
+            Scope::Write => (true, "an owner, admin, finance or developer member"),
+            Scope::SwitchWrite | Scope::QuoteWrite => (true, "an owner, admin or finance member"),
+            Scope::SwitchApprove | Scope::WebhooksWrite => (true, "an owner or admin"),
+        };
+        if needs_role && !role.is_some_and(|r| v1::scope_roles(*s).has(r)) {
+            return Err(refusal(StatusCode::FORBIDDEN, "forbidden_role", format!("Only {who} can make a key with {}", s.as_str())));
+        }
+        // who made such a key is kept in a SQLite table: on postgres it would live in one server's memory
+        if needs_role && app.gov.pg().is_some() {
+            return Err(refusal(StatusCode::NOT_IMPLEMENTED, "unavailable", format!("A key with {} needs its maker kept, which is SQLite only today, and this server runs on Postgres", s.as_str())));
+        }
+    }
     let env = ws_env(&ws);
     if let Some(asked) = req.environment.as_deref() {
         match Environment::parse(asked) {
@@ -2732,6 +2870,13 @@ async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
         .keys
         .create(&crate::keys::WorkspaceId::new(&ws.id), env, ws_account(&ws), open, &scopes, name, chrono::Utc::now().timestamp())
         .map_err(|e| refusal(StatusCode::CONFLICT, "error", format!("{e:#}")))?;
+    if let Some(c) = caller.as_ref() {
+        // a key acts for the person who made it in four-eyes checks
+        if let Err(e) = v1::remember_key_person(&app, &rec.id, &v1::Principal::caller(c).id()) {
+            let _ = app.keys.revoke(&rec.workspace, &rec.id, chrono::Utc::now().timestamp());
+            return Err(v1::error::V1Error::internal(e).into_response());
+        }
+    }
     tracing::info!(target: "pricelab::keys", key = %rec.prefix, workspace = %crate::platform::handle(&ws.id), "api key created");
     let mut view = key_view(&rec);
     view["key"] = json!(key);
@@ -3660,7 +3805,7 @@ async fn mcp_no_stream() -> Response {
 
 async fn mcp_post(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
     let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
-    mcp_answer(&app, &token, &body).await
+    mcp_answer_as(&app, &token, &body, true).await
 }
 
 async fn mcp_post_path(State(app): State<App>, Path(token): Path<String>, body: Bytes) -> Response {
@@ -3672,10 +3817,35 @@ fn rpc_err(id: &Value, code: i64, msg: &str) -> Value {
 }
 
 async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
+    mcp_answer_as(app, token, body, false).await
+}
+
+/// `from_header`: the token came in `Authorization`, so an api key is taken (never one in a url path)
+async fn mcp_answer_as(app: &App, token: &str, body: &[u8], from_header: bool) -> Response {
+    // an api key: its workspace, and it must at least read. write tools follow its scopes
+    if from_header && crate::keys::looks_like_key(token) && app.ingest_token.as_deref() != Some(token) {
+        match key_access(app, &HeaderMap::new(), token, crate::keys::Scope::Read).await {
+            Ok((ws, rec)) => {
+                let maker = match v1::key_maker(app, &ws, &rec.id).await {
+                    Ok(m) => m,
+                    Err(e) => return e.into_response(),
+                };
+                if !maker.permits(crate::keys::Scope::Read) {
+                    return refusal(StatusCode::FORBIDDEN, "forbidden_role", "This key's maker is no longer active");
+                }
+                return mcp_rpc(app, ws, Some(&rec), body).await;
+            }
+            Err(r) => return r,
+        }
+    }
     let Some(ws) = mcp_ws(app, token) else {
         let msg = if token.is_empty() { "Add your pricelab token: Authorization: Bearer plm_..., or use the address with the token in it" } else { "That pricelab token does not open a workspace. Make a new one in pricelab under Connect to Claude or ChatGPT" };
         return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], Json(json!({"error": msg}))).into_response();
     };
+    mcp_rpc(app, ws, None, body).await
+}
+
+async fn mcp_rpc(app: &App, ws: Arc<Ws>, key: Option<&crate::keys::KeyRecord>, body: &[u8]) -> Response {
     ws.last_seen.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
     let Ok(req) = serde_json::from_slice::<Value>(body) else {
         return (StatusCode::BAD_REQUEST, Json(rpc_err(&Value::Null, -32700, "Parse error"))).into_response();
@@ -3695,13 +3865,23 @@ async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "pricelab", "title": "pricelab", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": mcp::instructions(demo),
+                "instructions": format!("{}{}", mcp::instructions(demo), v1::mcp_tools::key_note(key)),
             })
         }
         "ping" => json!({}),
-        "tools/list" => mcp::tools_list(),
+        "tools/list" => {
+            let mut list = mcp::tools_list();
+            let extra = v1::mcp_tools::list(app, &ws, key).await;
+            if let Some(tools) = list["tools"].as_array_mut() {
+                tools.extend(extra);
+            }
+            list
+        }
         "tools/call" => {
             let name = req["params"]["name"].as_str().unwrap_or("");
+            if name == mcp::ONTOLOGY_TOOL && key.is_some_and(|k| !k.scopes.contains(&crate::keys::Scope::OntologyRead)) {
+                return Json(rpc_err(&id, -32602, "This tool requires the ontology:read scope")).into_response();
+            }
             let data = mcp::Data {
                 demo,
                 business: if demo { ws.cfg.scope.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(|| "demo".into()) } else { ws.db.get::<Snapshot>("snapshot").ok().flatten().map(|s| s.account_name).unwrap_or_default() },
@@ -3720,8 +3900,18 @@ async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
                     Ok((o, approved, saved)) => Some(mcp::ontology_answer(&data.business, demo, approved, saved, o)),
                     Err(_) => return Json(rpc_err(&id, -32603, "Could not read the pricing ontology")).into_response(),
                 }
+            } else if let Some(v) = mcp::call(&data, name, &req["params"]["arguments"]) {
+                Some(v)
             } else {
-                mcp::call(&data, name, &req["params"]["arguments"])
+                match v1::mcp_tools::call(app, &ws, key, demo, name, &req["params"]["arguments"]).await {
+                    Some(Ok(v)) => Some(v),
+                    // the tool ran and refused: an answer the model reads, marked as an error
+                    Some(Err(words)) => {
+                        let v = json!({"refused": words});
+                        return Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": words}], "structuredContent": v, "isError": true}})).into_response();
+                    }
+                    None => None,
+                }
             };
             match answer {
                 Some(v) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}], "structuredContent": v, "isError": false}),
@@ -3747,6 +3937,7 @@ mod gate;
 mod platform_routes;
 pub mod workspace_routes;
 mod roles;
+pub mod v1;
 
 #[cfg(test)]
 mod key_tests;

@@ -33,3 +33,7 @@ base64.workspace = true
 getrandom.workspace = true
 chacha20poly1305.workspace = true
 sqlx.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+pricelab-connect = { workspace = true, features = ["test-support"] }

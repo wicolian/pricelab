@@ -135,39 +135,10 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
             None => res,
         };
     }
-    let headers = req.headers();
-    let credential = classify(&app, headers);
-    // an Authorization header that cannot be read with certainty: 400 before any workspace is picked
-    if let Credential::Malformed = credential {
-        tracing::info!(target: "pricelab::roles", path = matched.as_str(), "unreadable Authorization header refused");
-        return malformed_auth().into_response();
-    }
-    // an invited member: workspace and role from the member record
-    if let Credential::Member(token) = credential {
-        let found = match app.gov.find_member(token).await {
-            Ok(m) => m,
-            Err(e) => {
-                tracing::error!(target: "pricelab::roles", "member lookup failed: {e:#}");
-                return refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "Could not check the member token");
-            }
-        };
-        let Some(m) = found else {
-            tracing::info!(target: "pricelab::roles", token = %members::shown_prefix(token), "member token refused");
-            return refusal(StatusCode::UNAUTHORIZED, "invalid_member", "This member token is not known or was revoked");
-        };
-        if !rule.allows(m.role, false) {
-            tracing::info!(target: "pricelab::roles", member = %m.id, role = m.role.as_str(), path = matched.as_str(), "role refused");
-            return refuse_role(false);
-        }
-        let actor = Actor::new("member", &m.id, m.role.as_str());
-        let caller = Caller { workspace: Some(m.workspace.clone()), role: Some(m.role), actor, member: true };
-        req.extensions_mut().insert(caller.clone());
-        let res = audited(&app, &caller, &matched, req, next).await;
-        return hide_workspace_id(res, &m.workspace).await;
-    }
-    // an api key on a route that takes keys: its scopes decide, in Access
-    if let Credential::ApiKey(key) = credential {
-        if matches!(rule, Rule::Scoped(_)) {
+    let credential = classify(&app, req.headers());
+    if matches!(rule, Rule::Scoped(_)) {
+        // an api key on a route that takes keys: its scopes decide, in Access
+        if let Credential::ApiKey(_) = credential {
             // the route's key check names the key's workspace here, so its id is hidden from the answer
             let slot = KeyWs::default();
             req.extensions_mut().insert(slot.clone());
@@ -177,15 +148,63 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
                 None => res,
             };
         }
-        // a key never stands in for a browser session: it has scopes, not a role
-        tracing::info!(target: "pricelab::roles", key = %crate::keys::shown_prefix(key), path = matched.as_str(), "api key refused on a browser route");
-        return refusal(StatusCode::FORBIDDEN, "key_not_allowed", "An api key cannot be used on this route. It works on the routes its scopes name (ingest, harness, ontology and reads); this one needs the pricelab app");
+        // the legacy ingest token on a route that takes keys: the handler checks it with the base
+        // rules (Access, then the ingest token check), also on a read-only default workspace. these
+        // routes write no audit row (cost ingest and harness checks)
+        if let Credential::Legacy = credential {
+            return next.run(req).await;
+        }
     }
-    // the legacy ingest token on a route that takes keys: the handler checks it with the base
-    // rules (Access, then the ingest token check), also on a read-only default workspace. these
-    // routes write no audit row (cost ingest and harness checks)
-    if matches!(credential, Credential::Legacy) && matches!(rule, Rule::Scoped(_)) {
-        return next.run(req).await;
+    let caller = match resolve_caller(&app, req.headers(), rule, matched.as_str()).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    req.extensions_mut().insert(caller.clone());
+    let res = audited(&app, &caller, &matched, req, next).await;
+    match (caller.member, caller.workspace.as_deref()) {
+        (true, Some(ws)) => hide_workspace_id(res, ws).await,
+        _ => res,
+    }
+}
+
+/// the gate's caller check again, for a route that checks its caller once more before it acts
+pub(super) async fn recheck(app: &App, parts: &Parts, path: &str) -> Result<Caller, Response> {
+    let rule = RULES.get(&(parts.method.clone(), path)).copied()
+        .ok_or_else(|| refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "This route has no role rule"))?;
+    resolve_caller(app, &parts.headers, rule, path).await
+}
+
+/// who is calling and with which role, refused when the rule does not allow it
+async fn resolve_caller(app: &App, headers: &HeaderMap, rule: Rule, path: &str) -> Result<Caller, Response> {
+    match classify(app, headers) {
+        // an Authorization header that cannot be read with certainty: 400 before any workspace is picked
+        Credential::Malformed => {
+            tracing::info!(target: "pricelab::roles", path, "unreadable Authorization header refused");
+            return Err(malformed_auth().into_response());
+        }
+        // an invited member: workspace and role from the member record
+        Credential::Member(token) => {
+            let found = app.gov.find_member(token).await.map_err(|e| {
+                tracing::error!(target: "pricelab::roles", "member lookup failed: {e:#}");
+                refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "Could not check the member token")
+            })?;
+            let Some(m) = found else {
+                tracing::info!(target: "pricelab::roles", token = %members::shown_prefix(token), "member token refused");
+                return Err(refusal(StatusCode::UNAUTHORIZED, "invalid_member", "This member token is not known or was revoked"));
+            };
+            if !rule.allows(m.role, false) {
+                tracing::info!(target: "pricelab::roles", member = %m.id, role = m.role.as_str(), path, "role refused");
+                return Err(refuse_role(false));
+            }
+            let actor = Actor::new("member", &m.id, m.role.as_str());
+            return Ok(Caller { workspace: Some(m.workspace), role: Some(m.role), actor, member: true });
+        }
+        // a key never stands in for a browser session: it has scopes, not a role
+        Credential::ApiKey(key) => {
+            tracing::info!(target: "pricelab::roles", key = %crate::keys::shown_prefix(key), path, "api key refused on a browser route");
+            return Err(refusal(StatusCode::FORBIDDEN, "key_not_allowed", "An api key cannot be used on this route. It works on the routes its scopes name (ingest, harness, ontology and reads); this one needs the pricelab app"));
+        }
+        Credential::Legacy | Credential::Session => {}
     }
     // a browser session (or the server's own workspace)
     let id = cookie_ws(headers).unwrap_or_else(|| DEFAULT_WS.to_string());
@@ -193,32 +212,32 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
     let granted = if demo {
         Role::Viewer
     } else if app.get(&id).is_some() {
-        match app.gov.session_role(&id).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::error!(target: "pricelab::roles", "session role lookup failed: {e:#}");
-                return refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "Could not check your role");
-            }
-        }
+        app.gov.session_role(&id).await.map_err(|e| {
+            tracing::error!(target: "pricelab::roles", "session role lookup failed: {e:#}");
+            refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "Could not check your role")
+        })?
     } else {
         // no live workspace by that id: the handler restores a signed-in session or says to connect.
         // the browser that holds the workspace id is its only person, so it is the owner
         Role::Owner
     };
     if !rule.allows(granted, demo) {
-        tracing::info!(target: "pricelab::roles", role = granted.as_str(), path = matched.as_str(), demo, "role refused");
-        return refuse_role(demo);
+        tracing::info!(target: "pricelab::roles", role = granted.as_str(), path, demo, "role refused");
+        return Err(refuse_role(demo));
     }
     // never the workspace id: members read audit rows and created_by, and the id is the session's credential
     let actor = Actor::new("session", SESSION_ACTOR, granted.as_str());
-    let caller = Caller { workspace: Some(id), role: Some(granted), actor, member: false };
-    req.extensions_mut().insert(caller.clone());
-    audited(&app, &caller, &matched, req, next).await
+    Ok(Caller { workspace: Some(id), role: Some(granted), actor, member: false })
 }
 
 /// the audit action for a successful write, None for reads and for cost ingest (too many rows, and not a decision)
 pub fn write_action(method: &Method, path: &str) -> Option<String> {
     if *method == Method::GET || *method == Method::HEAD || matches!(path, "/api/cost-events" | "/api/audr" | "/api/harness/check") {
+        return None;
+    }
+    // /v1 handlers write their own, richer row, for api keys too (the gate never sees a key's write).
+    // the few /v1 routes that reuse an /api handler are audited here like their /api twin
+    if path.starts_with("/v1/") && !matches!(path, "/v1/keys" | "/v1/keys/{id}" | "/v1/unit-costs" | "/v1/sources/run") {
         return None;
     }
     let named = match (method.as_str(), path) {
@@ -228,8 +247,8 @@ pub fn write_action(method: &Method, path: &str) -> Option<String> {
         ("POST", "/api/ontology/draft") => "ontology.drafted",
         ("POST", "/api/ontology/approve") => "ontology.approved",
         ("POST", "/api/harness/rule") => "rule.changed",
-        ("POST", "/api/keys") => "key.created",
-        ("DELETE", "/api/keys/{id}") => "key.revoked",
+        ("POST", "/api/keys") | ("POST", "/v1/keys") => "key.created",
+        ("DELETE", "/api/keys/{id}") | ("DELETE", "/v1/keys/{id}") => "key.revoked",
         ("DELETE", "/api/finance") => "slack.disconnected",
         // these write their own, richer row
         ("PUT", "/api/flags/{flag}") | ("POST", "/api/members") | ("DELETE", "/api/members/{id}") | ("POST" | "DELETE", "/api/workspace/delete") => return None,
@@ -245,12 +264,13 @@ async fn audited(app: &App, caller: &Caller, matched: &MatchedPath, req: Request
     let concrete = req.uri().path().to_string();
     let res = next.run(req).await;
     let (Some(action), Some(ws)) = (write_action(&method, &path), caller.workspace.as_ref()) else { return res };
-    if !res.status().is_success() {
+    // an idempotent replay ran nothing: the first answer already wrote its row
+    if !res.status().is_success() || res.headers().contains_key(super::v1::idem::REPLAYED) {
         return res;
     }
     let ev = crate::platform::audit::Event {
         tenant: ws.clone(),
-        actor: caller.actor.clone(),
+        actor: super::v1::display_actor(&caller.actor, ws),
         action,
         target_type: "route".into(),
         target_id: path.clone(),

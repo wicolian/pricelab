@@ -13,6 +13,8 @@ const BASE: &str = "https://api.stripe.com";
 #[derive(Clone)]
 pub struct Stripe {
     http: reqwest::Client,
+    #[cfg(feature = "test-support")]
+    test_server: Option<std::net::SocketAddr>,
     /// shared by every clone, so a refreshed oauth token reaches them all
     key: std::sync::Arc<std::sync::RwLock<String>>,
     live: bool,
@@ -86,6 +88,8 @@ impl Stripe {
             .build()?;
         Ok(Self {
             http,
+            #[cfg(feature = "test-support")]
+            test_server: None,
             key: std::sync::Arc::new(std::sync::RwLock::new(key)),
             live,
             account,
@@ -95,6 +99,16 @@ impl Stripe {
             read_only: false,
             version: API_VERSION,
         })
+    }
+
+    /// Use a loopback Stripe fixture in downstream integration tests.
+    #[cfg(feature = "test-support")]
+    pub fn for_test_server(mut self, address: std::net::SocketAddr) -> Result<Self> {
+        anyhow::ensure!(address.ip().is_loopback() && !self.live, "Stripe fixtures require loopback and a sandbox client");
+        self.http = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5)).build()?;
+        self.test_server = Some(address);
+        Ok(self)
     }
 
     /// same client, calls labelled with a reason
@@ -163,6 +177,8 @@ impl Stripe {
             bail!("refused {method} {path}: this Stripe client is read only");
         }
         let url = format!("{BASE}{path}");
+        #[cfg(feature = "test-support")]
+        let url = self.test_server.map_or(url, |address| format!("http://{address}{path}"));
         let mut attempt = 0u32;
         loop {
             attempt += 1;

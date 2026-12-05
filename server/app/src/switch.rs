@@ -72,12 +72,38 @@ pub struct Run {
 
 pub type Shared = Arc<Mutex<Run>>;
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BoundSchedule {
+    pub at: i64,
+    pub phase_start: i64,
+}
+
 fn log(state: &Shared, label: &str, detail: String, object: Option<String>, url: Option<String>) {
     let mut r = state.lock().unwrap();
     r.steps.push(Step { at: chrono::Utc::now().timestamp(), label: label.into(), detail, object, url, ok: true });
 }
 
-pub async fn run(
+/// Stripe's read-only meter lookup can be completed before a confirmed switch is dispatched.
+pub(crate) enum CreditsMeter {
+    NotNeeded,
+    Missing,
+    Existing(Value),
+}
+
+impl CreditsMeter {
+    pub(crate) async fn read(st: &Stripe, cfg: &Config, model: &PricingModel) -> Result<Self> {
+        let needs_credits = model.tiers.iter().flat_map(|t| &t.components).any(|c| c.source.as_deref() == Some("credits"));
+        if !needs_credits {
+            return Ok(Self::NotNeeded);
+        }
+        let event = format!("{}credits", cfg.meter_prefix());
+        let meters = st.why("Switch: find the credits meter").list_all("/v1/billing/meters", &Form::new()).await?;
+        Ok(meters.into_iter().find(|m| m["event_name"].as_str() == Some(event.as_str()))
+            .map_or(Self::Missing, Self::Existing))
+    }
+}
+
+pub(crate) async fn run(
     st: Stripe,
     cfg: Config,
     metronome: Option<Metronome>,
@@ -87,6 +113,8 @@ pub async fn run(
     model_id: String,
     chosen: Vec<String>,
     state: Shared,
+    bound_schedule: Option<BTreeMap<String, BoundSchedule>>,
+    credits_meter: Option<CreditsMeter>,
 ) -> Result<()> {
     let st = st.why("Switch: products, prices and meters for the new pricing");
     let metronome = metronome.map(|m| m.why("Switch: Metronome rate card for contract deals"));
@@ -115,37 +143,45 @@ pub async fn run(
     // meters: reuse the ones the business already reports, create new ones when the unit is new
     let mut meter_ids: BTreeMap<String, String> =
         snap.meters.iter().map(|m| (m.event_name.clone(), m.id.clone())).collect();
-    let needs_credits = model.tiers.iter().flat_map(|t| &t.components).any(|c| c.source.as_deref() == Some("credits"));
+    let credits_meter = match credits_meter {
+        Some(meter) => meter,
+        None => CreditsMeter::read(&st, &cfg, &model).await?,
+    };
     let credits_event = format!("{}credits", cfg.meter_prefix());
-    if needs_credits {
-        let all = st.list_all("/v1/billing/meters", &Form::new()).await?;
-        let id = match all.iter().find(|m| m["event_name"].as_str() == Some(credits_event.as_str())) {
-            Some(m) => {
-                // a demo reset turns this meter off; a new switch turns it back on
-                if m["status"].as_str() == Some("inactive") {
-                    st.post(&format!("/v1/billing/meters/{}/reactivate", s(&m["id"])), &Form::new()).await?;
+    let credits_id = match credits_meter {
+        CreditsMeter::NotNeeded => None,
+        CreditsMeter::Existing(m) => {
+            // a demo reset turns this meter off; a new switch turns it back on
+            if m["status"].as_str() == Some("inactive") {
+                let path = format!("/v1/billing/meters/{}/reactivate", s(&m["id"]));
+                if bound_schedule.is_some() {
+                    st.post_idem(&path, &Form::new(), &format!("{run_id}-meter-reactivate")).await?;
+                } else {
+                    st.post(&path, &Form::new()).await?;
                 }
-                log(&state, "meter", format!("Reusing meter {credits_event}"), Some(s(&m["id"])), None);
-                s(&m["id"])
             }
-            None => {
-                let m = st
-                    .post_idem(
-                        "/v1/billing/meters",
-                        &Form::new()
-                            .set("display_name", "Credits")
-                            .set("event_name", &credits_event)
-                            .set("default_aggregation[formula]", "sum")
-                            .set("customer_mapping[type]", "by_id")
-                            .set("customer_mapping[event_payload_key]", "stripe_customer_id")
-                            .set("value_settings[event_payload_key]", "value"),
-                        &format!("{run_id}-meter"),
-                    )
-                    .await?;
-                log(&state, "meter", format!("Created billing meter {credits_event}"), Some(s(&m["id"])), Some(st.dashboard_url("billing/meters")));
-                s(&m["id"])
-            }
-        };
+            log(&state, "meter", format!("Reusing meter {credits_event}"), Some(s(&m["id"])), None);
+            Some(s(&m["id"]))
+        }
+        CreditsMeter::Missing => {
+            let m = st
+                .post_idem(
+                    "/v1/billing/meters",
+                    &Form::new()
+                        .set("display_name", "Credits")
+                        .set("event_name", &credits_event)
+                        .set("default_aggregation[formula]", "sum")
+                        .set("customer_mapping[type]", "by_id")
+                        .set("customer_mapping[event_payload_key]", "stripe_customer_id")
+                        .set("value_settings[event_payload_key]", "value"),
+                    &format!("{run_id}-meter"),
+                )
+                .await?;
+            log(&state, "meter", format!("Created billing meter {credits_event}"), Some(s(&m["id"])), Some(st.dashboard_url("billing/meters")));
+            Some(s(&m["id"]))
+        }
+    };
+    if let Some(id) = credits_id {
         meter_ids.insert("credits".into(), id.clone());
         state.lock().unwrap().meters.push(id);
     }
@@ -201,7 +237,9 @@ pub async fn run(
             continue;
         };
         let st = st.why(format!("Switch: move {} at renewal, no mid-month change", c.name));
+        let bound = bound_schedule.as_ref().and_then(|schedule| schedule.get(&c.id));
         let sched = match &c.schedule_id {
+            Some(id) if bound.is_some() => serde_json::json!({"id": id}),
             Some(id) => st.get(&format!("/v1/subscription_schedules/{id}"), &Form::new()).await?,
             None => {
                 st.post_idem(
@@ -215,11 +253,13 @@ pub async fn run(
         let sched_id = s(&sched["id"]);
         // guardrail: the new price waits for the first renewal at least 30 days away
         let today = chrono::Utc::now().timestamp().clamp(c.period_end - 31 * 86_400, c.period_end);
-        let at = crate::guard::switch_at(c.period_end, today);
-        let phase_start = sched["current_phase"]["start_date"]
-            .as_i64()
-            .or(sched["phases"][0]["start_date"].as_i64())
-            .unwrap_or(c.period_end - 30 * 86400);
+        let at = bound.map_or_else(|| crate::guard::switch_at(c.period_end, today), |s| s.at);
+        let phase_start = bound.map_or_else(
+            || sched["current_phase"]["start_date"].as_i64()
+                .or(sched["phases"][0]["start_date"].as_i64())
+                .unwrap_or(c.period_end - 30 * 86_400),
+            |s| s.phase_start,
+        );
         let mut f = Form::new()
             .set("end_behavior", "release")
             .set("phases[0][items][0][price]", &c.price_id)

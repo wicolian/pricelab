@@ -49,6 +49,11 @@ use tower_http::services::{ServeDir, ServeFile};
 #[tokio::main]
 async fn main() -> Result<()> {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
+    // the /v1 OpenAPI document, the same bytes GET /v1/openapi.json serves
+    if cmd == "openapi" {
+        print!("{}", api::v1::openapi::spec_json());
+        return Ok(());
+    }
     // init runs in the person's own project: read only that folder's .env
     if cmd != "init" {
         let _ = dotenvy::from_filename("../.env");
@@ -211,14 +216,42 @@ async fn main() -> Result<()> {
     }
 }
 
+fn recover_switches(accounts: &db::Db, dir: &std::path::Path) -> Result<()> {
+    let recover = |db: &db::Db| api::v1::act::recover(db).map_err(|error| anyhow::anyhow!("{}", error.message));
+    if !dir.exists() {
+        return Ok(());
+    }
+    // Signed-in workspaces have a sealed OAuth session and can be restored. Pasted keys
+    // lived in memory, so discard their old databases as before.
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((id, suffix)) = name.to_str().and_then(|name| name.split_once(".db")) else { continue };
+        if !matches!(suffix, "" | "-wal" | "-shm") || uuid::Uuid::parse_str(id).is_err() || !entry.file_type()?.is_file() {
+            continue;
+        }
+        if accounts.get::<String>(&oauth::session_key(id))?.is_some() {
+            if suffix.is_empty() {
+                recover(&db::Db::open(&entry.path().to_string_lossy())?)?;
+            }
+        } else {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
 async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) -> Result<()> {
     let mut workspaces = std::collections::HashMap::new();
     let mut billing = None;
-    // visitor workspaces do not survive a restart: their keys were only in memory.
-    // on postgres other servers may be serving them, so nothing is removed here
-    let ws_dir = std::path::Path::new(&cfg.db_path).parent().map(|p| p.join("ws"));
-    if let (Some(dir), None) = (ws_dir, &pg) {
-        let _ = std::fs::remove_dir_all(dir);
+    let data = api::data_dir(&cfg);
+    let accounts = match &pg {
+        Some(p) => db::Db::pg(p.clone(), platform::SERVER_TENANT)?,
+        None => db::Db::open(&format!("{data}/accounts.db"))?,
+    };
+    // on postgres other servers may be serving the visitor workspaces, so nothing is removed here
+    if pg.is_none() {
+        recover_switches(&accounts, &std::path::Path::new(&data).join("ws"))?;
     }
     // on a public demo the server's own workspace is view only and bills nobody:
     // visitors who connect their own sandbox are billed in that sandbox
@@ -244,16 +277,11 @@ async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) ->
     } else {
         tracing::info!("no default workspace: people connect their own sandbox from the ui");
     }
-    let data = std::path::Path::new(&cfg.db_path).parent().map(|p| p.display().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| ".".into());
     let vault = vault::Vault::from_env().map(std::sync::Arc::new);
     let oauth = oauth::Setup::from_env();
     if !oauth.ready(vault.is_some()) {
         tracing::info!("Continue with Stripe is off: set PRICELAB_TOKEN_KEY and PRICELAB_STRIPE_READER_APP_URL to turn it on");
     }
-    let accounts = match &pg {
-        Some(p) => db::Db::pg(p.clone(), platform::SERVER_TENANT)?,
-        None => db::Db::open(&format!("{data}/accounts.db"))?,
-    };
     let keys = keys::Keyring::open(accounts.clone(), std::env::var(keys::PEPPER_ENV).ok())?;
     if !keys.enabled() {
         tracing::info!("workspace api keys are off: set {} (32 or more random characters) to turn them on", keys::PEPPER_ENV);
@@ -261,6 +289,7 @@ async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) ->
     let master = platform::envelope::LocalKek::from_env()?;
     let gov = match pg {
         Some(p) => {
+            tracing::info!("on postgres the stores that are SQLite only stay off: the webhooks_out, approvals and mcp_write flags, Idempotency-Key on /v1 writes, and api keys with write scopes");
             if master.is_none() {
                 tracing::info!("no {}: pasted keys stay in this server's memory only, so a visitor workspace lives on one server", platform::envelope::MASTER_KEY_ENV);
             }
@@ -351,6 +380,9 @@ async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) ->
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
         }
     });
+    // signed outgoing webhooks and the weekly digest (each does nothing while its flag is off)
+    api::v1::webhooks::spawn(app.clone());
+    api::v1::digest::spawn(app.clone());
     // provider cost from pricelab.config.json, read again on its schedule (never on the public demo)
     if !cfg.default_readonly {
         if let Ok(Some(file)) = sources::load_config(&sources::config_path()) {

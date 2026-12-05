@@ -2,6 +2,55 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## public api on the platform layer (restack)
+
+The public api now sits on the platform layer (roles, Postgres, export and delete, the closed check).
+
+- **On Postgres, what the public api keeps in SQLite tables is refused, not held in one server's memory.** The switch proposals and claims, webhook endpoints and deliveries, the record of who made each api key, and kept Idempotency-Key answers live in SQLite tables. With `PRICELAB_DATABASE_URL` set:
+  - the `approvals`, `webhooks_out` and `mcp_write` flags read off, whatever a stored row says, and `PUT /api/flags/{flag}` to turn one on answers `501` with the reason;
+  - a key with `write`, `switch:write`, `switch:approve`, `webhooks:write` or `quote:write` is refused at creation (`501 unavailable`). Keys with `read`, `ontology:read`, `policy:read` and `ingest:write` are made as before;
+  - a `/v1` write that sends `Idempotency-Key` answers `501 unavailable`; the same write without the header runs. The routes that require the header are behind `approvals`, so they stay off;
+  - the server logs this once at start. Postgres versions of these stores are a follow-up.
+- On SQLite nothing changes from the api layer. The api layer's restart recovery (signed-in workspaces keep their database and an unfinished switch is marked interrupted) runs on SQLite only; on Postgres the server removes nothing at start, as the platform layer does.
+- Answers, receipts, webhook payloads and audit views name a workspace by the platform's handle (`wsh_` and 24 hex characters, the same value as before). A key made in a browser session records its maker as that session.
+- An api key on a browser route keeps the platform layer's `key_not_allowed` message. An `Authorization` header that cannot be read answers `400` on `/v1` too.
+- A switch confirmation checks the platform's closed record before it runs: a workspace closed meanwhile answers `404 not_found`.
+
+## public api review fixes, round 2
+
+- Idempotent writes recheck the credential, role, workspace and feature flags after reading the body and before looking up a cached response. HTTP and MCP switch confirmations recheck the approver and any delegated key's maker after the final Stripe reads.
+- A v1 proposal needs a replay for the subscription item, current price and draft tier it would change. Run a fresh replay before proposing if the saved replay has no binding or the subscription or pricing inputs have changed.
+- The app route, `POST /api/switch`, still moves eligible customers and lists those it skips for finance holds or locked rules. A v1 proposal shows known exclusions in `diff.excluded`. Its confirmation moves the approved eligible customers and returns `409 stale_proposal` for the whole selection if the approved fingerprint changes, including a change in eligibility.
+- On restart, an unfinished claimed v1 switch shows `interrupted` in switch status and needs a new proposal. Retrying the confirmation with the same idempotency key returns `409 conflict` with the interrupted status in the message. It never dispatches again on its own. Check Stripe for changes from the interrupted run before proposing again.
+
+## public api review fixes
+
+- Private `/v1` endpoints expect a scoped key, invited member token, or workspace cookie. The self-host key-management aliases retain their existing authentication rules. Public OpenAPI and public demo reads remain available.
+- An idempotency replay checks current permissions, workspace, environment and feature flags. The original answer alone contains a freshly created API key, webhook signing secret or switch confirmation ID.
+- Delegated keys need an active maker with permission for the requested scope. MCP calls to `pricing_ontology` need `ontology:read` for an API key.
+- Switches bind account and billing mode, approved ontology, subscriptions, schedules, replay evidence and price forms. Confirmations allocate one durable execution ID before dispatch. Older proposals without an execution fingerprint need a fresh proposal.
+- Webhook payloads, switch receipts and public audit views use workspace handles. Webhook audit entries show the destination host. Disabling webhooks pauses delivery attempts. See [Receive pricelab webhooks](docs/webhook-receiver.md) for receiver deduplication.
+- For the digest, set `PRICELAB_LOCAL_CATCHERS` to a comma-separated list of loopback sockets for Slack catchers. Set `PRICELAB_SMTP_URL` to the operator's loopback SMTP catcher. Outgoing HTTP uses pinned addresses and ignores redirects and proxies.
+- `POST /v1/ontology/drafts/{id}/approve` requires `ontology_approve`. The app approval endpoint retains its contract.
+
+## public api v1, webhooks, MCP tools, digest (layer api)
+
+New. Every flag below is off by default; with all flags off, the only new things a caller can reach are the `/v1` read and write routes for an api key or a signed-in session.
+
+- **`/v1`**: margin, customers (cursor pages, `losing=true`), one customer, coverage, onboarding, drafts, replays, switches, sync, unit costs, sources run, ontology, keys, webhooks, digest. The OpenAPI 3.1 document is generated from the handlers, served at `GET /v1/openapi.json` (no auth) and checked in at `openapi/v1.json`; `pricelab openapi` prints it, and a CI job fails when the two differ.
+- **One error shape** on every `/v1` 4xx and 5xx: `{"error":{"code","message"}}` with a stable `code` (`missing_scope`, `forbidden_role`, `invalid_cursor`, `idempotency_key_reused`, `destination_not_allowed`, `not_ready`, `stale_proposal`, `confirmation_expired`, `second_approver_needed`, ...). A top-level `code` mirror stays for callers that read the old shape.
+- **Idempotency-Key** on every `/v1` write. The same key and body gives the stored answer again with `idempotent-replayed: true`; the same key with another body gives `409 idempotency_key_reused`. A stored answer goes only to the caller that made it (the same session or member, or the same api key); a revoked key gets none. `POST /v1/switches/{id}/confirm` needs the header.
+- **New key scopes**: `write`, `switch:write`, `switch:approve`, `webhooks:write`, `quote:write`. A key never opens more than its maker's role does in the app: `write` needs an owner, admin, finance or developer member; `switch:write` (replays and proposals) and `quote:write` need an owner, admin or finance member; `switch:approve` and `webhooks:write` need an owner or admin. Otherwise `403 forbidden_role`. `POST /v1/replays` and the MCP `run_replay` tool need `switch:write`, because a replay makes shadow prices in Stripe. A key's person is the member who made it (table `v1_key_people`), so an owner's own key is never the second pair of eyes on that owner's proposal.
+- **Switch by propose and confirm** (flag `approvals`): `POST /v1/switches` stores the exact diff and gives a confirmation id that works once for 15 minutes. `POST /v1/switches/{id}/confirm` by an owner or admin (or a `switch:approve` key) runs it only if a fresh diff is the same as the stored one (else `409 stale_proposal`), the proposal is not expired (`410 confirmation_expired`), and another person confirms when the workspace has two or more owners and admins (`second_approver_needed`). The only owner or admin confirming their own proposal is recorded as `self_approved` in the audit log. The existing app switch route does not change.
+- **Signed webhooks** (flag `webhooks_out`): `customer.went_negative` (after a sync, for each customer that newly costs more than they pay), `switch.approval_requested`, `price_switch.done`, `price_switch.failed`, `webhook.test`. Header `pricelab-signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "t.body")>`; retries after 30 s, 2 min, 10 min, 1 h, 6 h; a delivery log per endpoint and a test send. Receivers must be public https. Hosts are resolved and refused if any address is private, loopback, link-local or internal; the checked address is pinned for the send; no redirects, no proxy. The current webhook admission rule allows a loopback receiver when `PUBLIC_URL` names loopback.
+- **Weekly digest** (flag `digest_decision`): one message with the loss a month, the worst customer and the next step, to Slack and email. On this build it goes only to test catchers on the same machine: a Slack url on `127.0.0.1`/`localhost`, and email through `PRICELAB_SMTP_URL` on loopback. A Slack URL needs a matching socket in `PRICELAB_LOCAL_CATCHERS`. A destination outside the catcher policy returns `400 destination_not_allowed`.
+- **MCP**: `tools/list` still lists the six read-only tools for the MCP token. With `mcp_tools_v2` on, two more read tools (`customer_margin`, `switch_status`). With `mcp_write` on and an api key sent as `Authorization: Bearer`, write tools by scope: `draft_prices` (`write`), `run_replay` (`switch:write`), `propose_switch` (`switch:write`, plus `approvals`), `confirm_switch` (`switch:approve`, plus `approvals`). A key in the path or the ingest token never gets write tools.
+- **CLI**: `pricelab margin|losers|customer|coverage|gaps|next|sync|drafts|replay|switch|openapi` call `/v1` with `PRICELAB_API_KEY` (and `PRICELAB_URL`, default `http://localhost:8080`). `npx pricelab` with no command still downloads and serves the app.
+
+Unchanged:
+
+- The app switch entry point, the MCP token and its six tools, the live-key refusal at start and the demo rules. The gate records audit rows for fresh writes.
+
 ## roles, audit log, flags, postgres, export and delete (layer 4, platform)
 
 **Every visitor is owner of their own workspace.** Today a visitor workspace has one person: the browser that pasted the keys or signed in with Stripe. That session is recorded as the workspace's owner in the roles table the first time it is used (an existing workspace gets its row at its first request; nothing to migrate by hand), and it goes through the same role check as an invited member. So nothing a visitor can do today is refused. Two other rules stay as they are: the look-only demo is a viewer for everyone, and the server's own workspace still needs `PRICELAB_INGEST_TOKEN` for writes when that token is set. Api keys get scopes, never roles.
