@@ -709,25 +709,42 @@ fn evict_idle(app: &App, id: &str) {
     }
 }
 
-/// close a workspace for good (disconnect, or this browser connected another one): its api
-/// keys, its sign-in session record (so nothing can restore it) and its database go
+/// close a workspace for good (disconnect, or this browser connected another one), whether or
+/// not it is in memory now (idle eviction and restarts leave signed-in workspaces on disk only):
+/// its id is retired, so no sign-in reuses it and no session or key brings it back, and its api
+/// keys, its sign-in session record and its database go
 fn drop_ws(app: &App, id: &str) {
     if id == DEFAULT_WS {
         return;
     }
-    let removed = app.workspaces.write().unwrap().remove(id);
-    if removed.is_some() {
-        if let Err(e) = app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id)) {
-            tracing::warn!("could not remove the api keys of a closed workspace: {e:#}");
-        }
-        if let Err(e) = app.accounts.del(&oauth::session_key(id)) {
-            tracing::warn!("could not remove the session of a closed workspace: {e:#}");
-        }
-        let base = format!("{}/ws/{id}.db", data_dir(&app.base));
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{base}{suffix}"));
-        }
+    // retired first: a restore that is in flight checks this before it goes back in memory
+    if let Err(e) = app.accounts.put(&closed_key(id), &chrono::Utc::now().timestamp()) {
+        tracing::warn!("could not retire a closed workspace: {e:#}");
     }
+    if let Err(e) = app.accounts.del(&oauth::session_key(id)) {
+        tracing::warn!("could not remove the session of a closed workspace: {e:#}");
+    }
+    app.workspaces.write().unwrap().remove(id);
+    if let Err(e) = app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id)) {
+        tracing::warn!("could not remove the api keys of a closed workspace: {e:#}");
+    }
+    remove_ws_files(app, id);
+}
+
+fn remove_ws_files(app: &App, id: &str) {
+    let base = format!("{}/ws/{id}.db", data_dir(&app.base));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{base}{suffix}"));
+    }
+}
+
+fn closed_key(id: &str) -> String {
+    format!("closed:{id}")
+}
+
+/// a workspace id that was closed for good. a record that cannot be read counts as closed
+fn is_closed(app: &App, id: &str) -> bool {
+    app.accounts.get::<i64>(&closed_key(id)).map_or(true, |v| v.is_some())
 }
 
 async fn disconnect(State(app): State<App>, headers: HeaderMap) -> Response {
@@ -1988,17 +2005,26 @@ fn oauth_cfg(app: &App, access: String, kind: oauth::AppKind, live: Option<(Stri
 /// the workspace a Stripe sign-in reuses, if any: the account's last one, else this browser's
 /// current one if it is the same account. a workspace is one Stripe account in one mode, so a
 /// sign-in in the other mode reuses neither and gets its own workspace and database
+/// a closed (disconnected) workspace is never reused: the account's last one must still be open,
+/// in memory or with its session on disk
 fn signed_in_ws(app: &App, previous: Option<&oauth::Account>, account: &str, livemode: bool, current: Option<String>) -> Option<String> {
+    let open = |id: &String| {
+        !is_closed(app, id) && (app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id)).ok().flatten().as_deref() == Some(account))
+    };
     previous
         .filter(|a| a.livemode == livemode)
         .map(|a| a.ws.clone())
-        .or(current.filter(|c| app.get(c).is_some_and(|w| w.st.is_live() == livemode && w.link.as_ref().is_some_and(|l| l.0 == account))))
+        .filter(open)
+        .or(current.filter(|c| !is_closed(app, c) && app.get(c).is_some_and(|w| w.st.is_live() == livemode && w.link.as_ref().is_some_and(|l| l.0 == account))))
 }
 
 /// the Stripe account whose session may rebuild this workspace: its session record, and only
 /// while that account's sign-in still points at this workspace (a sign-in in the other mode
 /// moves it to that mode's workspace)
 fn restorable_account(app: &App, id: &str) -> Option<String> {
+    if is_closed(app, id) {
+        return None;
+    }
     let acct: String = app.accounts.get(&oauth::session_key(id)).ok()??;
     let current: oauth::Account = app.accounts.get(&oauth::key(&acct)).ok()??;
     if current.ws != id {
@@ -2050,7 +2076,7 @@ async fn connect_oauth(
 async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
     let vault = app.vault.clone()?;
     let acct = restorable_account(app, id)?;
-    let (a, access) = oauth::refresh(&app.accounts, &vault, &app.oauth, &acct).await.map_err(|e| tracing::warn!("session restore failed: {e:#}")).ok()?;
+    let (a, access) = oauth::refresh(&app.accounts, &vault, &app.oauth, &acct, id, None).await.map_err(|e| tracing::warn!("session restore failed: {e:#}")).ok()?;
     let live = if a.livemode { Some((a.account.clone(), crate::licence::allow_live(&a.account).ok()?)) } else { None };
     let cfg = oauth_cfg(app, access, a.app, live);
     let path = format!("{}/ws/{id}.db", data_dir(&app.base));
@@ -2062,7 +2088,25 @@ async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
     policy.collectors = crate::sources::workspace_sources(id, &cfg).ids();
     crate::sources::update_spend_policy(&db, &policy).map_err(|err| tracing::warn!(workspace = id, "could not update saved spend policy: {err:#}")).ok()?;
     let ws = Arc::new(make_ws(id, cfg, db, true).await.ok()?);
-    app.workspaces.write().unwrap().insert(id.to_string(), ws.clone());
+    install_restored(app, id, &acct, ws)
+}
+
+/// a restored workspace goes back in memory only if it is still the account's open workspace in
+/// the same mode: a disconnect (or a sign-in elsewhere) that landed during the restore wins. the
+/// check runs under the lock disconnect takes to remove it
+fn install_restored(app: &App, id: &str, acct: &str, ws: Arc<Ws>) -> Option<Arc<Ws>> {
+    let mut map = app.workspaces.write().unwrap();
+    let mode = app.accounts.get::<oauth::Account>(&oauth::key(acct)).ok().flatten().map(|a| a.livemode);
+    if restorable_account(app, id).as_deref() != Some(acct) || mode != Some(ws.st.is_live()) {
+        drop(map);
+        tracing::info!("session restore dropped: the workspace was closed or moved while it was restored");
+        if app.accounts.get::<i64>(&closed_key(id)).ok().flatten().is_some() {
+            // the restore opened (and so made) the database file again after disconnect removed it
+            remove_ws_files(app, id);
+        }
+        return None;
+    }
+    map.insert(id.to_string(), ws.clone());
     Some(ws)
 }
 
@@ -2072,11 +2116,18 @@ pub async fn refresh_tokens(app: &App) {
     let linked: Vec<Arc<Ws>> = app.workspaces.read().unwrap().values().filter(|w| w.link.is_some()).cloned().collect();
     for ws in linked {
         let acct = ws.link.as_ref().unwrap().0.clone();
-        let due = app.accounts.get::<oauth::Account>(&oauth::key(&acct)).ok().flatten().map(|a| a.expires_at - chrono::Utc::now().timestamp() < 900).unwrap_or(false);
+        // only the workspace the account signs in to now, in that mode: after a sign-in in the
+        // other mode the older workspace keeps its own (expiring) token, never the new mode's
+        let due = app
+            .accounts
+            .get::<oauth::Account>(&oauth::key(&acct))
+            .ok()
+            .flatten()
+            .is_some_and(|a| a.ws == ws.id && a.livemode == ws.st.is_live() && a.expires_at - chrono::Utc::now().timestamp() < 900);
         if !due {
             continue;
         }
-        match oauth::refresh(&app.accounts, &vault, &app.oauth, &acct).await {
+        match oauth::refresh(&app.accounts, &vault, &app.oauth, &acct, &ws.id, Some(ws.st.is_live())).await {
             Ok((_, access)) => ws.st.set_key(access),
             Err(e) => tracing::warn!("token refresh failed for {acct}: {e:#}"),
         }
@@ -2469,8 +2520,19 @@ async fn set_spend_sources(State(app): State<App>, W(ws): W, Json(input): Json<S
 
 /// pricelab.config.json belongs to the server's own workspace: its provider keys, customer mapping
 /// rules, allocation and pricing addresses. a visitor workspace gets none of it (the defaults)
+#[cfg(test)]
 fn own_file(ws: &Ws, file: Option<crate::sources::FileConfig>) -> Option<crate::sources::FileConfig> {
-    if ws.visitor { None } else { file }
+    owner_file_with(ws, || file)
+}
+
+/// the server owner's pricelab.config.json for its own workspace. for a visitor workspace the
+/// file is not opened or parsed at all
+fn owner_file(ws: &Ws) -> Option<crate::sources::FileConfig> {
+    owner_file_with(ws, || crate::sources::load_config(&crate::sources::config_path()).ok().flatten())
+}
+
+fn owner_file_with(ws: &Ws, load: impl FnOnce() -> Option<crate::sources::FileConfig>) -> Option<crate::sources::FileConfig> {
+    if ws.visitor { None } else { load() }
 }
 
 /// read the providers now and store their cost. a visitor workspace only uses the
@@ -2479,7 +2541,7 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     writable(&app, &ws, "read your AI providers")?;
     let body = body.map(|b| b.0).unwrap_or_default();
     let days = body.days.unwrap_or(90).clamp(1, 365);
-    let file = own_file(&ws, crate::sources::load_config(&crate::sources::config_path()).ok().flatten());
+    let file = owner_file(&ws);
     let mut creds = vec![];
     for p in crate::sources::Provider::ALL {
         // a base url from the request goes only with a key from the same request: a server key never leaves for a url someone typed
@@ -2776,7 +2838,7 @@ where
 
 async fn get_context(W(ws): W) -> R<Value> {
     let c: Option<Context> = ws.db.get("pricing_context")?;
-    let file = own_file(&ws, crate::sources::load_config(&crate::sources::config_path()).ok().flatten());
+    let file = owner_file(&ws);
     Ok(Json(json!({
         "context": c,
         // addresses from pricelab init, to fill the form

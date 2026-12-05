@@ -546,6 +546,89 @@ async fn an_unreadable_authorization_header_is_refused_before_any_workspace() {
     assert!(fx.b.db.get::<crate::harness::Rule>("harness_rule").unwrap().is_some());
 }
 
+/// T5: disconnect closes a signed-in workspace that is not in memory (idle eviction or a restart
+/// left it on disk): its session, keys and database go and its id is retired, so a later sign-in
+/// of the same account in the same mode does not reuse it and nothing restores it
+#[tokio::test]
+async fn disconnect_closes_a_signed_in_workspace_that_is_not_in_memory() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let b = fx.b.id.clone();
+    let key = fixture::mint(&fx, Some(fx.cookie()), None).await;
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    let record = fixture::signed(false, &b);
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &record).unwrap();
+    fx.b.last_seen.store(0, std::sync::atomic::Ordering::Relaxed);
+    drop_idle(&fx.app);
+    assert!(fx.app.get(&b).is_none(), "left memory, as a restart would");
+
+    let (status, _) = send(fx.req(reqwest::Method::POST, "/api/disconnect", None).header("cookie", fx.cookie())).await;
+    assert_eq!(status, Http::OK);
+    assert!(fx.app.accounts.get::<String>(&oauth::session_key(&b)).unwrap().is_none(), "its session is gone");
+    assert!(fx.app.keys.find(&key).unwrap().is_none(), "its keys are gone");
+    assert!(!fx.dir.join(format!("ws/{b}.db")).exists(), "its database is gone");
+    assert_eq!(restorable_account(&fx.app, &b), None, "its old cookie cannot restore it");
+    assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, None), None, "a new sign-in gets a new workspace");
+    // even if a session record for it came back, the retired id stays closed
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    assert_eq!(restorable_account(&fx.app, &b), None);
+    assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, None), None);
+}
+
+/// T5: a restore that finishes after a disconnect does not put the workspace back in memory or
+/// leave its database behind
+#[tokio::test]
+async fn a_restore_that_lands_after_disconnect_is_dropped() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let b = fx.b.id.clone();
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &fixture::signed(false, &b)).unwrap();
+    let restored = fx.b.clone();
+    // the restore read the session, then the browser disconnected while Stripe answered
+    let (status, _) = send(fx.req(reqwest::Method::POST, "/api/disconnect", None).header("cookie", fx.cookie())).await;
+    assert_eq!(status, Http::OK);
+    std::fs::write(fx.dir.join(format!("ws/{b}.db")), b"").unwrap();
+    assert!(install_restored(&fx.app, &b, "acct_fixture", restored).is_none());
+    assert!(fx.app.get(&b).is_none(), "not back in memory");
+    assert!(!fx.dir.join(format!("ws/{b}.db")).exists(), "the file the restore opened again is removed");
+}
+
+/// no refusal for a signed-in Stripe user after a restart: the workspace is not in memory, its
+/// session is on disk, so a restore goes back in memory and a new sign-in reuses the same workspace
+#[tokio::test]
+async fn a_signed_in_user_after_a_restart_keeps_their_workspace() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let b = fx.b.id.clone();
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    let record = fixture::signed(false, &b);
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &record).unwrap();
+    let restored = fx.app.workspaces.write().unwrap().remove(&b).unwrap();
+    assert_eq!(restorable_account(&fx.app, &b).as_deref(), Some("acct_fixture"));
+    assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, None), Some(b.clone()));
+    assert!(install_restored(&fx.app, &b, "acct_fixture", restored).is_some());
+    let (status, state) = fx.get("/api/state", None, Some(fx.cookie())).await;
+    assert_eq!((status, state["visitor"].as_bool()), (Http::OK, Some(true)), "{state}");
+    // a restore in the other mode than the sign-in is not put back
+    let live = fx.app.workspaces.write().unwrap().remove(&b).unwrap();
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &fixture::signed(true, &b)).unwrap();
+    assert!(install_restored(&fx.app, &b, "acct_fixture", live).is_none(), "a test-mode client for a live sign-in");
+    assert!(fx.dir.join(format!("ws/{b}.db")).exists(), "moved, not closed: its data stays");
+}
+
+/// C9: for a visitor workspace the server owner's pricelab.config.json is not opened at all
+#[tokio::test]
+async fn a_visitor_workspace_never_opens_the_owners_config_file() {
+    let fx = Fx::start(Opts::default()).await;
+    let opened = std::cell::Cell::new(0);
+    let load = || {
+        opened.set(opened.get() + 1);
+        None
+    };
+    assert!(owner_file_with(&fx.b, load).is_none());
+    assert_eq!(opened.get(), 0, "a visitor workspace did not read the file");
+    owner_file_with(&fx.a, load);
+    assert_eq!(opened.get(), 1, "the server's own workspace reads it");
+}
+
 /// one process-wide log sink at every level. a per-thread subscriber misses events while
 /// other tests run, so the capture is global; each test looks only for its own keys
 fn log_capture() -> Arc<Mutex<Vec<u8>>> {
@@ -705,6 +788,22 @@ mod fixture {
         let env = crate::keys::Environment::parse(env).unwrap();
         let ws = crate::keys::WorkspaceId::new(ws);
         fx.app.keys.create(&ws, env, "acct_fixture", false, &crate::keys::Scope::HARNESS_DEFAULT, "test", 1).unwrap().0
+    }
+
+    /// the account's Stripe sign-in record, pointing at workspace `ws` in one mode
+    pub fn signed(livemode: bool, ws: &str) -> oauth::Account {
+        oauth::Account {
+            account: "acct_fixture".into(),
+            email: String::new(),
+            name: String::new(),
+            livemode,
+            app: oauth::AppKind::Reader,
+            access: String::new(),
+            refresh: String::new(),
+            expires_at: 0,
+            connected_at: 0,
+            ws: ws.into(),
+        }
     }
 
     pub async fn revoke(fx: &Fx, key: &str) {
