@@ -19,7 +19,7 @@ New, all optional. With none of the new variables set, a self-hoster or the demo
 
 Changed:
 
-- **An api key on a route that does not take keys gets `403 key_not_allowed`.** Before, the key was ignored there and the request ran as the browser's cookie session. Keys work only on the routes listed in the api keys section below.
+- **An api key refused on a browser route (api keys section below) now carries the code `key_not_allowed`.** The role gate answers before the route, with the same `403` and message. The new routes of this layer (flags, members, audit, export, delete) refuse keys the same way.
 - A method a known path does not have answers `405`, as before; a route left out of the role table answers `500` and logs it (a guard for new code, no route is missing today).
 
 Unchanged: the demo, the default workspace rules, the SQLite file layout, every existing answer for a browser session, the ingest token and the MCP token.

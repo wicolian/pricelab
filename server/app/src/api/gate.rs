@@ -156,7 +156,7 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
         }
         // a key never stands in for a browser session: it has scopes, not a role
         tracing::info!(target: "pricelab::roles", key = %crate::keys::shown_prefix(key), path = matched.as_str(), "api key refused on a browser route");
-        return refusal(StatusCode::FORBIDDEN, "key_not_allowed", "API keys work on the API routes only. Use the pricelab app for this");
+        return refusal(StatusCode::FORBIDDEN, "key_not_allowed", "An api key cannot be used on this route. It works on the routes its scopes name (ingest, harness, ontology and reads); this one needs the pricelab app");
     }
     // a browser session (or the server's own workspace)
     let id = cookie_ws(headers).unwrap_or_else(|| DEFAULT_WS.to_string());
