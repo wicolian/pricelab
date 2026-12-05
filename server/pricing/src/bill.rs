@@ -192,6 +192,7 @@ pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Stateme
 ///
 /// # Errors
 /// as [`statement`]
+#[tracing::instrument(level = "debug", skip_all, fields(plan = %plan.id, from = %from, to = %to, records = usage.len()))]
 pub fn price_window(
     plan: &Plan,
     usage: &[Usage],

@@ -270,7 +270,11 @@ fn block_words(c: &Contract) -> Vec<String> {
 #[must_use]
 pub fn plan_words(plan: &Plan) -> Vec<String> {
     let mut out: Vec<String> = plan.units.iter().map(unit_words).collect();
-    out.extend(plan.charges.iter().map(|ch| format!("{}, {}", plan.name, charge_words(plan, ch))));
+    out.extend(
+        plan.charges
+            .iter()
+            .map(|ch| format!("{}, {}", plan.name, charge_words(plan, ch))),
+    );
     out
 }
 
@@ -409,6 +413,7 @@ pub fn statement_words(s: &Statement) -> Vec<String> {
 ///
 /// # Errors
 /// as [`statement`]
+#[tracing::instrument(level = "debug", skip_all, fields(contract = %c.id, to = %to))]
 pub fn explain(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Vec<String>, Error> {
     let mut out = contract_words(c);
     out.extend(statement_words(&statement(c, usage, to)?));
