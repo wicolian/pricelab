@@ -482,6 +482,397 @@
         ]
       }
     },
+    "/v1/embed/tokens": {
+      "post": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Exchange a workspace API key for a short-lived browser token.",
+        "operationId": "issue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/embed/{workspace}/customers/{customer}": {
+      "get": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Read one customer's usage, billing history and next invoice.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace handle returned at issuance",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer",
+            "in": "path",
+            "description": "The customer bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer usage and billing view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
+          }
+        ]
+      }
+    },
+    "/v1/embed/{workspace}/{view}": {
+      "get": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Read one view for an embedded workspace dashboard.",
+        "operationId": "admin",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace handle returned at issuance",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "path",
+            "description": "margin, ledger, ontology, pricing, or harness",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Requested workspace view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
+          }
+        ]
+      }
+    },
+    "/v1/invoices/{id}/questions": {
+      "post": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Ask about a line on the customer's editable Stripe invoice.",
+        "operationId": "ask",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The customer's draft Stripe invoice",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ask"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Previously recorded question receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "New question receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
+          }
+        ]
+      }
+    },
     "/v1/keys": {
       "get": {
         "tags": [
@@ -1912,6 +2303,22 @@
           }
         }
       },
+      "Ask": {
+        "type": "object",
+        "required": [
+          "line_id",
+          "text"
+        ],
+        "properties": {
+          "line_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "Code": {
         "type": "string",
         "description": "every error code a /v1 route can answer with. new codes are added here, never invented in a handler",
@@ -2715,6 +3122,69 @@
           "cost_on_losing_customers_cents": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "IssueIn": {
+        "type": "object",
+        "required": [
+          "audience"
+        ],
+        "properties": {
+          "audience": {
+            "type": "string",
+            "description": "The exact HTTPS host origin, or an HTTP loopback origin."
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit to issue a workspace-view token."
+          },
+          "ttl_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 15 minutes. Defaults to 5.",
+            "minimum": 0
+          },
+          "question:create": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "IssuedToken": {
+        "type": "object",
+        "required": [
+          "token",
+          "expires_at",
+          "workspace",
+          "audience"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time in seconds."
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "audience": {
+            "type": "string"
           }
         }
       },
@@ -3920,6 +4390,12 @@
         "bearerFormat": "pl_test_... or pl_live_...",
         "description": "A workspace api key. Its scopes say which routes it may call. An invited member's token (plm_...) works here too, with the member's role."
       },
+      "embed_token": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "ple_v1_...",
+        "description": "A short-lived token issued for one exact host origin and workspace, optionally bound to one customer."
+      },
       "session": {
         "type": "apiKey",
         "in": "cookie",
@@ -3952,6 +4428,10 @@
     {
       "name": "digest",
       "description": "The weekly margin digest"
+    },
+    {
+      "name": "embed",
+      "description": "Signed browser embeds for workspace and customer billing views"
     }
   ]
 }
