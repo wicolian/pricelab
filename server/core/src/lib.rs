@@ -13,6 +13,7 @@
 //! 5. the replayed bills summed per model: [`replay`]
 //! 6. the rules a switch can not break: [`guard`]; the pre-call check: [`harness`]
 //! 7. the words all of it agrees on: [`ontology`]
+//! 8. every dollar lost on pricing, per customer month, and one money found number: [`levers`]
 //!
 //! all pricing math (units, price shapes, contracts, tenants, invoices to the cent) lives in
 //! the [`engine`] crate, pricelab-pricing. [`contracts`] prices a contract's margin and what-if
@@ -30,6 +31,7 @@ pub mod finance;
 pub mod guard;
 pub mod harness;
 pub mod html;
+pub mod levers;
 pub mod local;
 pub mod margin;
 pub mod ontology;

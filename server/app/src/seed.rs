@@ -7,6 +7,12 @@
 //! each step it reports that month's usage to billing meters (meter events must
 //! sit inside the clock's last 35 days) and writes the matching ai cost events.
 //! the result is three real stripe invoices per customer, some paid, a few failed.
+//!
+//! a few customers also carry one money lever each, so a fresh seed gives every lever a
+//! finding: a coupon kept past its agreed term (`pricelab_term_end` on the customer), a
+//! 120 day trial, a customer whose card fails a month early and keeps using AI, an agent
+//! runs add-on whose meter misses a tenth of the runs the app recorded, and agent runs
+//! recorded one AUDR record per run on two models (the cheaper model lever reads those).
 
 use crate::{
     db::{CostEvent, Db},
@@ -17,6 +23,7 @@ use crate::{
 use anyhow::{anyhow, Context, Result};
 use futures::{stream, StreamExt};
 use serde_json::{json, Value};
+use sha2::Digest as _;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -35,6 +42,9 @@ pub struct Feature {
     /// (model, share of units, usd cost per unit, tokens per unit)
     pub models: &'static [(&'static str, f64, f64, i64)],
 }
+
+/// the agent runs meter: the add-on and the per run records use it
+pub const AGENT_RUN: &str = "pipwick_agent_run";
 
 pub const FEATURES: &[Feature] = &[
     Feature {
@@ -103,7 +113,17 @@ pub struct Profile {
     /// month over month growth
     pub growth: f64,
     pub fails_payment: bool,
+    /// the month (0, 1 or 2) the declined card goes on, for a customer that fails payment
+    pub fails_from_month: usize,
     pub coupon: bool,
+    /// the coupon was agreed for this many days only; written as `pricelab_term_end`
+    pub coupon_term_days: Option<i64>,
+    /// a free trial of this many days from the start
+    pub trial_days: Option<i64>,
+    /// an agent runs add-on billed per run, whose meter gets only 90% of the runs
+    pub runs_addon: bool,
+    /// agent runs recorded as one AUDR record per run (both models), not as cost events
+    pub audr_runs: bool,
 }
 
 pub fn profiles() -> Vec<Profile> {
@@ -163,7 +183,12 @@ pub fn profiles() -> Vec<Profile> {
             mult,
             growth: if heavy { r.range(1.08, 1.2) } else { r.range(0.97, 1.08) },
             fails_payment: matches!(i, 6 | 27 | 35),
+            fails_from_month: if i == 6 { 1 } else { 2 },
             coupon: matches!(i, 14 | 33),
+            coupon_term_days: (i == 14).then_some(30),
+            trial_days: (i == 20).then_some(120),
+            runs_addon: i == 25,
+            audr_runs: heavy || i == 25,
         });
     }
     out
@@ -183,7 +208,12 @@ pub fn monthly_units(p: &Profile, month: usize, r: &mut Rng) -> [f64; 4] {
 struct Catalog {
     prices: std::collections::HashMap<&'static str, String>,
     coupon: String,
+    /// the agent runs add-on, a usage price on the agent runs meter
+    runs_addon: String,
 }
+
+/// the add-on's price per agent run, in cents
+pub const RUNS_ADDON_CENTS: &str = "40";
 
 async fn ensure_meter(st: &Stripe, event: &str, name: &str) -> Result<String> {
     let meters = st.list_all("/v1/billing/meters", &Form::new()).await?;
@@ -256,10 +286,45 @@ async fn ensure_catalog(st: &Stripe) -> Result<Catalog> {
         )
         .await?;
     }
+    let mut agent_meter = String::new();
     for f in FEATURES {
-        ensure_meter(st, f.event, f.name).await?;
+        let id = ensure_meter(st, f.event, f.name).await?;
+        if f.event == AGENT_RUN {
+            agent_meter = id;
+        }
     }
-    Ok(Catalog { prices, coupon })
+    let lookup = format!("{APP}_agent_runs_addon");
+    let found = st.get("/v1/prices", &Form::new().set("lookup_keys[0]", &lookup)).await?;
+    let runs_addon = match found["data"][0]["id"].as_str() {
+        Some(id) => id.to_string(),
+        None => {
+            let product = st
+                .post(
+                    "/v1/products",
+                    &Form::new()
+                        .set("name", "pipwick Agent runs add-on")
+                        .set("description", "Agent runs past the plan, billed per run")
+                        .set("metadata[app]", APP),
+                )
+                .await?;
+            let price = st
+                .post(
+                    "/v1/prices",
+                    &Form::new()
+                        .set("product", s(&product["id"]))
+                        .set("currency", "usd")
+                        .set("unit_amount_decimal", RUNS_ADDON_CENTS)
+                        .set("recurring[interval]", "month")
+                        .set("recurring[usage_type]", "metered")
+                        .set("recurring[meter]", &agent_meter)
+                        .set("lookup_key", &lookup)
+                        .set("metadata[app]", APP),
+                )
+                .await?;
+            s(&price["id"])
+        }
+    };
+    Ok(Catalog { prices, coupon, runs_addon })
 }
 
 /// delete old simulation clocks (stripe deletes their customers and subscriptions too)
@@ -350,6 +415,41 @@ pub fn cost_events_for(customer: &str, units: &[f64; 4], slot_ts: i64, slot: usi
     out
 }
 
+/// one AUDR record per agent run, split over the feature's models by their share, priced at
+/// the model's cost per run with the same jitter as the cost events. each run is its own
+/// operation (its own merge key), so the levers count runs, not batches
+pub fn agent_runs_as_audr(customer: &str, runs: f64, slot_ts: i64, tag: &str, r: &mut Rng) -> Vec<crate::audr::AudrRec> {
+    let mut out = vec![];
+    let Some(f) = FEATURES.iter().find(|f| f.event == AGENT_RUN) else { return out };
+    for (model, share, usd, tokens) in f.models {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n = (runs * share).round().max(0.0) as usize;
+        for k in 0..n {
+            let cost = usd * r.jitter(0.08);
+            let key = format!("seed:{customer}:{tag}:{model}:{k}");
+            out.push(crate::audr::AudrRec {
+                record_id: hex::encode(sha2::Sha256::digest(key.as_bytes()))[..32].to_string(),
+                corrects: None,
+                component: "harness".into(),
+                merge_key: key.clone(),
+                run_id: key,
+                outcome: None,
+                customer: customer.to_string(),
+                feature: AGENT_RUN.to_string(),
+                model: model.to_string(),
+                billing_source: if model.starts_with("claude") { "anthropic".into() } else { "openai".into() },
+                input_tokens: tokens * 7 / 10,
+                output_tokens: tokens * 3 / 10,
+                // the same answer the store gives a record kept before layer 0 added this field
+                token_counts_reported: tokens * 7 / 10 > 0 || tokens * 3 / 10 > 0,
+                cost_micros: Some((cost * 1_000_000.0).round() as i64),
+                ts: slot_ts + i64::try_from(k).unwrap_or(0) % 3_600,
+            });
+        }
+    }
+    out
+}
+
 /// the seed keeps its ai cost events in the local database only. a fresh server
 /// (a container without a disk) gets them back from the meter usage stripe
 /// holds, priced with the same unit costs the seed used.
@@ -378,7 +478,7 @@ pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress
     say(format!("Seed: removed {wiped} old clocks"));
     let st = st.why("Seed: build the fictional pipwick business");
     let cat = Arc::new(ensure_catalog(&st).await.context("Catalog")?);
-    say("Seed: catalog ready (3 plans, 4 meters, 1 coupon)".to_string());
+    say("Seed: catalog ready (3 plans, 4 meters, 1 coupon, 1 usage add-on)".to_string());
 
     let now = chrono::Utc::now().timestamp();
     let start = now / DAY * DAY - 90 * DAY; // midnight utc, 90 days ago
@@ -386,6 +486,7 @@ pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress
     let groups: Vec<Vec<Profile>> = profiles.chunks(3).map(|c| c.to_vec()).collect();
     let adv = Arc::new(Semaphore::new(6));
     let all_costs = Arc::new(tokio::sync::Mutex::new(Vec::<CostEvent>::new()));
+    let all_runs = Arc::new(tokio::sync::Mutex::new(Vec::<crate::audr::AudrRec>::new()));
 
     let results = stream::iter(groups.into_iter().enumerate())
         .map(|(gi, group)| {
@@ -394,7 +495,8 @@ pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress
             let adv = adv.clone();
             let say = say.clone();
             let all_costs = all_costs.clone();
-            async move { seed_group(&st, &cat, &adv, gi, group, start, all_costs, say).await.with_context(|| format!("Group {gi}")) }
+            let all_runs = all_runs.clone();
+            async move { seed_group(&st, &cat, &adv, gi, group, start, (all_costs, all_runs), say).await.with_context(|| format!("Group {gi}")) }
         })
         .buffer_unordered(8)
         .collect::<Vec<_>>()
@@ -407,6 +509,11 @@ pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress
     let costs = all_costs.lock().await.clone();
     db.insert_costs(&costs)?;
     say(format!("Seed: wrote {} AI cost events", costs.len()));
+    let runs = all_runs.lock().await.clone();
+    match db.ingest_audr(&runs)? {
+        Ok(stored) => say(format!("Seed: wrote {} agent runs as AUDR records", stored.stored)),
+        Err(e) => say(format!("Seed: AUDR records refused: {e}")),
+    }
 
     if let Some(m) = metronome {
         match mirror_to_metronome(&m, &costs, now).await {
@@ -422,6 +529,9 @@ pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress
     Ok(())
 }
 
+/// what every group adds to: ai cost events, and agent runs as AUDR records
+type Collected = (Arc<tokio::sync::Mutex<Vec<CostEvent>>>, Arc<tokio::sync::Mutex<Vec<crate::audr::AudrRec>>>);
+
 async fn seed_group(
     st: &Stripe,
     cat: &Catalog,
@@ -429,7 +539,7 @@ async fn seed_group(
     gi: usize,
     group: Vec<Profile>,
     start: i64,
-    all_costs: Arc<tokio::sync::Mutex<Vec<CostEvent>>>,
+    (all_costs, all_runs): Collected,
     say: Progress,
 ) -> Result<()> {
     let clock = st
@@ -457,7 +567,14 @@ async fn seed_group(
                     .set("invoice_settings[default_payment_method]", "pm_card_visa")
                     .set("metadata[app]", APP)
                     .set("metadata[plan]", p.plan)
-                    .set("metadata[active_seats]", p.seats),
+                    .set("metadata[active_seats]", p.seats)
+                    .set(
+                        "metadata[pricelab_term_end]",
+                        p.coupon_term_days
+                            .and_then(|d| chrono::DateTime::from_timestamp(start + d * DAY, 0))
+                            .map(|t| t.format("%Y-%m-%d").to_string())
+                            .unwrap_or_default(),
+                    ),
             )
             .await?;
         let cid = s(&c["id"]);
@@ -473,16 +590,23 @@ async fn seed_group(
         if p.coupon {
             f = f.set("discounts[0][coupon]", &cat.coupon);
         }
+        if let Some(d) = p.trial_days {
+            f = f.set("trial_end", start + d * DAY);
+        }
+        if p.runs_addon {
+            f = f.set("items[1][price]", &cat.runs_addon);
+        }
         st.post("/v1/subscriptions", &f).await?;
         custs.push((cid, p.clone()));
     }
 
     let mut r = Rng::new(7_000 + gi as u64);
     for month in 0..3usize {
-        // a few customers switch to a card that will be declined before the last bill
-        if month == 2 {
+        // a few customers switch to a card that will be declined (one a month early, so it
+        // keeps using AI after an unpaid invoice)
+        {
             for (cid, p) in &custs {
-                if p.fails_payment {
+                if p.fails_payment && p.fails_from_month == month {
                     let pm = st
                         .post(
                             "/v1/payment_methods/pm_card_chargeCustomerFail/attach",
@@ -515,7 +639,15 @@ async fn seed_group(
                 for fi in 0..4 {
                     slot_units[fi] = (units[fi] * share).round();
                     let ident = format!("{cid}-{}-{month}-{slot}", FEATURES[fi].event);
-                    meter_event(st, FEATURES[fi].event, cid, slot_units[fi], ts, &ident).await?;
+                    // the add-on customer's app drops a tenth of its agent run meter events
+                    let sent = if p.runs_addon && FEATURES[fi].event == AGENT_RUN { (slot_units[fi] * 0.9).floor() } else { slot_units[fi] };
+                    meter_event(st, FEATURES[fi].event, cid, sent, ts, &ident).await?;
+                }
+                if p.audr_runs {
+                    let ai = FEATURES.iter().position(|f| f.event == AGENT_RUN).unwrap_or(2);
+                    let runs = slot_units[ai];
+                    slot_units[ai] = 0.0;
+                    all_runs.lock().await.extend(agent_runs_as_audr(cid, runs, ts, &format!("{month}-{slot}"), &mut r));
                 }
                 costs.extend(cost_events_for(cid, &slot_units, ts, slot, &mut r));
             }
@@ -550,4 +682,26 @@ pub async fn mirror_to_metronome(m: &Metronome, costs: &[CostEvent], now: i64) -
         })
         .collect();
     m.ingest(&recent).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pricelab_core::levers::RunStore;
+
+    #[test]
+    fn seeded_agent_runs_are_one_run_each_on_both_models() {
+        let db = Db::open(":memory:").unwrap();
+        let ts = chrono::Utc::now().timestamp() / DAY * DAY - 2 * DAY + 3_600;
+        let mut r = Rng::new(1);
+        let mut recs = agent_runs_as_audr("cus_x", 50.0, ts, "0-0", &mut r);
+        // the same slot sent again (a rerun of the seed) adds nothing
+        recs.extend(agent_runs_as_audr("cus_x", 50.0, ts, "0-0", &mut Rng::new(1)));
+        db.ingest_audr(&recs).unwrap().unwrap();
+        let rows = db.runs_between(0, ts + DAY).unwrap();
+        let by_model: Vec<(&str, i64)> = rows.iter().map(|r| (r.model.as_str(), r.runs)).collect();
+        // 60% of 50 on the first model, 40% on the second
+        assert_eq!(by_model, vec![("claude-opus-5-5", 30), ("gpt-6.2-astra", 20)]);
+        assert!(rows.iter().all(|r| r.feature == AGENT_RUN && r.cost_micros > 0));
+    }
 }

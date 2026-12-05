@@ -238,6 +238,7 @@ pub fn router(app: App) -> Router {
         .route("/api/seed", get(seed_status).post(start_seed))
         .route("/api/sync", post(sync_now))
         .route("/api/analysis", get(analysis))
+        .route("/api/levers", get(levers_get))
         .route("/api/proposals", get(get_proposals).post(make_proposals))
         .route("/api/proposals/stream", post(stream_proposals))
         .route("/api/emails/stream", post(stream_emails))
@@ -536,7 +537,7 @@ async fn set_unit_costs(State(app): State<App>, W(ws): W, Json(costs): Json<BTre
 
 /// the gross margin on ai usage this workspace drafts prices for
 /// the approved pricing ontology's margin target wins over the workspace setting
-fn target_margin(ws: &Ws) -> f64 {
+pub(crate) fn target_margin(ws: &Ws) -> f64 {
     crate::ontology::margin_target(&ws.db)
         .or_else(|| ws.db.get::<f64>("target_margin_pct").ok().flatten())
         .filter(|v| v.is_finite())
@@ -686,6 +687,25 @@ async fn analysis(W(ws): W) -> R<Value> {
         "synced_at": snap.as_ref().map(|s| s.synced_at),
         "cost_estimated": estimated,
     })))
+}
+
+#[derive(Deserialize)]
+struct LeversQuery {
+    refresh: Option<String>,
+}
+
+/// money found and the five money levers (behind the money_levers server switch). the public
+/// /v1/levers routes and the mcp tools are the api layer's; this is the read they call
+async fn levers_get(State(app): State<App>, W(ws): W, Query(q): Query<LeversQuery>) -> R<Value> {
+    if !app.base.money_levers {
+        return Err(bad(StatusCode::NOT_FOUND, "Money levers are not turned on for this server"));
+    }
+    let refresh = matches!(q.refresh.as_deref(), Some("1" | "true"));
+    match crate::levers::view(&ws, target_margin(&ws), refresh).await {
+        Ok(v) => Ok(Json(v)),
+        Err(crate::levers::LeversError::NotChecked) => Err(bad(StatusCode::CONFLICT, "Check margin first")),
+        Err(e) => Err(ApiError::from(anyhow::anyhow!("{e}"))),
+    }
 }
 
 async fn get_proposals(W(ws): W) -> R<Value> {

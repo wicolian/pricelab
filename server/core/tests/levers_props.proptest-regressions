@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 80fd13f304e78cb0494abc8e32f1fd8f845423501a1533641d15d60f4503452b # shrinks to cells = [Cell { billed: 0, cost_micros: 90000, target: 0, revenue: [0, 0], unpaid: None, savings: [4, 6] }], seed = 369942492403245518

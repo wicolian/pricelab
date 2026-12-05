@@ -1,0 +1,351 @@
+{
+  "findings": [
+    {
+      "action": "end_trial",
+      "basis": "estimate",
+      "explanation": "Delvane Cloud has been on a free trial since 22 Aug 2025: the trial runs 120 days to 20 Dec 2025, longer than a 30-day trial. It used $2.00 of AI in Oct. A month of the plan is $200.00; $200.00 of it in Oct is past a normal trial.",
+      "found_cents": 20000,
+      "id": "discounts:cus_delvane:1759276800:trial",
+      "lever": "discounts"
+    },
+    {
+      "action": "end_trial",
+      "basis": "estimate",
+      "explanation": "Delvane Cloud has been on a free trial since 22 Aug 2025: the trial runs 120 days to 20 Dec 2025, longer than a 30-day trial. It used $2.00 of AI in Nov. A month of the plan is $200.00; $200.00 of it in Nov is past a normal trial.",
+      "found_cents": 20000,
+      "id": "discounts:cus_delvane:1761868800:trial",
+      "lever": "discounts"
+    },
+    {
+      "action": "harness_downgrade",
+      "basis": "estimate",
+      "explanation": "Moving the 100 agent_run runs of Varnow Labs in Sep from opus-x to astra-y ($0.50 a run, a model you already use for agent_run) would have saved about $70.00. Estimated from your own records (180 runs on astra-y); check quality before switching.",
+      "found_cents": 7000,
+      "id": "model_savings:cus_varnow:1756684800:agent_run",
+      "lever": "model_savings"
+    },
+    {
+      "action": "harness_downgrade",
+      "basis": "estimate",
+      "explanation": "Moving the 100 agent_run runs of Varnow Labs in Oct from opus-x to astra-y ($0.50 a run, a model you already use for agent_run) would have saved about $70.00. Estimated from your own records (180 runs on astra-y); check quality before switching.",
+      "found_cents": 7000,
+      "id": "model_savings:cus_varnow:1759276800:agent_run",
+      "lever": "model_savings"
+    },
+    {
+      "action": "harness_downgrade",
+      "basis": "estimate",
+      "explanation": "Moving the 100 agent_run runs of Varnow Labs in Nov from opus-x to astra-y ($0.50 a run, a model you already use for agent_run) would have saved about $70.00. Estimated from your own records (180 runs on astra-y); check quality before switching.",
+      "found_cents": 7000,
+      "id": "model_savings:cus_varnow:1761868800:agent_run",
+      "lever": "model_savings"
+    },
+    {
+      "action": "end_trial",
+      "basis": "estimate",
+      "explanation": "Delvane Cloud has been on a free trial since 22 Aug 2025: the trial runs 120 days to 20 Dec 2025, longer than a 30-day trial. It used $2.00 of AI in Sep. A month of the plan is $200.00; $66.67 of it in Sep is past a normal trial.",
+      "found_cents": 6667,
+      "id": "discounts:cus_delvane:1756684800:trial",
+      "lever": "discounts"
+    },
+    {
+      "action": "replay",
+      "basis": "confirmed",
+      "explanation": "Varnow Labs: billed $297.00, AI cost $360.00 in 90 days, margin -21.2%, mostly agent_run. It cost $63.00 more than it was billed: $21.00 a month lost. Reaching 67% takes $261.99 ($87.33 a month); that line is shown, not added to money found.",
+      "found_cents": 6300,
+      "id": "margin:cus_varnow:1756684800-1764460800",
+      "lever": "margin"
+    },
+    {
+      "action": "remove_discount_at_renewal",
+      "basis": "confirmed",
+      "explanation": "The discount on Ostrick Systems (LAUNCH20) was agreed until 16 Oct 2025 (pricelab_term_end on the Stripe customer) and is still on. That is $19.80 a month by Stripe's invoice preview with and without the discount; $19.80 of it in Nov.",
+      "found_cents": 1980,
+      "id": "discounts:cus_ostrick:1761868800:term",
+      "lever": "discounts"
+    },
+    {
+      "action": "remove_discount_at_renewal",
+      "basis": "confirmed",
+      "explanation": "The discount on Ostrick Systems (LAUNCH20) was agreed until 16 Oct 2025 (pricelab_term_end on the Stripe customer) and is still on. That is $19.80 a month by Stripe's invoice preview with and without the discount; $9.90 of it in Oct.",
+      "found_cents": 990,
+      "id": "discounts:cus_ostrick:1759276800:term",
+      "lever": "discounts"
+    },
+    {
+      "action": "harness_cap",
+      "basis": "confirmed",
+      "explanation": "Morrow Fintech is 20 days past due on $99.00 (due 10 Nov 2025) and used $8.00 of AI in Nov after that date.",
+      "found_cents": 800,
+      "id": "unpaid:cus_morrow:1761868800:in_cus_morrow_2",
+      "lever": "unpaid"
+    },
+    {
+      "action": "replay",
+      "basis": "confirmed",
+      "explanation": "Delvane Cloud: billed $0.00, AI cost $6.00 in 90 days, mostly summary. It cost $6.00 more than it was billed: $2.00 a month lost. Reaching 67% takes $6.00 ($2.00 a month); that line is shown, not added to money found.",
+      "found_cents": 600,
+      "id": "margin:cus_delvane:1756684800-1764460800",
+      "lever": "margin"
+    },
+    {
+      "action": "draft_invoice_item",
+      "basis": "confirmed",
+      "explanation": "Meter agent_run, Quellan Studio, 1 Sep 2025 to 30 Sep 2025: your records 60, Stripe meter 54, invoiced 54. Gap 6 units, $2.40 at $0.40 a unit, not billed. This is an observed discrepancy between the counts, not a list of duplicate events.",
+      "found_cents": 240,
+      "id": "unbilled:cus_quellan:1756684800:agent_run:1756684800",
+      "lever": "unbilled"
+    },
+    {
+      "action": "draft_invoice_item",
+      "basis": "confirmed",
+      "explanation": "Meter agent_run, Quellan Studio, 1 Oct 2025 to 30 Oct 2025: your records 60, Stripe meter 54, invoiced 54. Gap 6 units, $2.40 at $0.40 a unit, not billed. This is an observed discrepancy between the counts, not a list of duplicate events.",
+      "found_cents": 240,
+      "id": "unbilled:cus_quellan:1759276800:agent_run:1759276800",
+      "lever": "unbilled"
+    }
+  ],
+  "money_found": {
+    "confirmed_monthly_cents": 1416,
+    "counted": [
+      {
+        "basis": "estimate",
+        "counted_cents": 6667,
+        "customer": "cus_delvane",
+        "found_cents": 6667,
+        "id": "discounts:cus_delvane:1756684800:trial",
+        "lever": "discounts",
+        "month": 0,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "estimate",
+        "counted_cents": 20000,
+        "customer": "cus_delvane",
+        "found_cents": 20000,
+        "id": "discounts:cus_delvane:1759276800:trial",
+        "lever": "discounts",
+        "month": 1,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "estimate",
+        "counted_cents": 20000,
+        "customer": "cus_delvane",
+        "found_cents": 20000,
+        "id": "discounts:cus_delvane:1761868800:trial",
+        "lever": "discounts",
+        "month": 2,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "confirmed",
+        "counted_cents": 990,
+        "customer": "cus_ostrick",
+        "found_cents": 990,
+        "id": "discounts:cus_ostrick:1759276800:term",
+        "lever": "discounts",
+        "month": 1,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "confirmed",
+        "counted_cents": 1980,
+        "customer": "cus_ostrick",
+        "found_cents": 1980,
+        "id": "discounts:cus_ostrick:1761868800:term",
+        "lever": "discounts",
+        "month": 2,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "confirmed",
+        "counted_cents": 0,
+        "customer": "cus_delvane",
+        "found_cents": 600,
+        "id": "margin:cus_delvane:1756684800-1764460800",
+        "lever": "margin",
+        "month": 2,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "confirmed",
+        "counted_cents": 0,
+        "customer": "cus_varnow",
+        "found_cents": 6300,
+        "id": "margin:cus_varnow:1756684800-1764460800",
+        "lever": "margin",
+        "month": 2,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "estimate",
+        "counted_cents": 7000,
+        "customer": "cus_varnow",
+        "found_cents": 7000,
+        "id": "model_savings:cus_varnow:1756684800:agent_run",
+        "lever": "model_savings",
+        "month": 0,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "estimate",
+        "counted_cents": 7000,
+        "customer": "cus_varnow",
+        "found_cents": 7000,
+        "id": "model_savings:cus_varnow:1759276800:agent_run",
+        "lever": "model_savings",
+        "month": 1,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "estimate",
+        "counted_cents": 7000,
+        "customer": "cus_varnow",
+        "found_cents": 7000,
+        "id": "model_savings:cus_varnow:1761868800:agent_run",
+        "lever": "model_savings",
+        "month": 2,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "confirmed",
+        "counted_cents": 240,
+        "customer": "cus_quellan",
+        "found_cents": 240,
+        "id": "unbilled:cus_quellan:1756684800:agent_run:1756684800",
+        "lever": "unbilled",
+        "month": 0,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "confirmed",
+        "counted_cents": 240,
+        "customer": "cus_quellan",
+        "found_cents": 240,
+        "id": "unbilled:cus_quellan:1759276800:agent_run:1759276800",
+        "lever": "unbilled",
+        "month": 1,
+        "recovered_cents": 0,
+        "state": "open"
+      },
+      {
+        "basis": "confirmed",
+        "counted_cents": 800,
+        "customer": "cus_morrow",
+        "found_cents": 800,
+        "id": "unpaid:cus_morrow:1761868800:in_cus_morrow_2",
+        "lever": "unpaid",
+        "month": 2,
+        "recovered_cents": 0,
+        "state": "open"
+      }
+    ],
+    "estimate_monthly_cents": 22555,
+    "headline": "pricelab found $239.71 a month. $0.00 recovered so far.",
+    "levers": [
+      {
+        "checked": "found",
+        "code": "L1",
+        "customers": 2,
+        "findings": 2,
+        "fix": null,
+        "flag": "lever_margin",
+        "group": "margin",
+        "lever": "margin",
+        "monthly_cents": 0,
+        "name": "Customers below target margin",
+        "notes": [
+          "2 customers lose money. 2 customers are below your 67% target: $89.33 a month to reach it, shown, not added to money found"
+        ],
+        "reason": "2 customers below target, 2 of them losing money",
+        "recovered_cents": 0,
+        "short_of_target": {
+          "customers": 2,
+          "monthly_cents": 8933,
+          "trailing_cents": 26799
+        },
+        "trailing_cents": 0
+      },
+      {
+        "checked": "found",
+        "code": "L4+L7",
+        "customers": 1,
+        "findings": 2,
+        "fix": null,
+        "flag": "ledger_check",
+        "group": "revenue",
+        "lever": "unbilled",
+        "monthly_cents": 160,
+        "name": "Usage recorded but not billed",
+        "notes": [],
+        "reason": "2 customer months found",
+        "recovered_cents": 0,
+        "trailing_cents": 480
+      },
+      {
+        "checked": "found",
+        "code": "L5+L11",
+        "customers": 2,
+        "findings": 5,
+        "fix": null,
+        "flag": "lever_discounts",
+        "group": "revenue",
+        "lever": "discounts",
+        "monthly_cents": 16545,
+        "name": "Discounts, coupons and trials past their term",
+        "notes": [],
+        "reason": "5 customer months found",
+        "recovered_cents": 0,
+        "trailing_cents": 49637
+      },
+      {
+        "checked": "found",
+        "code": "L10",
+        "customers": 1,
+        "findings": 1,
+        "fix": null,
+        "flag": "lever_unpaid",
+        "group": "revenue",
+        "lever": "unpaid",
+        "monthly_cents": 266,
+        "name": "Unpaid customers still using AI",
+        "notes": [],
+        "reason": "1 customer month found",
+        "recovered_cents": 0,
+        "trailing_cents": 800
+      },
+      {
+        "checked": "found",
+        "code": "L12",
+        "customers": 1,
+        "findings": 3,
+        "fix": null,
+        "flag": "lever_model_savings",
+        "group": "cost",
+        "lever": "model_savings",
+        "monthly_cents": 7000,
+        "name": "Cheaper model for losing customers",
+        "notes": [],
+        "reason": "3 customer months found",
+        "recovered_cents": 0,
+        "trailing_cents": 21000
+      }
+    ],
+    "monthly_cents": 23971,
+    "months": 3,
+    "recovered_cents": 0,
+    "trailing_cents": 71917
+  }
+}

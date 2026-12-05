@@ -1,0 +1,30 @@
+# behaviour changes
+
+What a self-hoster or an app calling pricelab sees change, newest first.
+
+## money levers (levers layer)
+
+New, off by default:
+
+- `GET /api/levers`: money found for the workspace, a line per lever, and every finding with its state. On only when the server runs with `PRICELAB_MONEY_LEVERS=on`. With the switch off the route answers `404` and nothing else changes. Before a margin check it answers `409 Check margin first`. `?refresh=1` runs the levers again; otherwise the last run is reused while it read the current snapshot at the same target.
+- It reads Stripe with GETs on a read only client (subscriptions with discounts, coupons, trials, open invoices of past due customers, meters, invoice lines of usage prices, daily meter totals) plus invoice previews with and without a discount, which change nothing. Nothing writes to Stripe.
+- Five levers: L1 below target margin, L4+L7 usage recorded but not billed, L5+L11 discounts, coupons and trials past their term, L10 unpaid customers still burning AI cost, L12 a cheaper model for losing customers. A lever with no data says `no_data` and what fixes it; it never shows $0 as if it had looked.
+- L1 counts only the loss below zero (cost minus billed over the window); short of target is shown under L1, never added. A month is each lever and customer's window total divided by the months, rounded down to the cent.
+- It stores the last run under the `levers` key and the marks people set (open, actioned, recovered, dismissed) under `lever_marks` in the workspace database.
+
+Review fixes (each dollar is right or not counted):
+
+- L4+L7: records and meter totals are kept per UTC day, but a billing period starts at the subscription's anchor time. A gap is now found only when the days wholly inside the period hold more than was billed, and it is valued at that least amount. When the period is not whole days the finding is an `estimate` and says why. Before, the bucket moved up to a day later and could show billed usage as not billed, labelled `confirmed`.
+- L4+L7: a Stripe `sum` meter (it adds a value per event: tokens, minutes, credits) is no longer compared with record counts; the lever notes "different unit". `count` meters are compared, and a `sum` meter only when its event name is in the new optional `PRICELAB_COUNT_METERS` (comma separated), which says its value is a count of operations. The seed's agent runs meter sends one event per batch with the run count as its value, so to see L4+L7 on a seeded workspace set `PRICELAB_COUNT_METERS=pipwick_agent_run`.
+- L4+L7: a usage price billed per package of units (`transform_quantity`, for example $5 per 100 runs) has no per unit rate, so its gaps are not priced. Before, each unit was valued at the package price.
+- L4+L7: when gaps are found but none has a price, the lever is `no_data` with a fix step, not `clean` at $0.
+- L5+L11: a discount past its term counts only from the later of the term end and the discount's start, and stops at the discount's end.
+- L5+L11: a 100% coupon counts what it takes off (Stripe's preview without it minus with it), not the whole bill, so a paid add-on is not counted. With no preview it is not priced and is listed in the notes. Only a `forever` coupon counts; a `once` coupon is used up on its first invoice.
+- L5+L11: the next invoice preview is used for past months only when the invoices since the term (or the coupon) took off the same amount (one more invoice list read per customer with such a discount). Otherwise the months fall back to an `estimate`.
+- L5+L11: the preview stands for a month only when every item of the subscription bills every month (`interval=month`, `interval_count=1`). On a quarterly, yearly or weekly plan the preview is a whole period, so no preview is asked for: a discount past its term or a 100% coupon there is not counted and is listed in the notes ("billed every 12 months; not counted yet"); with nothing else found the lever is `no_data`. Before, a yearly plan's whole year of discount was counted as one month and labelled `confirmed`.
+- L5+L11: the `no_data` reason and fix step say the real causes (a discount that changes with usage, tax on the invoice, a plan not billed every month) instead of "run the levers again". Wording only.
+- Money found headline: when customers are below target but none loses money, it says "No money lost found. N customers are below your X% target: $Y a month to reach it, not counted." instead of "Every checked lever is clean".
+
+Changed:
+
+- **The seed** writes one fictional customer per lever: a coupon with `pricelab_term_end` 30 days after the start, a 120 day trial, a card declined a month early, an agent runs add-on whose meter gets 90% of the runs, and agent runs as one AUDR record per run on two models (no longer as cost events for those customers). The catalog gets one usage price, the agent runs add-on. The seed was not run against Stripe in this change.
