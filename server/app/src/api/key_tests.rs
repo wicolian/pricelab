@@ -38,7 +38,8 @@ pub(super) struct Opts {
 
 impl Fx {
     pub(super) async fn start(opts: Opts) -> Fx {
-        let (app, dir) = fixture::app(opts);
+        let (mut app, dir) = fixture::app(opts);
+        fixture::keys_on_postgres(&mut app, opts).await;
         let a = app.get(DEFAULT_WS).unwrap();
         let b = app.workspaces.read().unwrap().values().find(|w| w.visitor).cloned().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -110,7 +111,7 @@ fn record() -> String {
     .to_string()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_writes_only_to_its_own_workspace() {
     let fx = Fx::start(Opts::default()).await;
     let key_a = fixture::mint(&fx, None, None).await;
@@ -134,7 +135,7 @@ async fn a_key_writes_only_to_its_own_workspace() {
     assert_eq!((stored(&fx.a), stored(&fx.b)), (0, 1));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_reads_only_its_own_workspace() {
     let fx = Fx::start(Opts::default()).await;
     let cap = crate::harness::Rule { action: crate::harness::Action::Cap, ..Default::default() };
@@ -151,7 +152,7 @@ async fn a_key_reads_only_its_own_workspace() {
     assert_eq!(rule["action"], "allow");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_revoked_key_is_refused() {
     let fx = Fx::start(Opts::default()).await;
     let key = fixture::mint(&fx, None, None).await;
@@ -163,7 +164,7 @@ async fn a_revoked_key_is_refused() {
     assert_eq!(stored(&fx.a), 1, "only the call before the revoke landed");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_without_the_scope_is_refused() {
     let fx = Fx::start(Opts::default()).await;
     let key = fixture::mint(&fx, None, Some(&["ontology:read"])).await;
@@ -176,7 +177,7 @@ async fn a_key_without_the_scope_is_refused() {
     assert_eq!(fx.get("/api/ontology", Some(&key), None).await.0, Http::OK);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_test_key_cannot_reach_a_live_workspace() {
     let fx = Fx::start(Opts { live: true, ..Default::default() }).await;
     // a pl_test_ key whose workspace now runs live (it moved to a live account after the key was made)
@@ -195,7 +196,7 @@ async fn a_test_key_cannot_reach_a_live_workspace() {
     assert_eq!(fx.audr(Some(&live), None, None).await.0, Http::OK);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_legacy_token_still_reaches_the_servers_own_workspace() {
     let fx = Fx::start(Opts { legacy: true, ..Default::default() }).await;
     assert_eq!(fx.audr(Some(LEGACY), None, None).await.0, Http::OK);
@@ -208,7 +209,7 @@ async fn the_legacy_token_still_reaches_the_servers_own_workspace() {
     assert_eq!((stored(&fx.a), stored(&fx.b)), (1, 0));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_legacy_token_cannot_reach_a_visitor_workspace() {
     let fx = Fx::start(Opts { legacy: true, ..Default::default() }).await;
     let (status, body) = fx.audr(Some(LEGACY), Some(fx.cookie()), None).await;
@@ -217,7 +218,7 @@ async fn the_legacy_token_cannot_reach_a_visitor_workspace() {
     assert_eq!((stored(&fx.a), stored(&fx.b)), (0, 0));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn who_may_create_keys() {
     // the server's own workspace, when an ingest token is set: only its holder, so a key never opens more than the token did
     let fx = Fx::start(Opts { legacy: true, ..Default::default() }).await;
@@ -251,7 +252,7 @@ async fn who_may_create_keys() {
 }
 
 /// T9: a key never reaches the log past its 12-character prefix, on any path
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keys_never_reach_the_log() {
     let buf = log_capture();
     let fx = Fx::start(Opts::default()).await;
@@ -278,7 +279,7 @@ async fn keys_never_reach_the_log() {
 
 /// T1: with no ingest token the server's own workspace stays open for key management (the
 /// self-host rule), but a key made in that state stops once an operator sets the token
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_made_before_the_ingest_token_stops_once_it_is_set() {
     let fx = Fx::start(Opts::default()).await;
     let open_key = fixture::mint(&fx, None, None).await;
@@ -301,7 +302,7 @@ async fn a_key_made_before_the_ingest_token_stops_once_it_is_set() {
 
 /// T2: a scoped key opens only the routes its scopes name. every browser route that picks a
 /// workspace (cookie or the server's own) refuses it, and nothing changes behind the refusal
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_api_key_is_refused_on_browser_routes() {
     let fx = Fx::start(Opts::default()).await;
     let key = fixture::mint(&fx, None, Some(&["ingest:write", "policy:read", "ontology:read", "read"])).await;
@@ -335,7 +336,7 @@ async fn an_api_key_is_refused_on_browser_routes() {
 }
 
 /// T3: the bearer scheme is read in any letter case, the same way on every route
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_bearer_scheme_is_read_in_any_case() {
     let fx = Fx::start(Opts { legacy: true, ..Default::default() }).await;
     let key = fixture::mint(&fx, None, None).await;
@@ -359,7 +360,7 @@ async fn the_bearer_scheme_is_read_in_any_case() {
 
 /// T4: a key is bound to the Stripe account its workspace ran on. the server's own workspace
 /// reopened on another account (same id, same mode) is another workspace to the key
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_stops_when_its_workspace_runs_on_another_stripe_account() {
     let fx = Fx::start(Opts::default()).await;
     let key = fixture::mint(&fx, None, None).await;
@@ -373,7 +374,7 @@ async fn a_key_stops_when_its_workspace_runs_on_another_stripe_account() {
 
 /// T4: signing in to the same Stripe account in the other mode never reuses (or restores) the
 /// workspace the first mode's data went into
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_in_in_the_other_mode_gets_its_own_workspace() {
     let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
     let b = fx.b.id.clone();
@@ -404,7 +405,7 @@ async fn a_sign_in_in_the_other_mode_gets_its_own_workspace() {
 
 /// T5: disconnect is the end of a signed-in workspace: its keys and its session record go, so
 /// no key can bring it back
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnect_ends_a_signed_in_workspaces_keys_and_session() {
     let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
     let key = fixture::mint(&fx, Some(fx.cookie()), None).await;
@@ -418,7 +419,7 @@ async fn disconnect_ends_a_signed_in_workspaces_keys_and_session() {
 
 /// T5: an idle signed-in workspace leaves memory but keeps its database and keys, since a key
 /// or the browser brings it back; an idle pasted-key workspace is still closed for good
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_signed_in_workspace_keeps_its_data() {
     for linked in [true, false] {
         let fx = Fx::start(Opts { linked, ..Default::default() }).await;
@@ -437,7 +438,7 @@ async fn an_idle_signed_in_workspace_keeps_its_data() {
 }
 
 /// T7: with keys off (no pepper) a key-shaped bearer gets a clear 503, and the legacy token works
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keys_off_answers_503_for_a_key_and_the_legacy_token_still_works() {
     let fx = Fx::start(Opts { keys_off: true, legacy: true, ..Default::default() }).await;
     let key = format!("pl_test_{}", "a".repeat(43));
@@ -453,7 +454,7 @@ async fn keys_off_answers_503_for_a_key_and_the_legacy_token_still_works() {
 
 /// no refusal for who works today: a self-hoster with only PRICELAB_INGEST_TOKEN (no pepper),
 /// and a visitor with a browser cookie
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn todays_self_hoster_and_visitor_keep_working() {
     let fx = Fx::start(Opts { legacy: true, keys_off: true, ..Default::default() }).await;
     let cap = json!(crate::harness::Rule { action: crate::harness::Action::Cap, ..Default::default() });
@@ -475,7 +476,7 @@ async fn todays_self_hoster_and_visitor_keep_working() {
 
 /// C9: a visitor's source run never reads the server owner's pricelab.config.json: an owner
 /// config with custom mapping rules and allocation gives the visitor the defaults
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_visitor_source_run_gets_the_default_mapping_not_the_owners() {
     let fx = Fx::start(Opts::default()).await;
     let owner: crate::sources::FileConfig = serde_json::from_value(json!({
@@ -910,6 +911,24 @@ pub(super) mod fixture {
         let mut map = HashMap::new();
         map.insert(DEFAULT_WS.to_string(), Arc::new(own));
         App { workspaces: Arc::new(RwLock::new(map)), ingest_token: legacy.then(|| LEGACY.to_string()), ..fx.app.clone() }
+    }
+
+    /// with `PRICELAB_TEST_KEYS_ON_PG=1` and `PRICELAB_TEST_PG_URL` set, the same tests run with the
+    /// api keys stored on postgres (keys_pg.rs) instead of sqlite. every test uses the server's own
+    /// workspace id, so the run must be one test at a time (`RUST_TEST_THREADS=1`) and each fixture
+    /// starts with that workspace's keys cleared. postgres calls block a worker thread, so only a
+    /// multi-thread runtime switches
+    pub async fn keys_on_postgres(app: &mut App, opts: Opts) {
+        if std::env::var("PRICELAB_TEST_KEYS_ON_PG").ok().as_deref() != Some("1")
+            || tokio::runtime::Handle::current().runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread
+        {
+            return;
+        }
+        assert_eq!(std::env::var("RUST_TEST_THREADS").ok().as_deref(), Some("1"), "the key tests on postgres share the server's own workspace: run them with RUST_TEST_THREADS=1");
+        let Some(pg) = crate::platform::pg_tests::app_pool().await else { return };
+        crate::keys_pg::forget_workspace(&pg, &crate::keys::WorkspaceId::new(DEFAULT_WS)).unwrap();
+        let store = Db::pg(pg, crate::platform::SERVER_TENANT).unwrap();
+        app.keys = Arc::new(crate::keys::Keyring::open(store, (!opts.keys_off).then(|| PEPPER.to_string())).unwrap());
     }
 
     pub fn app(opts: Opts) -> (App, std::path::PathBuf) {

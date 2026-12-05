@@ -277,3 +277,42 @@ async fn t14_a_purged_workspace_is_unreadable_and_its_data_key_is_gone() {
     assert_eq!(gov.get_secret(&b, "connect").await.unwrap().as_deref(), Some("{\"stripe_key\":\"sealed\"}"));
     assert_eq!(crate::db::Db::pg(pg, &b).unwrap().get::<i64>("analysis").unwrap(), Some(1));
 }
+
+/// api keys on postgres keep the tenancy binding: the Stripe account and the open state come back
+/// as stored, and two keys that share the 12 shown characters each find their own workspace
+/// (prefix route, then a constant-time HMAC compare), while a stranger with that prefix finds none
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn api_keys_keep_their_account_and_open_state_and_shared_prefixes_stay_apart() {
+    use crate::keys::{Environment, KeyRecord, Keyring, OrgId, SHOWN_LEN, Scope, WorkspaceId, key_hash};
+    const PEPPER: &str = "a-pg-test-pepper-that-is-long-enough-12";
+    let Some(pg) = app_pool().await else { return };
+    let ring = Keyring::open(crate::db::Db::pg(pg.clone(), crate::platform::SERVER_TENANT).unwrap(), Some(PEPPER.into())).unwrap();
+    let (a, b) = (tenant(), tenant());
+    let (key, rec) = ring.create(&WorkspaceId::new(&a), Environment::Test, "acct_a", true, &[Scope::Read], "x", 1).unwrap();
+    let got = ring.find(&key).unwrap().unwrap();
+    assert_eq!((got.id.as_str(), got.workspace.as_str(), got.account.as_str(), got.minted_open), (rec.id.as_str(), a.as_str(), "acct_a", true));
+
+    let twin = format!("{}{}", &key[..SHOWN_LEN], "Q".repeat(key.len() - SHOWN_LEN));
+    let twin_rec = KeyRecord {
+        id: "key_twin".into(),
+        org: OrgId::local(),
+        workspace: WorkspaceId::new(&b),
+        name: "twin".into(),
+        prefix: rec.prefix.clone(),
+        environment: Environment::Test,
+        scopes: vec![Scope::Read],
+        created_at: 2,
+        last_used_at: None,
+        revoked_at: None,
+        account: "acct_b".into(),
+        minted_open: false,
+    };
+    crate::keys_pg::insert(&pg, &twin_rec, &key_hash(PEPPER.as_bytes(), &twin), "read").unwrap();
+    let found = |k: &str| ring.find(k).unwrap().map(|r| (r.workspace.as_str().to_string(), r.account));
+    assert_eq!(found(&key), Some((a.clone(), "acct_a".to_string())));
+    assert_eq!(found(&twin), Some((b.clone(), "acct_b".to_string())));
+    assert_eq!(found(&format!("{}{}", &key[..SHOWN_LEN], "R".repeat(key.len() - SHOWN_LEN))), None);
+    // the wrong pepper matches nothing
+    let other = Keyring::open(crate::db::Db::pg(pg.clone(), crate::platform::SERVER_TENANT).unwrap(), Some("another-pepper-that-is-long-enough-1234".into())).unwrap();
+    assert!(other.find(&key).unwrap().is_none());
+}
