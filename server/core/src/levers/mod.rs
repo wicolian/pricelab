@@ -104,6 +104,18 @@ impl Lever {
         }
     }
 
+    /// the place in the ranked top 5 (user-journey section 2), the order people read the levers in
+    #[must_use]
+    pub fn rank(self) -> u8 {
+        match self {
+            Lever::Margin => 1,
+            Lever::Unbilled => 2,
+            Lever::Discounts => 3,
+            Lever::Unpaid => 4,
+            Lever::ModelSavings => 5,
+        }
+    }
+
     /// the feature flag that will turn this lever on one by one (the platform layer's flags)
     #[must_use]
     pub fn flag(self) -> &'static str {
