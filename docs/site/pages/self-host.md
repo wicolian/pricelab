@@ -10,7 +10,7 @@ pricelab is one binary with the web app inside and its data in SQLite files. No 
 
 ## npx
 
-<span class="soon">after the next release</span> The release on GitHub today is v0.2.0, which has no `/v1` API and no api commands. Until the next release, run from a clone (`cargo run -p pricelab -- serve` in `server/`, or Docker below). The npx line is for the release that carries `/v1`.
+<span class="soon">after the next release</span> The release on GitHub today is v0.2.0, which has no `/v1` API and no api commands. Until the next release, run from a clone of the branch that has `/v1` (see [Quickstart](quickstart.html) step 2 for the checkout and the `.env` setup; a default clone checks out `main`, which has no `/v1`), then `cargo run -p pricelab -- serve` in `server/`, or Docker below. The npx line is for the release that carries `/v1`.
 
 Downloads the release build for your machine (Linux and macOS on x64 and arm64, Windows x64), checks its SHA-256 against `SHA256SUMS`, and runs it on `http://localhost:8080`. Data goes to `~/.pricelab`.
 
