@@ -26,7 +26,7 @@ pub enum Flag {
     WhatIf,
     /// the harness rule blocks or caps calls instead of only logging them
     HarnessEnforce,
-    /// signed outgoing webhooks: customer.went_negative, price_switch.done and the rest
+    /// signed outgoing webhooks: `customer.went_negative`, `price_switch.done` and the rest
     WebhooksOut,
     /// the new read-only MCP tools beyond the six that exist (see mcp.rs)
     McpToolsV2,
@@ -79,6 +79,13 @@ impl Flag {
     #[allow(clippy::unused_self)] // a per-flag answer; every flag today says off
     pub fn default_on(self) -> bool {
         false
+    }
+
+    /// the flags whose stores are SQLite tables today (switch proposals and claims, webhook
+    /// endpoints and deliveries, api key makers). a server on postgres keeps them off and refuses
+    /// to turn them on, so their data is never held in one server's memory by mistake
+    pub fn needs_sqlite(self) -> bool {
+        matches!(self, Flag::WebhooksOut | Flag::Approvals | Flag::McpWrite)
     }
 
     pub fn describe(self) -> &'static str {

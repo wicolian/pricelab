@@ -31,7 +31,6 @@ mod tests;
 use super::{App, NeedScope, Ws, gate, is_demo};
 use crate::keys::Scope;
 use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, MONEY, Roles};
-use sha2::{Digest, Sha256};
 use crate::platform::{audit::Actor, flags::Flag, roles::Role};
 use axum::{
     extract::FromRequestParts,
@@ -156,6 +155,7 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
                     || (app.base.default_readonly && matches!(parts.method, Method::GET | Method::HEAD)))
         }
         gate::Credential::Legacy => keys_route,
+        gate::Credential::Malformed => return Err(V1Error::bad("Send one readable Authorization header").into_response()),
     };
     if !explicit {
         return Err(V1Error::new(StatusCode::UNAUTHORIZED, Code::InvalidKey, "Send a scoped api key, member token, or workspace session").into_response());
@@ -232,7 +232,7 @@ pub(super) enum KeyMaker {
 
 pub(super) async fn key_maker(app: &App, ws: &Ws, key_id: &str) -> Result<KeyMaker, V1Error> {
     let Some(person) = key_person(app, key_id).map_err(V1Error::internal)? else { return Ok(KeyMaker::Unknown) };
-    let session = format!("session:{}", workspace_handle(&ws.id));
+    let session = format!("session:{}", crate::platform::handle(&ws.id));
     let member_id = if person == session {
         crate::platform::members::session_member_id(&ws.id)
     } else {
@@ -266,19 +266,11 @@ pub(super) fn require_maker(maker: &KeyMaker, scope: Scope) -> Result<(), V1Erro
     Err(V1Error::new(StatusCode::FORBIDDEN, code, "The key needs an active maker with permission for this action"))
 }
 
-/// Stable display identifier. The session credential always stays on the server.
-pub(crate) fn workspace_handle(id: &str) -> String {
-    if id == super::DEFAULT_WS {
-        return id.to_string();
-    }
-    let digest = Sha256::digest(format!("pricelab:workspace-handle:{id}"));
-    format!("wsh_{}", &hex::encode(digest)[..24])
-}
 
 pub(super) fn display_value(value: &mut serde_json::Value, workspace: &str) {
     match value {
         serde_json::Value::String(s) if s == workspace || workspace != super::DEFAULT_WS && s.contains(workspace) => {
-            *s = s.replace(workspace, &workspace_handle(workspace));
+            *s = s.replace(workspace, &crate::platform::handle(workspace));
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| display_value(v, workspace)),
         serde_json::Value::Object(items) => items.values_mut().for_each(|v| display_value(v, workspace)),
@@ -288,7 +280,7 @@ pub(super) fn display_value(value: &mut serde_json::Value, workspace: &str) {
 
 pub(super) fn display_actor(actor: &Actor, workspace: &str) -> Actor {
     if actor.kind == "session" {
-        Actor::new("session", &workspace_handle(workspace), &actor.role)
+        Actor::new("session", &crate::platform::handle(workspace), &actor.role)
     } else {
         actor.clone()
     }
@@ -419,7 +411,7 @@ pub async fn audit(app: &App, ws: &Ws, who: &Principal, action: &str, target_typ
         actor: who.actor.clone(),
         action: action.into(),
         target_type: target_type.into(),
-        target_id: if target_id == ws.id { workspace_handle(&ws.id) } else { target_id.into() },
+        target_id: if target_id == ws.id { crate::platform::handle(&ws.id) } else { target_id.into() },
         detail: { let mut detail = detail; display_value(&mut detail, &ws.id); detail },
     };
     if let Err(e) = app.gov.record(ev).await {
@@ -450,7 +442,7 @@ fn key_person(app: &App, key_id: &str) -> rusqlite::Result<Option<String>> {
     key_people(&conn)?;
     let person: Option<String> = conn.query_row("select person from v1_key_people where key_id = ?1", [key_id], |r| r.get(0)).optional()?;
     Ok(person.map(|person| match person.strip_prefix("session:") {
-        Some(id) if !id.starts_with("wsh_") => format!("session:{}", workspace_handle(id)),
+        Some(id) if !id.starts_with("wsh_") => format!("session:{}", crate::platform::handle(id)),
         _ => person,
     }))
 }

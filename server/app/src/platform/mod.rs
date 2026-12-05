@@ -112,7 +112,15 @@ impl Gov {
             Backend::Sqlite(s) => s.flag_rows(workspace)?,
             Backend::Postgres(p) => p.flag_rows(workspace).await?,
         };
-        Ok(flags::resolve(workspace, &rows))
+        let mut set = flags::resolve(workspace, &rows);
+        if let Backend::Postgres(_) = &self.backend {
+            // their stores are SQLite only: off on postgres, whatever a row says
+            for flag in Flag::ALL.into_iter().filter(|f| f.needs_sqlite()) {
+                set.flags.insert(flag, false);
+                set.detail.insert(flag, flags::State { on: false, source: flags::Source::Default });
+            }
+        }
+        Ok(set)
     }
 
     /// is this flag on for this workspace. a store error reads as off (fail closed) and is logged

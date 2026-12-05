@@ -289,6 +289,7 @@ async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) ->
     let master = platform::envelope::LocalKek::from_env()?;
     let gov = match pg {
         Some(p) => {
+            tracing::info!("on postgres the stores that are SQLite only stay off: the webhooks_out, approvals and mcp_write flags, Idempotency-Key on /v1 writes, and api keys with write scopes");
             if master.is_none() {
                 tracing::info!("no {}: pasted keys stay in this server's memory only, so a visitor workspace lives on one server", platform::envelope::MASTER_KEY_ENV);
             }

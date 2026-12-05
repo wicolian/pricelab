@@ -467,7 +467,7 @@ fn event(ws: &Ws, kind: &str, data: Value) -> Value {
         "id": format!("evt_{}", uuid::Uuid::new_v4().simple()),
         "type": kind,
         "created": chrono::Utc::now().timestamp(),
-        "workspace": super::workspace_handle(&ws.id),
+        "workspace": crate::platform::handle(&ws.id),
         "livemode": ws.st.is_live(),
         "data": data,
     })
