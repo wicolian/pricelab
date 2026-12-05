@@ -173,19 +173,24 @@ pub fn call(d: &Data, name: &str, args: &Value) -> Option<Value> {
         },
         "replay_results" => match &d.replay {
             Some(r) if r.status == "done" => {
-                let row = |m: &crate::replay::ModelResult| {
+                use pricelab_core::{engine::PricedBy, replay::PricingSource};
+
+                let row = |m: &crate::replay::ModelResult, source: PricingSource| {
                     let mut result = json!({
                     "model": m.name, "revenue": usd(m.revenue_cents), "ai_cost": usd(m.cost_cents), "margin_pct": m.margin_pct,
                     "customers_losing_money": m.loss_customers, "pay_more": m.pay_more, "pay_less": m.pay_less, "same": m.same,
                     "median_change_pct": m.median_change_pct, "biggest_rise": m.biggest_rise.as_ref().map(|(n, p)| json!({"customer": n, "pct": p})),
                     });
-                    if let Some(words) = m.engine_pricing_words() {
-                        result["priced_by"] = json!(m.pricing_source());
-                        result["priced_by_words"] = json!(words);
+                    if m.priced_by == PricedBy::Engine {
+                        result["priced_by"] = json!(source.as_str());
+                        if let Some(words) = source.words() {
+                            result["priced_by_words"] = json!(words);
+                        }
                     }
                     result
                 };
-                let window = if r.results.iter().any(|m| m.engine_pricing_words().is_some()) {
+                let models: Vec<_> = r.results.iter().map(|m| row(m, r.pricing_source(m))).collect();
+                let window = if models.iter().any(|m| m.get("priced_by_words").is_some()) {
                     "last 90 days, using the pricing source shown on each model"
                 } else {
                     "last 90 days, each customer and month priced by a Stripe invoice preview"
@@ -193,8 +198,8 @@ pub fn call(d: &Data, name: &str, args: &Value) -> Option<Value> {
                 json!({
                     "window": window,
                     "stripe_previews": r.stripe_previews,
-                    "today": row(&r.baseline),
-                    "models": r.results.iter().map(row).collect::<Vec<_>>(),
+                    "today": row(&r.baseline, PricingSource::Stripe),
+                    "models": models,
                 })
             }
             _ => missing("finished replay", "Replay"),

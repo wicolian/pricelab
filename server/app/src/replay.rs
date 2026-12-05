@@ -328,7 +328,7 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
             let native = out_rows.iter().any(|row| row.previews[&m.id].iter().any(|id| !id.is_empty()));
             ModelResult {
                 priced_by: if engine { pricelab_core::engine::PricedBy::Engine } else { pricelab_core::engine::PricedBy::Stripe },
-                mixed_pricing: engine && native,
+                mixed_pricing: engine.then_some(native),
                 ..summarise(&m.id, &m.name, &out_rows, |r| r.models[&m.id].clone(), Some(&baseline))
             }
         })

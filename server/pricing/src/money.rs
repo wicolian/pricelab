@@ -402,7 +402,7 @@ pub(crate) fn share_kept(
     kept_cents(exact_amount, num, den, keep, r)
 }
 
-fn parse_fixed(s: &str, scale: u32) -> Result<i64, Error> {
+pub(crate) fn parse_fixed(s: &str, scale: u32) -> Result<i64, Error> {
     let bad = || Error::Number(s.to_string());
     let t = s.trim().replace('_', "");
     let (negative, t) = match t.strip_prefix('-') {

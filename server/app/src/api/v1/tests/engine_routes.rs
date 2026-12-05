@@ -705,3 +705,287 @@ async fn engine_quote_store_and_flag_refuse_postgres_at_the_http_boundary() {
         );
     }
 }
+
+#[tokio::test]
+async fn review_r1_quote_uses_the_exact_approved_margin() {
+    let fx = Fx::start(Opts::default()).await;
+    seed(&fx).await;
+    flag(&fx, Flag::AgentQuote).await;
+    let snap = fx.b.db.get("snapshot").unwrap().unwrap();
+    let draft = crate::ontology::build_draft(Some(&snap), &fx.b.db, 67.004, 1).unwrap();
+    crate::ontology::save_draft(&fx.b.db, &draft).unwrap();
+    crate::ontology::approve(&fx.b.db, None, "test", 2)
+        .unwrap()
+        .unwrap();
+    let quote_key = key(&fx, &["quote:write"]).await;
+    for (cost, cents) in [(3300, 2), (3299, 1)] {
+        let (status, body) = send(
+            fx.req(M::POST, "/v1/quotes", Some(&quote_key))
+                .json(&json!({"feature": "app_events", "expected_cost_micros": cost})),
+        )
+        .await;
+        assert_eq!(status, Http::CREATED, "{body}");
+        // At 67.004%, one cent retains 3,299.6 microdollars for cost.
+        assert_eq!(body["price"]["price_cents"], cents, "cost {cost}");
+    }
+}
+
+#[tokio::test]
+async fn review_r2_expired_quote_replays_return_gone_and_keep_the_key_bound() {
+    let fx = Fx::start(Opts::default()).await;
+    seed(&fx).await;
+    flag(&fx, Flag::AgentQuote).await;
+    let quote_key = key(&fx, &["quote:write"]).await;
+    let post = |key: &str, cost: i64| {
+        send(
+            fx.req(M::POST, "/v1/quotes", Some(&quote_key))
+                .header("Idempotency-Key", key)
+                .json(&json!({"feature": "app_events", "expected_cost_micros": cost})),
+        )
+    };
+    let (status, quote) = post("original", 3300).await;
+    assert_eq!(status, Http::CREATED, "{quote}");
+    assert_eq!(post("original", 3300).await, (status, quote.clone()));
+    let id = quote["id"].as_str().unwrap();
+    assert_eq!(
+        fx.b.db
+            .conn()
+            .execute("update v1_agent_quotes set expires = 1 where id = ?1", [id])
+            .unwrap(),
+        1
+    );
+    let check_expired = |(status, body): (Http, Value)| {
+        assert_eq!(status, Http::GONE, "{body}");
+        assert_eq!(code(&body), "quote_expired");
+        for field in ["id", "payment_required", "www_authenticate"] {
+            assert!(body.get(field).is_none(), "{body}");
+        }
+    };
+    check_expired(post("original", 3300).await);
+    let (status, body) = post("original", 3301).await;
+    assert_eq!(
+        (status, code(&body)),
+        (Http::CONFLICT, "idempotency_key_reused")
+    );
+    let (status, fresh) = post("replacement", 3300).await;
+    assert_eq!(status, Http::CREATED, "{fresh}");
+    assert_ne!(fresh["id"], id);
+    check_expired(post("original", 3300).await);
+}
+
+#[tokio::test]
+async fn review_r3_lever_deliveries_pause_before_first_send_and_retry() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    let fx = Fx::start(Opts::default()).await;
+    let read = key(&fx, &["read"]).await;
+    let hooks = key(&fx, &["webhooks:write"]).await;
+    save_levers(&fx.b);
+    flag(&fx, Flag::MoneyLevers).await;
+    flag(&fx, Flag::WebhooksOut).await;
+    let accepting = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let receiver = axum::Router::new().route(
+        "/findings",
+        axum::routing::post({
+            let accepting = accepting.clone();
+            let calls = calls.clone();
+            move || {
+                let accepting = accepting.clone();
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Relaxed);
+                    if accepting.load(Relaxed) {
+                        Http::OK
+                    } else {
+                        Http::SERVICE_UNAVAILABLE
+                    }
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/findings", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    let (status, ep) = send(fx.req(M::POST, "/v1/webhooks", Some(&hooks)).json(&json!({
+        "url": url, "events": ["lever.found", "ledger.gap_found"],
+    })))
+    .await;
+    assert_eq!(status, Http::CREATED, "{ep}");
+    let path = format!(
+        "/v1/webhooks/{}/deliveries?limit=50",
+        ep["id"].as_str().unwrap()
+    );
+    let set_levers = |on| {
+        fx.app.gov.set_flag(
+            Flag::MoneyLevers,
+            flags::Scope::Workspace(fx.b.id.clone()),
+            on,
+            Actor::new("test", "t", "owner"),
+        )
+    };
+    let deliver = || super::super::webhooks::deliver_due(&fx.app);
+    let log = || fx.get(&path, Some(&hooks), None);
+    assert_eq!(fx.get("/v1/levers", Some(&read), None).await.0, Http::OK);
+    let (_, queued) = log().await;
+    let rows = queued["data"].as_array().unwrap();
+    for kind in ["lever.found", "ledger.gap_found"] {
+        assert!(rows.iter().any(|row| row["event_type"] == kind));
+    }
+
+    let count = rows.len();
+    set_levers(false).await.unwrap();
+    deliver().await;
+    assert_eq!(
+        calls.load(Relaxed),
+        0,
+        "disabled finding events reached the receiver"
+    );
+    assert_eq!(log().await, (Http::OK, queued));
+
+    set_levers(true).await.unwrap();
+    deliver().await;
+    assert_eq!(calls.load(Relaxed), count);
+    fx.b.db
+        .conn()
+        .execute("update v1_webhook_deliveries set next_at = 1", [])
+        .unwrap();
+    let (_, retrying) = log().await;
+    assert!(retrying["data"].as_array().unwrap().iter().all(|row| {
+        row["status"] == "pending" && row["attempts"] == 1 && row["last_status"] == 503
+    }));
+
+    accepting.store(true, Relaxed);
+    set_levers(false).await.unwrap();
+    deliver().await;
+    assert_eq!(calls.load(Relaxed), count);
+    assert_eq!(log().await, (Http::OK, retrying));
+
+    set_levers(true).await.unwrap();
+    deliver().await;
+    assert_eq!(calls.load(Relaxed), 2 * count);
+    let (_, delivered) = log().await;
+    assert!(
+        delivered["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| { row["status"] == "delivered" && row["attempts"] == 2 })
+    );
+}
+
+/// The base saved only a model-level engine label and the amounts and preview IDs per window.
+fn save_old_replay(fx: &Fx, sources: &[(&str, i64, &str, i64, &str)]) {
+    use crate::replay::{ModelResult, Replay, Row};
+
+    let mut replay = Replay {
+        status: "done".into(),
+        started_at: 1_800_000_000,
+        finished_at: 1_800_000_060,
+        rows: vec![
+            Row {
+                customer: "cus_aster".into(),
+                ..Row::default()
+            },
+            Row {
+                customer: "cus_brook".into(),
+                ..Row::default()
+            },
+        ],
+        ..Replay::default()
+    };
+    for &(id, first, first_preview, second, second_preview) in sources {
+        replay.results.push(ModelResult {
+            id: id.into(),
+            name: id.into(),
+            revenue_cents: first + second,
+            priced_by: engine::PricedBy::Engine,
+            ..ModelResult::default()
+        });
+        for (row, (amount, preview)) in replay
+            .rows
+            .iter_mut()
+            .zip([(first, first_preview), (second, second_preview)])
+        {
+            row.models.insert(id.into(), vec![amount]);
+            row.previews.insert(id.into(), vec![preview.into()]);
+        }
+        replay.stripe_previews +=
+            usize::from(!first_preview.is_empty()) + usize::from(!second_preview.is_empty());
+    }
+    let raw = serde_json::to_value(replay).unwrap();
+    assert!(
+        raw["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m.get("mixed_pricing").is_none())
+    );
+    fx.b.db.put("replay", &raw).unwrap();
+}
+
+#[tokio::test]
+async fn review_r4_saved_workspace_replays_are_readable_with_default_flags() {
+    let fx = Fx::start(Opts::default()).await;
+    let read = key(&fx, &["read"]).await;
+    save_old_replay(&fx, &[("Engine draft", 100, "", 250, "")]);
+    let (status, replay) = fx
+        .get("/v1/replays/rpl_1800000000", Some(&read), None)
+        .await;
+    let mcp = rpc(
+        &fx,
+        &read,
+        "tools/call",
+        json!({"name":"replay_results","arguments":{}}),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            &replay["drafts"][0]["revenue_cents"],
+            &mcp["result"]["structuredContent"]["models"][0]["revenue"]
+        ),
+        (Http::OK, &json!(350), &json!("$3.50")),
+        "HTTP {replay}; MCP {mcp}"
+    );
+}
+
+#[tokio::test]
+async fn review_r5_old_replay_totals_use_their_saved_preview_evidence() {
+    let fx = Fx::start(Opts::default()).await;
+    flag(&fx, Flag::WhatIf).await;
+    let read = key(&fx, &["read"]).await;
+    save_old_replay(
+        &fx,
+        &[
+            ("Mixed", 100, "upcoming_mixed", 250, ""),
+            ("Stripe", 100, "upcoming_first", 250, "upcoming_second"),
+            ("Engine", 100, "", 250, ""),
+            ("Ambiguous", 100, "upcoming_unclear", 0, ""),
+        ],
+    );
+    let (status, replay) = fx.get("/v1/replays/latest", Some(&read), None).await;
+    assert_eq!(status, Http::OK, "{replay}");
+    let mcp = rpc(
+        &fx,
+        &read,
+        "tools/call",
+        json!({"name":"replay_results","arguments":{}}),
+    )
+    .await;
+    for (i, source) in ["mixed", "stripe", "pricelab", "unknown"]
+        .into_iter()
+        .enumerate()
+    {
+        let http = &replay["drafts"][i];
+        let tool = &mcp["result"]["structuredContent"]["models"][i];
+        assert_eq!(http["priced_by"], source, "{http}");
+        assert_eq!(tool["priced_by"], source, "{tool}");
+        for model in [http, tool] {
+            assert_eq!(
+                model["priced_by_words"] == "priced by pricelab, not by Stripe",
+                source == "pricelab"
+            );
+        }
+    }
+}

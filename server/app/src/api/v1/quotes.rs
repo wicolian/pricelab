@@ -31,6 +31,7 @@ pub struct Price {
     unit: String,
     price_cents: i64,
     expected_cost_micros: i64,
+    /// Target rounded to whole basis points for display. Pricing uses the approved percentage.
     target_margin_bps: u32,
     customer: Option<String>,
     currency: String,
@@ -135,15 +136,18 @@ pub(super) fn preview(ws: &Ws, input: QuoteIn) -> Result<Price, V1Error> {
         .ok_or_else(|| {
             V1Error::not_found("No such feature in this workspace's pricing ontology")
         })?;
-    let target = pricelab_core::levers::pct_to_bps(crate::api::target_margin(ws));
-    let price_cents = pricelab_core::engine::agent_quote::price(input.expected_cost_micros, target)
-        .map_err(|e| V1Error::bad(e.to_string()))?;
+    let target_pct = crate::api::target_margin(ws);
+    let price_cents = pricelab_core::engine::agent_quote::price_at_margin_pct(
+        input.expected_cost_micros,
+        &target_pct.to_string(),
+    )
+    .map_err(|e| V1Error::bad(e.to_string()))?;
     Ok(Price {
         feature: input.feature,
         unit: feature.unit.clone(),
         price_cents,
         expected_cost_micros: input.expected_cost_micros,
-        target_margin_bps: target,
+        target_margin_bps: pricelab_core::levers::pct_to_bps(target_pct),
         customer: input.customer,
         currency: "usd".into(),
     })
@@ -220,6 +224,38 @@ fn create(ws: &Ws, input: QuoteIn) -> Result<Quote, V1Error> {
     Ok(out)
 }
 
+fn quote_expired() -> V1Error {
+    V1Error::new(
+        StatusCode::GONE,
+        Code::QuoteExpired,
+        "The quote expired. Request a new quote",
+    )
+}
+
+pub(super) fn check_cached_expiry(ws: &Ws, body: &[u8]) -> Result<(), V1Error> {
+    #[derive(Deserialize)]
+    struct IssuedQuote {
+        id: String,
+    }
+    let quote: IssuedQuote = serde_json::from_slice(body).map_err(V1Error::internal)?;
+    let expires: Option<i64> = ws
+        .db
+        .conn()
+        .query_row(
+            "select expires from v1_agent_quotes where id = ?1",
+            [&quote.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(V1Error::internal)?;
+    // Issuance prunes expired quotes. A cached issuance whose quote was pruned is expired too.
+    if expires.is_some_and(|expires| expires > chrono::Utc::now().timestamp()) {
+        Ok(())
+    } else {
+        Err(quote_expired())
+    }
+}
+
 fn record(ws: &Ws, input: PaidIn) -> Result<(Paid, bool), V1Error> {
     let reference = &input.payment_reference;
     if !reference.starts_with("test_")
@@ -269,11 +305,7 @@ fn record(ws: &Ws, input: PaidIn) -> Result<(Paid, bool), V1Error> {
         .ok_or_else(|| V1Error::not_found("No active quote with that id in this workspace"))?;
     let now = chrono::Utc::now().timestamp();
     if expiry <= now {
-        return Err(V1Error::new(
-            StatusCode::GONE,
-            Code::QuoteExpired,
-            "The quote expired. Request a new quote",
-        ));
+        return Err(quote_expired());
     }
     let price: Price = serde_json::from_str(&price).map_err(V1Error::internal)?;
     if price.price_cents != input.amount_cents || price.currency != input.currency {
@@ -336,9 +368,11 @@ pub(super) fn revenue(ws: &Ws) -> Result<AgentRevenue, V1Error> {
 
 /// Issue a five-minute sandbox quote and simulated 402 challenge values. Requires `agent_quote`.
 #[utoipa::path(post, path = "/v1/quotes", tag = "decide", request_body = QuoteIn,
-    params(("Idempotency-Key" = Option<String>, Header, description = "Same key and body return the same quote and expiry")),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Same key and body return the original quote until it expires. Use a new key for a new quote.")),
     responses((status = 201, body = Quote), (status = 400, body = super::error::ErrorBody), (status = 403, body = super::error::ErrorBody),
-        (status = 404, body = super::error::ErrorBody), (status = 501, body = super::error::ErrorBody)),
+        (status = 404, body = super::error::ErrorBody), (status = 409, body = super::error::ErrorBody),
+        (status = 410, description = "The original quote expired", body = super::error::ErrorBody),
+        (status = 501, body = super::error::ErrorBody)),
     security(("api_key" = ["quote:write"])))]
 pub async fn quote(
     State(app): State<App>,

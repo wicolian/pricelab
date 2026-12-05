@@ -1,7 +1,8 @@
 //! `Idempotency-Key` on every /v1 write.
 //!
 //! - same key, same method, path and body: the first answer again, with
-//!   `Idempotent-Replayed: true`, and the handler does not run a second time;
+//!   `Idempotent-Replayed: true`, and the handler does not run a second time.
+//!   A replay of quote issuance returns `410 quote_expired` after the original expires;
 //! - same key, anything different: `409 idempotency_key_reused`;
 //! - same key while the first request still runs: `409 idempotency_in_progress`.
 //!
@@ -158,7 +159,6 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
             }
         }
     }
-    parts.extensions.insert(authorized);
     match slot {
         Slot::Reused => {
             return V1Error::new(StatusCode::CONFLICT, Code::IdempotencyKeyReused, "This Idempotency-Key was already used for a different request. Use a new key for a new request").into_response();
@@ -168,9 +168,15 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
         }
         Slot::Replay(status, ct, body) => {
             tracing::info!(target: "pricelab::v1", path, "idempotent replay");
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            if path == "/v1/quotes" && status == StatusCode::CREATED {
+                if let Err(error) = super::quotes::check_cached_expiry(&authorized.ws, &body) {
+                    return error.into_response();
+                }
+            }
             let body = replay_body(&path, &workspace, &body);
             let mut res = Response::new(Body::from(body));
-            *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            *res.status_mut() = status;
             if let Some(ct) = ct.and_then(|c| HeaderValue::from_str(&c).ok()) {
                 res.headers_mut().insert(header::CONTENT_TYPE, ct);
             }
@@ -179,6 +185,7 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
         }
         Slot::Fresh => {}
     }
+    parts.extensions.insert(authorized);
     let res = next.run(Request::from_parts(parts, Body::from(bytes))).await;
     let status = res.status();
     let forget = || {

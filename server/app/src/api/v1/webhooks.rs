@@ -583,19 +583,36 @@ pub(super) fn pinned_client(pin: Option<(&str, SocketAddr)>) -> Result<reqwest::
     }
 }
 
+async fn delivery_flags(app: &App, ws: &Ws) -> Option<crate::platform::flags::FlagSet> {
+    match app.gov.flags(Some(&ws.id)).await {
+        Ok(flags) if flags.on(Flag::WebhooksOut) => Some(flags),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::error!(target: "pricelab::webhooks", "delivery flags not read: {e:#}");
+            None
+        }
+    }
+}
+
+async fn delivery_enabled(app: &App, ws: &Ws, kind: &str) -> bool {
+    delivery_flags(app, ws).await.is_some_and(|flags| {
+        !matches!(kind, "lever.found" | "ledger.gap_found") || flags.on(Flag::MoneyLevers)
+    })
+}
+
 /// one try of one delivery; reschedules or closes it
 async fn deliver_one(app: &App, ws: &Ws, id: &str) {
-    if !app.gov.flag_on(Flag::WebhooksOut, &ws.id).await {
-        return;
-    }
-    let row: Option<(String, String, i64)> = {
+    let row: Option<(String, String, String, i64)> = {
         let conn = ws.db.conn();
-        conn.query_row("select endpoint, payload, attempts from v1_webhook_deliveries where id = ?1 and status = 'pending'", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        conn.query_row("select endpoint, event_type, payload, attempts from v1_webhook_deliveries where id = ?1 and status = 'pending'", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .optional()
             .ok()
             .flatten()
     };
-    let Some((endpoint, payload, attempts)) = row else { return };
+    let Some((endpoint, kind, payload, attempts)) = row else { return };
+    if !delivery_enabled(app, ws, &kind).await {
+        return;
+    }
     let ep = endpoints(ws).ok().and_then(|l| l.into_iter().find(|e| e.id == endpoint));
     let now = chrono::Utc::now().timestamp();
     let close = |status: &str, code: Option<i64>, err: Option<String>, next_at: i64| {
@@ -615,7 +632,12 @@ async fn deliver_one(app: &App, ws: &Ws, id: &str) {
     };
     // checked when saved; checked again now (a name can be pointed somewhere else later),
     // and the request goes to the address just checked
-    let (url, pin) = match vet(&ep.url, super::local_server(app)).await {
+    let vetted = vet(&ep.url, super::local_server(app)).await;
+    // A flag can change during address verification. Pause without spending an attempt.
+    if !delivery_enabled(app, ws, &kind).await {
+        return;
+    }
+    let (url, pin) = match vetted {
         Ok(vetted) => vetted,
         Err(e) => {
             close("failed", None, Some(e.message), now);
@@ -629,10 +651,6 @@ async fn deliver_one(app: &App, ws: &Ws, id: &str) {
             return;
         }
     };
-    // Disabling the flag pauses queued rows without consuming retry attempts.
-    if !app.gov.flag_on(Flag::WebhooksOut, &ws.id).await {
-        return;
-    }
     let Ok(mut event) = serde_json::from_str::<Value>(&payload) else {
         close("failed", None, Some("could not read the queued event".into()), now);
         return;
@@ -640,7 +658,6 @@ async fn deliver_one(app: &App, ws: &Ws, id: &str) {
     super::display_value(&mut event, &ws.id);
     let payload = event.to_string();
     let sig = sign(&secret, chrono::Utc::now().timestamp(), payload.as_bytes());
-    let kind = event["type"].as_str().unwrap_or_default().to_string();
     let res = client
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -676,13 +693,19 @@ pub async fn deliver_due(app: &App) {
     let all: Vec<Arc<Ws>> = app.workspaces.read().map(|m| m.values().cloned().collect()).unwrap_or_default();
     let now = chrono::Utc::now().timestamp();
     for ws in all {
+        let Some(flags) = delivery_flags(app, &ws).await else { continue };
         let due: Vec<String> = {
             let conn = ws.db.conn();
             if tables(&conn).is_err() {
                 continue;
             }
-            let Ok(mut st) = conn.prepare("select id from v1_webhook_deliveries where status = 'pending' and next_at <= ?1 order by next_at limit 50") else { continue };
-            st.query_map(params![now], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+            let Ok(mut st) = conn.prepare(
+                "select id from v1_webhook_deliveries where status = 'pending' and next_at <= ?1
+                 and (?2 or event_type not in ('lever.found', 'ledger.gap_found'))
+                 order by next_at limit 50"
+            ) else { continue };
+            st.query_map(params![now, flags.on(Flag::MoneyLevers)], |r| r.get::<_, String>(0))
+                .map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
         };
         for id in due {
             deliver_one(app, &ws, &id).await;

@@ -913,7 +913,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "description": "Same key and body return the same quote and expiry",
+            "description": "Same key and body return the original quote until it expires. Use a new key for a new quote.",
             "required": false,
             "schema": {
               "type": [
@@ -962,6 +962,25 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The original quote expired",
             "content": {
               "application/json": {
                 "schema": {
@@ -2966,7 +2985,7 @@
           },
           "priced_by": {
             "type": "string",
-            "description": "Source of the total: Stripe invoice previews, pricelab calculations, or both."
+            "description": "Source of the total: stripe, pricelab, mixed, or unknown if an old replay lacks evidence."
           },
           "priced_by_words": {
             "type": [
@@ -3213,6 +3232,7 @@
           "target_margin_bps": {
             "type": "integer",
             "format": "int32",
+            "description": "Target rounded to whole basis points for display. Pricing uses the approved percentage.",
             "minimum": 0
           },
           "customer": {
