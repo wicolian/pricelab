@@ -760,6 +760,40 @@ async fn a_sign_in_never_reopens_a_workspace_closed_while_it_waited() {
     assert_eq!(restorable_account(&fx.app, &fresh).as_deref(), Some("acct_fixture"), "and its session points at it");
 }
 
+/// T17: a sign-in that reuses an open workspace and cannot read the retirement record at commit
+/// fails. a failed read is not "closed": the workspace keeps its database, session and place in
+/// memory, its id is not retired, and the next sign-in reuses it
+#[tokio::test]
+async fn a_sign_in_that_cannot_read_the_retirement_record_keeps_the_open_workspace() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let b = fx.b.id.clone();
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    let record = fixture::signed(false, &b);
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &record).unwrap();
+    assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, Some(b.clone())), Some(b.clone()), "the sign-in reuses b");
+    let built = fixture::ws(&b, fx.app.base.clone(), fx.b.db.clone(), true, false);
+    let vault = Vault::from_b64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    let tok = oauth::TokenResponse {
+        access_token: "at".into(),
+        refresh_token: "rt".into(),
+        stripe_user_id: "acct_fixture".into(),
+        livemode: false,
+        expires_in: Some(3600),
+    };
+
+    // the accounts store fails to read after Stripe answered
+    fx.app.accounts.conn().execute_batch("alter table kv rename to kv_away").unwrap();
+    let res = commit_sign_in(&fx.app, &vault, &tok, oauth::AppKind::Reader, built);
+    fx.app.accounts.conn().execute_batch("alter table kv_away rename to kv").unwrap();
+    assert!(res.is_err(), "a failed read fails the sign-in, it does not hand b back as closed");
+
+    assert!(fx.app.get(&b).is_some(), "b stays in memory");
+    assert!(fx.app.accounts.get::<i64>(&closed_key(&b)).unwrap().is_none(), "b is not retired");
+    assert_eq!(fx.app.accounts.get::<String>(&oauth::session_key(&b)).unwrap().as_deref(), Some("acct_fixture"), "its session stays");
+    assert!(fx.dir.join(format!("ws/{b}.db")).exists(), "its database stays");
+    assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, None), Some(b.clone()), "the next sign-in reuses b");
+}
+
 /// one process-wide log sink at every level. a per-thread subscriber misses events while
 /// other tests run, so the capture is global; each test looks only for its own keys
 fn log_capture() -> Arc<Mutex<Vec<u8>>> {
