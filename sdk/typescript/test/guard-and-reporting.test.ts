@@ -4,7 +4,7 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import OpenAI from 'openai'
-import { CapError, createClient, type ClientOptions } from '../src/index.ts'
+import { CapError, Harness, createClient, createHarness, type ClientOptions } from '../src/index.ts'
 import { fakeSink, fakeProvider, type FakeSink, type FakeProvider } from './helpers.ts'
 
 let sink: FakeSink
@@ -24,6 +24,34 @@ const fresh = (o: ClientOptions = {}) => {
   const pl = createClient({ url: sink.url, apiKey: 'pl_live_abc', warn: (m) => warnings.push(m), retryBaseMs: 5, ...o })
   return { pl, warnings }
 }
+
+test('legacy harness checks fail open after a cap unless caching is enabled', async () => {
+  const cases = [
+    { make: (opts: ClientOptions) => new Harness(opts), cached: false },
+    { make: (opts: ClientOptions) => createHarness(opts), cached: false },
+    { make: (opts: ClientOptions) => new Harness({ ...opts, checkCacheMs: 30_000 }), cached: true },
+    { make: createClient, cached: true },
+  ]
+  for (const { make, cached } of cases) {
+    const model = 'gpt-6-luna'
+    let available = true
+    const client = make({
+      url: 'https://example.invalid',
+      check: true,
+      warn: () => {},
+      fetch: async () => available
+        ? Response.json({ decision: 'cap', model, losing: true, reason: 'capped' })
+        : new Response(null, { status: 503 }),
+    })
+    await assert.rejects(client.decide('cus_fixture', model), CapError)
+    available = false
+    if (cached) {
+      await assert.rejects(client.decide('cus_fixture', model), CapError)
+    } else {
+      assert.equal(await client.decide('cus_fixture', model), model)
+    }
+  }
+})
 
 test('a wrapped call reports the customer, the usage and the model the provider answered, and never the text', async () => {
   const { pl } = fresh()

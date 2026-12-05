@@ -48,7 +48,7 @@ export interface ClientOptions {
   check?: boolean
   /** how long a check may take before the call goes ahead. Default 150 ms */
   checkTimeoutMs?: number
-  /** how long an answer for one customer and model is reused. Default 30000 ms, 0 asks every time */
+  /** how long an answer for one customer and model is reused. Default 30000 ms for Client, 0 for Harness (ask every time) */
   checkCacheMs?: number
   /** records per POST. Default 50 */
   batchSize?: number
@@ -58,7 +58,8 @@ export interface ClientOptions {
   maxQueue?: number
   /** how long one POST may take. Default 5000 ms */
   sendTimeoutMs?: number
-  /** tries after the first for a POST that got a 429, a 5xx or no answer. Records carry their id, so a retry never counts twice. Default 2 */
+  /** tries after the first for a POST that got a 429, a 5xx or no answer. Default 2 for Client, 0 for Harness.
+   * Records carry their id, so a retry never counts twice. */
   retries?: number
   /** first wait before a retry; it grows four times each try. Default 200 ms */
   retryBaseMs?: number
@@ -333,8 +334,10 @@ export class Client {
       if (!res.ok) return open(`pricelab answered ${res.status}`)
       const d = (await res.json()) as CheckResult
       if (!['allow', 'downgrade', 'cap'].includes(d?.decision) || typeof d.model !== 'string' || !d.model) return open('pricelab sent an answer the sdk does not know')
-      this.answers.set(key, { at: Date.now(), answer: d })
-      if (this.answers.size > 1000) this.answers.delete(this.answers.keys().next().value as string)
+      if (this.o.checkCacheMs > 0) {
+        this.answers.set(key, { at: Date.now(), answer: d })
+        if (this.answers.size > 1000) this.answers.delete(this.answers.keys().next().value as string)
+      }
       return d
     } catch (e) {
       return open(`no answer from pricelab (${category(e)})`)
@@ -578,5 +581,12 @@ export function createClient(opts: ClientOptions = {}): Client {
   return new Client(opts)
 }
 
-export { Client as Harness }
-export const createHarness = createClient
+export class Harness extends Client {
+  constructor(opts: HarnessOptions = {}) {
+    super({ ...opts, checkCacheMs: opts.checkCacheMs ?? 0, retries: opts.retries ?? 0 })
+  }
+}
+
+export function createHarness(opts: HarnessOptions = {}): Harness {
+  return new Harness(opts)
+}

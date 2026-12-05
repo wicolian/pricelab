@@ -6,14 +6,15 @@ from __future__ import annotations
 
 import threading
 import time
+from http.server import BaseHTTPRequestHandler
 
 import openai
 import pytest
 
 import pricelab
-from pricelab import CapError, Client
+from pricelab import CapError, Client, PaymentApiError
 
-from .conftest import FakeSink, FakeProvider
+from .conftest import FakeSink, FakeProvider, _Server
 
 
 def make_client(provider: FakeProvider) -> openai.OpenAI:
@@ -22,6 +23,54 @@ def make_client(provider: FakeProvider) -> openai.OpenAI:
 
 def ask(client: openai.OpenAI, model: str = "gpt-6-luna", content: str = "hello") -> openai.types.chat.ChatCompletion:
     return client.chat.completions.create(model=model, messages=[{"role": "user", "content": content}])
+
+
+def test_authenticated_requests_stop_at_a_cross_origin_redirect() -> None:
+    origin_requests: list[tuple[str, bool]] = []
+    redirected_requests: list[str] = []
+    dummy_token = "fixture-bearer"
+
+    class Destination(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            redirected_requests.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+    class Origin(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            origin_requests.append((self.path, self.headers.get("Authorization") == f"Bearer {dummy_token}"))
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(302)
+            self.send_header("Location", destination.url + self.path)
+            self.end_headers()
+
+    destination = _Server(Destination)
+    origin = _Server(Origin)
+    try:
+        client = Client(origin.url, api_key=dummy_token, check_timeout=2, warn=lambda _: None)
+        check = client.check("cus_fixture", "fixture-model")
+        assert client.send_records([{"record_id": "fixture"}]) is None
+        with pytest.raises(PaymentApiError) as quote_error:
+            client.quote({"feature": "app_events", "expected_cost_micros": 1000}, "fixture-quote")
+        with pytest.raises(PaymentApiError) as paid_error:
+            client.record_paid(
+                {"quote_id": "fixture-quote", "payment_reference": "fixture-payment", "amount_cents": 1, "currency": "usd"},
+                "fixture-paid",
+            )
+
+        assert origin_requests == [
+            ("/api/harness/check", True),
+            ("/api/audr", True),
+            ("/v1/quotes", True),
+            ("/v1/paid-requests", True),
+        ]
+        assert redirected_requests == []
+        assert check["failed_open"]
+        assert check["reason"] == "pricelab answered 302"
+        assert quote_error.value.status == paid_error.value.status == 302
+    finally:
+        origin.close()
+        destination.close()
 
 
 def test_a_wrapped_call_reports_the_customer_the_usage_and_the_model_the_provider_answered_and_never_the_text(pl: Client, sink: FakeSink, provider: FakeProvider) -> None:

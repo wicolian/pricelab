@@ -183,7 +183,7 @@ class _Options:
     price: Callable[[str, dict[str, int]], float | None] | None
     warn: Callable[[str], None] | None
     opener: Callable[..., Any]
-    payment_opener: Callable[..., Any]
+    no_redirect_opener: Callable[..., Any]
     _warned: dict[str, float] = field(default_factory=dict)
 
 
@@ -237,7 +237,7 @@ class Client:
             price=price,
             warn=warn,
             opener=opener or urllib.request.urlopen,
-            payment_opener=opener or urllib.request.build_opener(_NoRedirect()).open,
+            no_redirect_opener=opener or urllib.request.build_opener(_NoRedirect()).open,
         )
         self._queue: list[dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -273,12 +273,12 @@ class Client:
     ) -> tuple[int, bytes]:
         # urllib's own user agent is refused by some firewalls (the live demo answers 403 to it)
         headers = {"content-type": content_type, "user-agent": f"{SDK_NAME}-python/{SDK_VERSION}"}
-        if self._o.key:
-            headers["authorization"] = f"Bearer {self._o.key}"
         if key is not None:
             headers["idempotency-key"] = key
         req = urllib.request.Request(endpoint(self.url or "", route), data=body, headers=headers, method="POST")
-        opener = self._o.payment_opener if key is not None else self._o.opener
+        if self._o.key:
+            req.add_unredirected_header("Authorization", f"Bearer {self._o.key}")
+        opener = self._o.no_redirect_opener if self._o.key or key is not None else self._o.opener
         try:
             with opener(req, timeout=timeout) as res:
                 return int(res.status), bytes(res.read())

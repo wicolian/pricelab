@@ -59,8 +59,6 @@ test('harness warnings omit callback and network diagnostics', async () => {
   let attempt = 0
   const h = createHarness({
     url: 'https://example.invalid',
-    // layer 0 had no retries; here a failed POST is tried again by default, so this test turns that off to see each failure once
-    retries: 0,
     price: () => { throw new Error('private pricing detail') },
     warn: (warning) => warnings.push(warning),
     fetch: async () => {

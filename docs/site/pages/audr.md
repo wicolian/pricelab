@@ -14,7 +14,7 @@ The harness in `harness/ts` (package `@pricelab/harness`, not published yet) wra
 
 ```ts run=local expect="stored 1 record, guard said"
 // run from the repo root: node sample.ts (Node 22.18 or newer runs TypeScript as is)
-import { createHarness } from './harness/ts/src/index.ts'
+import { createHarness } from './sdk/typescript/src/index.ts'
 
 const url = process.env.PRICELAB_URL!
 const key = process.env.PRICELAB_API_KEY!
