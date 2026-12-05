@@ -91,7 +91,7 @@ export function usageOf(res: any): Usage | undefined {
     const i = u.inputTokens
     const o = u.outputTokens ?? {}
     return {
-      input_tokens: n(i.noCache) ?? sub(n(i.total), n(i.cacheRead)),
+      input_tokens: n(i.noCache) ?? sub(n(i.total), (n(i.cacheRead) ?? 0) + (n(i.cacheWrite) ?? 0)),
       cache_read_tokens: n(i.cacheRead),
       cache_write_tokens: n(i.cacheWrite),
       output_tokens: n(o.text) ?? sub(n(o.total), n(o.reasoning)),
@@ -172,7 +172,6 @@ export class Run {
   readonly customer: string
   readonly feature: string | undefined
   readonly name: string | undefined
-  private span = 0
   private closed = false
   private h: Harness
   constructor(h: Harness, customer: string, opts: { feature?: string; name?: string; runId?: string } = {}) {
@@ -184,8 +183,7 @@ export class Run {
   }
 
   nextSpan(): string {
-    this.span += 1
-    return `model-call-${this.span}`
+    return `model-call-${uuidv7()}`
   }
 
   /**
@@ -269,7 +267,11 @@ export class Harness {
 
   /** ask pricelab what to do. Any error or a slow answer means allow */
   async check(customer: string, model: string): Promise<CheckResult> {
-    const open = (why: string): CheckResult => ({ decision: 'allow', model, losing: false, reason: why, failedOpen: true })
+    const open = (category: string, status?: number): CheckResult => {
+      const reason = status === undefined ? category : `${category} (HTTP ${status})`
+      this.warn(`check skipped: ${reason}`)
+      return { decision: 'allow', model, losing: false, reason, failedOpen: true }
+    }
     try {
       const res = await (this.o.fetch ?? fetch)(`${this.o.url}/api/harness/check`, {
         method: 'POST',
@@ -277,12 +279,12 @@ export class Harness {
         body: JSON.stringify({ customer, model }),
         signal: AbortSignal.timeout(this.o.checkTimeoutMs),
       })
-      if (!res.ok) return open(`pricelab answered ${res.status}`)
+      if (!res.ok) return open('http_failure', res.status)
       const d = (await res.json()) as CheckResult
-      if (!['allow', 'downgrade', 'cap'].includes(d?.decision) || typeof d.model !== 'string' || !d.model) return open('pricelab sent an answer the harness does not know')
+      if (!['allow', 'downgrade', 'cap'].includes(d?.decision) || typeof d.model !== 'string' || !d.model) return open('invalid_response')
       return d
-    } catch (e) {
-      return open(`no answer from pricelab (${(e as Error)?.name ?? 'error'})`)
+    } catch {
+      return open('check_failed')
     }
   }
 
@@ -290,7 +292,6 @@ export class Harness {
   async decide(customer: string, model: string): Promise<string> {
     if (!this.o.check) return model
     const d = await this.check(customer, model)
-    if (d.failedOpen) this.warn(`check skipped, calling ${model}: ${d.reason}`)
     if (d.decision === 'cap') throw new CapError(customer, model, d.reason)
     return d.decision === 'downgrade' ? d.model : model
   }
@@ -302,15 +303,15 @@ export class Harness {
       if (this.queue.length > this.o.maxQueue) {
         const drop = this.queue.length - this.o.maxQueue
         this.queue.splice(0, drop)
-        this.warn(`dropped ${drop} old records: pricelab is not taking them`)
+        this.warn(`queue: dropped ${drop} records (queue_full)`)
       }
       if (this.queue.length >= this.o.batchSize) void this.flush()
       else if (!this.timer) {
         this.timer = setTimeout(() => void this.flush(), this.o.flushMs)
         this.timer.unref?.()
       }
-    } catch (e) {
-      this.warn(`could not queue a record: ${(e as Error)?.message}`)
+    } catch {
+      this.warn('queue: dropped 1 records (queue_failed)')
     }
   }
 
@@ -330,9 +331,12 @@ export class Harness {
             body: batch.map((r) => JSON.stringify(r)).join('\n'),
             signal: AbortSignal.timeout(5000),
           })
-          if (!res.ok) this.warn(`dropped ${batch.length} records: pricelab answered ${res.status} ${(await res.text().catch(() => '')).slice(0, 200)}`)
-        } catch (e) {
-          this.warn(`dropped ${batch.length} records: ${(e as Error)?.message ?? 'send failed'}`)
+          if (!res.ok) {
+            this.warn(`send: dropped ${batch.length} records (http_failure, HTTP ${res.status})`)
+            void res.body?.cancel().catch(() => {})
+          }
+        } catch {
+          this.warn(`send: dropped ${batch.length} records (send_failed)`)
         }
       }
     })
@@ -371,8 +375,8 @@ export class Harness {
           cost: n(cost) === undefined ? undefined : { total_cost: cost, currency: 'USD' },
         }),
       )
-    } catch (e) {
-      this.warn(`could not build a record: ${(e as Error)?.message}`)
+    } catch {
+      this.warn('model call: dropped 1 records (record_failed)')
     }
   }
 
@@ -387,8 +391,8 @@ export class Harness {
         attribution: this.attribution(run),
         usage: { tool: { type: 'invocation', call_count: 1 } },
       })
-    } catch (e) {
-      this.warn(`could not build an outcome record: ${(e as Error)?.message}`)
+    } catch {
+      this.warn('run outcome: dropped 1 records (record_failed)')
     }
   }
 
@@ -410,7 +414,7 @@ export class Harness {
       if (want === model.modelId) return model
       const cheaper = opts.models?.[want]
       if (!cheaper) {
-        h.warn(`pricelab asked for ${want}, but no model was given for it in middleware({ models }); calling ${model.modelId}`)
+        h.warn('downgrade skipped: replacement_model_unconfigured')
         return model
       }
       return cheaper
@@ -423,7 +427,7 @@ export class Harness {
         const started = Date.now()
         const res = use === model ? await doGenerate() : await use.doGenerate(params)
         if (run) h.recordCall(run, { model: use.modelId, provider: use.provider }, res, started)
-        else h.warn(`no customer on a call to ${use.modelId}: pass providerOptions.pricelab.customer or use run.with()`)
+        else h.warn('model call: dropped 1 records (missing_customer)')
         return res
       },
       wrapStream: async ({ doStream, params, model }: any) => {
@@ -432,7 +436,7 @@ export class Harness {
         const started = Date.now()
         const out = use === model ? await doStream() : await use.doStream(params)
         if (!run) {
-          h.warn(`no customer on a call to ${use.modelId}: pass providerOptions.pricelab.customer or use run.with()`)
+          h.warn('model call: dropped 1 records (missing_customer)')
           return out
         }
         let finish: any
