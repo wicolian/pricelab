@@ -74,6 +74,29 @@ fn refuse_role(demo: bool) -> Response {
     refusal(StatusCode::FORBIDDEN, "forbidden_role", "Your role in this workspace cannot do this. Ask an owner or admin")
 }
 
+/// what a request presents. every route classifies through this one function, so a
+/// credential cannot be read one way by the gate and another way by a handler
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credential<'a> {
+    /// an invited member's token (plm_)
+    Member(&'a str),
+    /// a workspace api key: scopes, never a role
+    ApiKey(&'a str),
+    /// the server's PRICELAB_INGEST_TOKEN
+    Legacy,
+    /// no bearer this server knows: the browser session (cookie) or the server's own workspace
+    Session,
+}
+
+pub fn classify<'a>(app: &App, headers: &'a axum::http::HeaderMap) -> Credential<'a> {
+    match bearer(headers) {
+        Some(b) if members::looks_like_token(b) => Credential::Member(b),
+        Some(_) if is_legacy(app, headers) => Credential::Legacy,
+        Some(b) if crate::keys::looks_like_key(b) => Credential::ApiKey(b),
+        _ => Credential::Session,
+    }
+}
+
 pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request, next: Next) -> Response {
     let method = if req.method() == Method::HEAD { Method::GET } else { req.method().clone() };
     let Some(rule) = RULES.get(&(method, matched.as_str())).copied() else {
@@ -84,8 +107,9 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
         return next.run(req).await;
     }
     let headers = req.headers();
+    let credential = classify(&app, headers);
     // an invited member: workspace and role from the member record
-    if let Some(token) = bearer(headers).filter(|b| members::looks_like_token(b)) {
+    if let Credential::Member(token) = credential {
         let found = match app.gov.find_member(token).await {
             Ok(m) => m,
             Err(e) => {
@@ -107,8 +131,13 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
         return audited(&app, &caller, &matched, req, next).await;
     }
     // an api key on a route that takes keys: its scopes decide, in Access
-    if matches!(rule, Rule::Scoped(_)) && bearer(headers).is_some_and(crate::keys::looks_like_key) && !is_legacy(&app, headers) {
-        return next.run(req).await;
+    if let Credential::ApiKey(key) = credential {
+        if matches!(rule, Rule::Scoped(_)) {
+            return next.run(req).await;
+        }
+        // a key never stands in for a browser session: it has scopes, not a role
+        tracing::info!(target: "pricelab::roles", key = %crate::keys::shown_prefix(key), path = matched.as_str(), "api key refused on a browser route");
+        return refusal(StatusCode::FORBIDDEN, "key_not_allowed", "API keys work on the API routes only. Use the pricelab app for this");
     }
     // a browser session (or the server's own workspace)
     let id = cookie_ws(headers).unwrap_or_else(|| DEFAULT_WS.to_string());
