@@ -187,7 +187,7 @@ impl Stripe {
             let res = match res {
                 Ok(r) => r,
                 Err(e) if attempt < 4 => {
-                    tracing::warn!("stripe network error on {path}, retrying: {e}");
+                    tracing::warn!(target: "pricelab::stripe", "stripe network error on {path}, retrying: {e}");
                     tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
                     continue;
                 }
@@ -216,7 +216,7 @@ impl Stripe {
             let retryable = status == 429 || status >= 500 || should_retry == Some(true);
             if retryable && attempt < 6 {
                 let wait = 300 * 2u64.pow(attempt.min(5)) + (attempt as u64 * 37);
-                tracing::debug!("stripe {status} on {path}, retry in {wait}ms");
+                tracing::debug!(target: "pricelab::stripe", "stripe {status} on {path}, retry in {wait}ms");
                 tokio::time::sleep(Duration::from_millis(wait)).await;
                 continue;
             }

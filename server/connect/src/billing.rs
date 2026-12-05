@@ -8,7 +8,7 @@ use futures::{stream, StreamExt, TryStreamExt};
 use pricelab_core::connector::{BillingSource, BoxFuture};
 use pricelab_core::snapshot::{Customer, Meter, Month, Scope, Snapshot, Window, DAY, WINDOW};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn label(t: i64) -> String {
