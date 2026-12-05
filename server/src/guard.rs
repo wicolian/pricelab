@@ -159,9 +159,11 @@ pub async fn fixtures(st: &Stripe, candidates: &[(String, String, Option<String>
                     .set("customer", id)
                     .set("payment_method", "pm_card_createDispute")
                     .set("confirm", "true")
+                    // off session: an account that asks for 3d secure on card payments (india) still charges it
+                    .set("off_session", "true")
                     .set("automatic_payment_methods[enabled]", "true")
                     .set("automatic_payment_methods[allow_redirects]", "never")
-                    .set("description", "Extra tutor hours (demo: this charge is disputed)")
+                    .set("description", "Extra agent run pack (demo: this charge is disputed)")
                     .set("metadata[pricelab_fixture]", "dispute"),
             )
             .await?;

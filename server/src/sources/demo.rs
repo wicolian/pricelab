@@ -9,20 +9,20 @@ use crate::{db::Db, sync::Snapshot};
 use anyhow::Result;
 use std::collections::BTreeMap;
 
-const VOICE: &str = "tutorly_voice_minute";
-const SHARED_PROJECT: &str = "proj_demo_tutorly_voice";
+const AGENT: &str = "pipwick_agent_run";
+const SHARED_PROJECT: &str = "proj_demo_pipwick_agents";
 
 /// seeded cost events to provider cost lines, the way the providers would file them:
-/// chat and essays go through the gateway tagged with the stripe id; voice runs on
-/// one shared openai project, except the two biggest voice customers, who have their own
+/// completions, chat and reviews go through the gateway tagged with the stripe id; agent
+/// runs use one shared openai project, except the two biggest agent customers, who have their own
 pub fn lines(snap: &Snapshot, db: &Db) -> Result<Vec<CostLine>> {
     let from = snap.windows.first().map(|w| w.start).unwrap_or(0);
     let events = db.costs_raw(from)?;
-    let mut voice: BTreeMap<&str, i64> = BTreeMap::new();
-    for e in events.iter().filter(|e| e.feature == VOICE) {
-        *voice.entry(e.customer.as_str()).or_default() += e.cost_micros;
+    let mut agent: BTreeMap<&str, i64> = BTreeMap::new();
+    for e in events.iter().filter(|e| e.feature == AGENT) {
+        *agent.entry(e.customer.as_str()).or_default() += e.cost_micros;
     }
-    let mut top: Vec<(&str, i64)> = voice.into_iter().collect();
+    let mut top: Vec<(&str, i64)> = agent.into_iter().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let own: BTreeMap<&str, String> = top
         .iter()
@@ -33,14 +33,14 @@ pub fn lines(snap: &Snapshot, db: &Db) -> Result<Vec<CostLine>> {
     let mut out = vec![];
     for e in &events {
         let day = e.ts.div_euclid(DAY) * DAY;
-        let (provider, dims) = if e.feature == VOICE {
+        let (provider, dims) = if e.feature == AGENT {
             let dim = match own.get(e.customer.as_str()) {
                 Some(name) => Dim {
                     kind: DimKind::Project,
                     id: format!("proj_demo_{}", e.customer.trim_start_matches("cus_").to_lowercase()),
                     name: format!("{name} prod"),
                 },
-                None => Dim { kind: DimKind::Project, id: SHARED_PROJECT.into(), name: "tutorly-voice".into() },
+                None => Dim { kind: DimKind::Project, id: SHARED_PROJECT.into(), name: "pipwick-agents".into() },
             };
             (Provider::Openai, vec![dim])
         } else {
@@ -84,8 +84,8 @@ pub fn report(snap: &Snapshot, db: &Db, metronome: SourceView) -> Result<Report>
                 _ => vec!["project".into(), "API key".into()],
             };
             v.detail = match p {
-                Provider::VercelAiGateway => "Example data: tutor chat and essay grading, each request tagged with the Stripe customer id".into(),
-                _ => "Example data: voice tutoring on one shared project, two large customers on their own project".into(),
+                Provider::VercelAiGateway => "Example data: completions, chat and PR reviews, each request tagged with the Stripe customer id".into(),
+                _ => "Example data: agent runs on one shared project, two large customers on their own project".into(),
             };
         }
         views.push(v);

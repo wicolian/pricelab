@@ -159,7 +159,7 @@ export default function McpSheet({ onClose, toast }: { onClose: () => void; toas
               {s.demo ? (
                 <>
                   <CopyLine text={s.demo_url ?? ''} label="address" toast={toast} />
-                  <p className="mcp-hint">The public demo needs no key. Answers come from tutorly, a made-up tutoring app in a Stripe sandbox.</p>
+                  <p className="mcp-hint">The public demo needs no key. Answers come from pipwick, a made-up AI coding assistant in a Stripe sandbox.</p>
                 </>
               ) : fresh ? (
                 <div className="mcp-once" role="status">

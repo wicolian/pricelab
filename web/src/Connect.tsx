@@ -114,7 +114,7 @@ export default function Connect({ onClose }: { onClose: () => void }) {
         </div>
         <label className="check">
           <input type="checkbox" checked={demo} onChange={(e) => setDemo(e.target.checked)} />
-          <span>Only look at the tutorly demo data in this sandbox (customers tagged app=tutorly)</span>
+          <span>Only look at the pipwick demo data in this sandbox (customers tagged app=pipwick)</span>
         </label>
 
         {err && (

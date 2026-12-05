@@ -17,7 +17,7 @@ pub struct Plan {
     pub currency: String,
     /// month, year, one_time or custom
     pub period: String,
-    /// what one price buys: account, seat, student, learner
+    /// what one price buys: account, seat, developer, student, learner
     pub unit: String,
     pub included: Vec<String>,
     pub limits: Vec<String>,
@@ -117,7 +117,7 @@ const SYSTEM: &str = "you read a software company's public pricing page and copy
     copy, never invent: every field comes from the page text. price is the number the page prints for one period, \
     null when the page says contact sales or shows no number. currency is the iso code (usd, eur, gbp). \
     period is month, year, one_time or custom; a price printed per month but billed annually is a month price. unit is what one price buys, in one word: account, seat, user, \
-    student, learner, team, school. included and limits are short phrases copied from the page (at most 6 each). \
+    developer, student, learner, team, school. included and limits are short phrases copied from the page (at most 6 each). \
     overage is what happens past a limit, empty when the page says nothing. price_text is the price exactly as printed. \
     positioning is one sentence close to the page's own words about what it sells. target_customer is who the page addresses. \
     free_tier describes a free plan or trial, empty when there is none. name is the company or product name. \
@@ -283,7 +283,7 @@ pub fn parse(id: &str, url: &str, title: &str, text: &str) -> PageInfo {
         } else {
             "custom"
         };
-        let unit = ["seat", "user", "student", "learner", "teacher", "member"]
+        let unit = ["seat", "user", "developer", "student", "learner", "teacher", "member"]
             .into_iter()
             .find(|u| around.contains(&format!("per {u}")) || around.contains(&format!("/ {u}")) || around.contains(&format!("/{u}")))
             .unwrap_or("account");
@@ -345,14 +345,18 @@ const NOTE: &str = r#"<p class="fiction">Fictional company. This page is part of
 
 pub fn demo_pages() -> [DemoPage; 3] {
     [
-        DemoPage { slug: "tutorly", name: "tutorly", html: TUTORLY },
-        DemoPage { slug: "lumen", name: "Lumen Tutor", html: LUMEN },
-        DemoPage { slug: "brightpath", name: "Brightpath AI", html: BRIGHTPATH },
+        DemoPage { slug: "pipwick", name: "pipwick", html: PIPWICK },
+        DemoPage { slug: "larkhook", name: "Larkhook", html: LARKHOOK },
+        DemoPage { slug: "mossbyte", name: "Mossbyte", html: MOSSBYTE },
     ]
 }
 
 pub fn demo_html(slug: &str) -> Option<String> {
-    demo_pages().into_iter().find(|p| p.slug == slug).map(|p| p.html.replace("{{NOTE}}", NOTE).replace("{{STYLE}}", STYLE))
+    demo_pages().into_iter().find(|p| p.slug == slug).map(|p| render(p.html))
+}
+
+fn render(html: &str) -> String {
+    html.replace("{{NOTE}}", NOTE).replace("{{STYLE}}", STYLE)
 }
 
 pub fn demo_path(slug: &str) -> String {
@@ -370,37 +374,37 @@ main{max-width:1040px;margin:0 auto;padding:48px 20px 64px}h1{font-size:40px;lin
 ul{padding-left:18px;margin:0}li{margin:4px 0}.small{color:var(--soft);font-size:14px;margin-top:28px}
 </style>"#;
 
-const TUTORLY: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tutorly pricing</title>{{STYLE}}</head><body><main>
-<h1>Unlimited AI tutoring for every learner</h1>
-<p class="lead">For parents, tutoring teams and schools. One price, no meters, no surprise bills.</p>
+const PIPWICK: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>pipwick pricing</title>{{STYLE}}</head><body><main>
+<h1>An AI pair programmer for every engineer</h1>
+<p class="lead">For solo developers, startup teams and whole engineering orgs. One price, no meters, no surprise bills.</p>
 {{NOTE}}
 <div class="plans">
-<div class="plan"><h3>Solo</h3><p class="for">One learner at home</p><p class="price">$29</p><p class="per">per month</p><ul><li>Unlimited AI tutor sessions</li><li>Essay feedback</li><li>Voice tutoring</li></ul></div>
-<div class="plan"><h3>Team</h3><p class="for">Tutoring centres and small teams</p><p class="price">$49</p><p class="per">per seat per month</p><ul><li>Unlimited AI tutoring for every seat</li><li>Essay grading with rubrics</li><li>Voice tutoring</li><li>Shared lesson library</li></ul></div>
-<div class="plan"><h3>School</h3><p class="for">A whole school, every classroom</p><p class="price">$899</p><p class="per">per month</p><ul><li>Unlimited seats</li><li>Unlimited AI for classrooms</li><li>Essay grading and voice tutoring</li><li>Admin dashboard and rostering</li></ul></div>
+<div class="plan"><h3>Pro</h3><p class="for">One developer</p><p class="price">$20</p><p class="per">per month</p><ul><li>Unlimited code completions</li><li>Unlimited chat</li><li>Coding agents included</li></ul></div>
+<div class="plan"><h3>Team</h3><p class="for">Startups and product teams</p><p class="price">$40</p><p class="per">per seat per month</p><ul><li>Everything in Pro for every seat</li><li>Unlimited agent runs</li><li>AI review on every pull request</li><li>Shared rules and repo context</li></ul></div>
+<div class="plan"><h3>Business</h3><p class="for">A whole engineering org</p><p class="price">$1,900</p><p class="per">per month</p><ul><li>Unlimited seats</li><li>Unlimited AI for every engineer</li><li>Agents, chat and PR reviews</li><li>SSO and audit log</li></ul></div>
 </div>
 <p class="small">Free 14 day trial on every plan. Prices in US dollars.</p>
 </main></body></html>"#;
 
-const LUMEN: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumen Tutor pricing</title>{{STYLE}}</head><body><main>
-<h1>AI tutoring that schools can budget for</h1>
-<p class="lead">For districts and families who want a clear monthly number.</p>
+const LARKHOOK: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Larkhook pricing</title>{{STYLE}}</head><body><main>
+<h1>Coding agents your finance team can budget for</h1>
+<p class="lead">For teams who want a clear monthly number and a fair price for heavy use.</p>
 {{NOTE}}
 <div class="plans">
-<div class="plan"><h3>Family</h3><p class="for">Up to 3 learners</p><p class="price">$19</p><p class="per">per learner per month</p><ul><li>Up to 300 AI tutor sessions a month</li><li>Essay feedback</li><li>Extra sessions $0.05 each</li></ul></div>
-<div class="plan"><h3>Classroom</h3><p class="for">Teachers and tutoring centres</p><p class="price">$8</p><p class="per">per student per month</p><ul><li>Up to 60 AI tutor sessions per student a month</li><li>Essay grading</li><li>Extra sessions $0.04 each</li></ul></div>
-<div class="plan"><h3>District</h3><p class="for">Many schools</p><p class="price">$6</p><p class="per">per student per month, billed annually</p><ul><li>Pooled sessions across schools</li><li>Single sign on</li><li>Usage reports for every school</li></ul></div>
+<div class="plan"><h3>Hobby</h3><p class="for">Side projects</p><p class="price">$12</p><p class="per">per developer per month</p><ul><li>Up to 400 agent requests a month</li><li>Unlimited completions</li><li>Extra requests $0.05 each</li></ul></div>
+<div class="plan"><h3>Team</h3><p class="for">Product teams</p><p class="price">$30</p><p class="per">per seat per month</p><ul><li>Up to 500 agent requests per seat a month</li><li>PR reviews</li><li>Extra requests $0.04 each</li></ul></div>
+<div class="plan"><h3>Enterprise</h3><p class="for">Large engineering orgs</p><p class="price">$45</p><p class="per">per seat per month, billed annually</p><ul><li>Pooled requests across teams</li><li>Single sign on</li><li>Usage reports for every team</li></ul></div>
 </div>
 </main></body></html>"#;
 
-const BRIGHTPATH: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Brightpath AI pricing</title>{{STYLE}}</head><body><main>
-<h1>A study partner that never sleeps</h1>
-<p class="lead">For students and the schools that teach them.</p>
+const MOSSBYTE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mossbyte pricing</title>{{STYLE}}</head><body><main>
+<h1>A coding agent that never sleeps</h1>
+<p class="lead">For developers and the companies that hire them.</p>
 {{NOTE}}
 <div class="plans">
-<div class="plan"><h3>Starter</h3><p class="for">Try it out</p><p class="price">$0</p><p class="per">per month</p><ul><li>Up to 20 messages a day</li><li>Text tutoring only</li></ul></div>
-<div class="plan"><h3>Pro</h3><p class="for">One student</p><p class="price">$24</p><p class="per">per month</p><ul><li>Unlimited messages, fair use 1,500 a month</li><li>Voice tutoring</li><li>Essay feedback</li></ul></div>
-<div class="plan"><h3>Campus</h3><p class="for">Schools and colleges</p><p class="price">$1,200</p><p class="per">per month</p><ul><li>Up to 400 students</li><li>Up to 2,000 AI credits per student a month</li><li>Extra credits $0.01 each</li></ul></div>
+<div class="plan"><h3>Free</h3><p class="for">Try it out</p><p class="price">$0</p><p class="per">per month</p><ul><li>Up to 50 chat messages a day</li><li>Completions only, no agents</li></ul></div>
+<div class="plan"><h3>Pro</h3><p class="for">One developer</p><p class="price">$30</p><p class="per">per month</p><ul><li>Unlimited chat, fair use 2,000 requests a month</li><li>Background agents</li><li>PR reviews</li></ul></div>
+<div class="plan"><h3>Scale</h3><p class="for">Growing engineering teams</p><p class="price">$2,500</p><p class="per">per month</p><ul><li>Up to 100 developers</li><li>Up to 5,000 AI credits per developer a month</li><li>Extra credits $0.01 each</li></ul></div>
 </div>
 </main></body></html>"#;
 
@@ -428,9 +432,33 @@ pub async fn demo(ws: &str, cfg: &Config, public_url: &str) -> Result<Context> {
 mod tests {
     use super::*;
 
+    // the demo business before pipwick: kept here as parser fixtures
+    const TUTORLY: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tutorly pricing</title>{{STYLE}}</head><body><main>
+<h1>Unlimited AI tutoring for every learner</h1>
+<p class="lead">For parents, tutoring teams and schools. One price, no meters, no surprise bills.</p>
+{{NOTE}}
+<div class="plans">
+<div class="plan"><h3>Solo</h3><p class="for">One learner at home</p><p class="price">$29</p><p class="per">per month</p><ul><li>Unlimited AI tutor sessions</li><li>Essay feedback</li><li>Voice tutoring</li></ul></div>
+<div class="plan"><h3>Team</h3><p class="for">Tutoring centres and small teams</p><p class="price">$49</p><p class="per">per seat per month</p><ul><li>Unlimited AI tutoring for every seat</li><li>Essay grading with rubrics</li><li>Voice tutoring</li><li>Shared lesson library</li></ul></div>
+<div class="plan"><h3>School</h3><p class="for">A whole school, every classroom</p><p class="price">$899</p><p class="per">per month</p><ul><li>Unlimited seats</li><li>Unlimited AI for classrooms</li><li>Essay grading and voice tutoring</li><li>Admin dashboard and rostering</li></ul></div>
+</div>
+<p class="small">Free 14 day trial on every plan. Prices in US dollars.</p>
+</main></body></html>"#;
+
+    const LUMEN: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumen Tutor pricing</title>{{STYLE}}</head><body><main>
+<h1>AI tutoring that schools can budget for</h1>
+<p class="lead">For districts and families who want a clear monthly number.</p>
+{{NOTE}}
+<div class="plans">
+<div class="plan"><h3>Family</h3><p class="for">Up to 3 learners</p><p class="price">$19</p><p class="per">per learner per month</p><ul><li>Up to 300 AI tutor sessions a month</li><li>Essay feedback</li><li>Extra sessions $0.05 each</li></ul></div>
+<div class="plan"><h3>Classroom</h3><p class="for">Teachers and tutoring centres</p><p class="price">$8</p><p class="per">per student per month</p><ul><li>Up to 60 AI tutor sessions per student a month</li><li>Essay grading</li><li>Extra sessions $0.04 each</li></ul></div>
+<div class="plan"><h3>District</h3><p class="for">Many schools</p><p class="price">$6</p><p class="per">per student per month, billed annually</p><ul><li>Pooled sessions across schools</li><li>Single sign on</li><li>Usage reports for every school</li></ul></div>
+</div>
+</main></body></html>"#;
+
     #[test]
     fn the_parser_reads_the_demo_pages() {
-        let (title, text) = fetch::readable(&demo_html("tutorly").unwrap());
+        let (title, text) = fetch::readable(&render(TUTORLY));
         let mut p = parse("page", "u", &title, &text);
         verify(&mut p, &text);
         let names: Vec<&str> = p.plans.iter().map(|x| x.name.as_str()).collect();
@@ -441,7 +469,7 @@ mod tests {
         assert!(school.included.iter().any(|i| i == "Unlimited AI for classrooms"));
         assert_eq!(p.plans[1].unit, "seat");
         assert!(p.plans.iter().all(|x| x.verified));
-        let (title, text) = fetch::readable(&demo_html("lumen").unwrap());
+        let (title, text) = fetch::readable(&render(LUMEN));
         let l = parse("c1", "u", &title, &text);
         assert_eq!(l.plans[1].unit, "student");
         assert_eq!(l.plans[2].period, "month", "per student per month, billed annually is a monthly price");

@@ -207,7 +207,7 @@ pub fn call(d: &Data, name: &str, args: &Value) -> Option<Value> {
 pub fn instructions(demo: bool) -> String {
     let base = "pricelab checks whether each customer of an AI product pays more than the AI they use costs. Use these read-only tools to answer questions about margin, customers losing money, drafted pricing models and how they would have billed. Money values are in US dollars.";
     if demo {
-        format!("{base} This is the public demo: tutorly, a made-up AI tutoring app in a Stripe sandbox. Say so when you answer.")
+        format!("{base} This is the public demo: pipwick, a made-up AI coding assistant in a Stripe sandbox. Say so when you answer.")
     } else {
         base.to_string()
     }

@@ -26,7 +26,7 @@ const { text } = await generateText({
   model: "openai/gpt-6",
   prompt,
   providerOptions: {
-    gateway: { user: customer.stripeId, tags: ["feature:tutor"] },
+    gateway: { user: customer.stripeId, tags: ["feature:chat"] },
   },
 });
 "#,
@@ -46,7 +46,7 @@ const res = await openrouter.chat.completions.create({
 await fetch(`${PRICELAB_URL}/api/cost-events`, {
   method: "POST",
   headers: { "content-type": "application/json", authorization: `Bearer ${PRICELAB_INGEST_TOKEN}` },
-  body: JSON.stringify([{ id: res.id, customer: customer.stripeId, feature: "tutor", model: res.model,
+  body: JSON.stringify([{ id: res.id, customer: customer.stripeId, feature: "chat", model: res.model,
     cost_micros: Math.round(res.usage.cost * 1e6), ts: Math.floor(Date.now() / 1000) }]),
 });
 "#,
@@ -74,7 +74,7 @@ const res = await openai.responses.create({
   safety_identifier: customer.stripeId,
 });
 
-await reportCost(customer.stripeId, "tutor", res.model, res.usage); // POST /api/cost-events
+await reportCost(customer.stripeId, "agent_run", res.model, res.usage); // POST /api/cost-events
 "#,
             "The OpenAI usage API does not report the end user. Tag the call, and either send cost events or give large customers their own project.",
         ),
@@ -89,7 +89,7 @@ const msg = await anthropic.messages.create({
   metadata: { user_id: customer.stripeId },
 });
 
-await reportCost(customer.stripeId, "tutor", msg.model, msg.usage); // POST /api/cost-events
+await reportCost(customer.stripeId, "agent_run", msg.model, msg.usage); // POST /api/cost-events
 "#,
             "The cost API groups by workspace and key, not by user. Send cost events, or give large customers their own workspace.",
         ),
