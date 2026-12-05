@@ -138,7 +138,7 @@ curl -X POST localhost:8080/api/audr -H 'content-type: application/json' -d '{
 
 `attribution.account_id` is the Stripe customer id, `attribution.feature_id` (or `labels.feature`) the feature, `resource.name` the model, and `cost.total_cost` in USD the cost. pricelab is the sink the spec describes: a `record_id` it has seen is skipped, a record with `corrects` replaces the one it names, and records from several emitters with the same Stripe customer, `run.run_id` and `run.span_id` count as one operation. A record with no `attribution.environment` is not counted, as the spec says. pricelab has no token price table, so a record with no USD cost is stored but adds no cost. The configured ingest token is required and the demo is always read-only for AUDR.
 
-When a provider total and AUDR cover the same Stripe customer, provider, model and UTC day, margin adds only the provider cost that remains after subtracting the matching AUDR cost. The provider reports daily totals, so use the same provider and model identifiers when the two feeds describe the same calls.
+For margin, a collected bill supplies the spend for its Stripe customer, billing source and UTC day. AUDR keeps the call detail and supplies spend on days with no collected bill for that source. A recognized router emitter identifies the billing source, such as `@audr/openrouter` for a routed Anthropic model. Otherwise pricelab uses `resource.provider`. The existing priority for app cost events sent to `/api/cost-events` still applies.
 
 Or set a cost per unit for each meter on the **Connections** page.
 

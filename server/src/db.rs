@@ -100,43 +100,25 @@ impl Db {
         Ok(n)
     }
 
-    /// Keep legacy app precedence. Where AUDR matches a provider/model/day,
-    /// count the call detail plus the portion of the provider total it does
-    /// not cover. Provider rows outside matching coverage retain their cost.
+    /// Keep legacy app precedence. Count the collected bill for each customer,
+    /// billing source and UTC day it covers. AUDR contributes spend in the gaps.
     pub fn costs_between(&self, from: i64, to: i64) -> Result<Vec<CostRow>> {
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare(
-            "with audr as (
-               select * from audr_cost_events where ts >= ?1 and ts < ?2
-             ), coverage as (
-               select customer, provider, model, ts / 86400 as day, sum(cost_micros) as cost,
-                      sum(input_tokens + output_tokens) as tokens
-               from audr where provider != '' group by customer, provider, model, day
-             ), existing as (
+            "with existing as (
                select e.*, substr(id, 1, 4) = 'src:' as source,
-                      substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1) as provider
+                      substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1) as billing_source
                from cost_events e where ts >= ?1 and ts < ?2
                  and (substr(e.id, 1, 4) != 'src:' or not exists (
                    select 1 from cost_events a where a.customer = e.customer and substr(a.id, 1, 4) != 'src:'
                      and a.ts >= ?1 and a.ts < ?2 and a.ts / 86400 = e.ts / 86400))
-             ), overlap as (
-               select e.customer, e.feature, e.model, e.cost_micros, e.input_tokens + e.output_tokens as tokens,
-                      sum(e.cost_micros) over bucket - a.cost as balance,
-                      sum(e.input_tokens + e.output_tokens) over bucket - a.tokens as token_balance
-               from existing e join coverage a
-                 on e.source and a.customer = e.customer and a.provider = e.provider
-                 and a.model = e.model and a.day = e.ts / 86400
-               window bucket as (partition by a.customer, a.provider, a.model, a.day order by e.id)
              ), costs as (
-               select e.customer, e.feature, e.model, e.cost_micros, e.input_tokens + e.output_tokens as tokens
-               from existing e where not e.source or not exists (
-                 select 1 from coverage a where a.customer = e.customer and a.provider = e.provider
-                   and a.model = e.model and a.day = e.ts / 86400)
+               select customer, feature, model, cost_micros, input_tokens + output_tokens as tokens from existing
                union all
-               select customer, feature, model, cost_micros, input_tokens + output_tokens from audr
-               union all
-               select customer, feature, model, min(cost_micros, max(0, balance)), min(tokens, max(0, token_balance))
-               from overlap where min(cost_micros, max(0, balance)) > 0 or min(tokens, max(0, token_balance)) > 0
+               select a.customer, a.feature, a.model, a.cost_micros, a.input_tokens + a.output_tokens
+               from audr_cost_events a where a.ts >= ?1 and a.ts < ?2 and not exists (
+                 select 1 from existing e where e.source and e.customer = a.customer
+                   and e.billing_source = a.provider and e.ts / 86400 = a.ts / 86400)
              )
              select customer, feature, model, sum(cost_micros), sum(tokens), count(*)
              from costs group by customer, feature, model",
@@ -301,7 +283,7 @@ impl Db {
             tx.execute(
                 "insert into audr_records(record_id,corrects,component,merge_key,run_id,outcome,customer,feature,model,provider,input_tokens,output_tokens,cost_micros,ts,confirmed)
                  values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                params![r.record_id, r.corrects, r.component, r.merge_key, r.run_id, r.outcome, r.customer, r.feature, r.model, r.provider, r.input_tokens, r.output_tokens, r.cost_micros, r.ts, confirmed],
+                params![r.record_id, r.corrects, r.component, r.merge_key, r.run_id, r.outcome, r.customer, r.feature, r.model, r.billing_source, r.input_tokens, r.output_tokens, r.cost_micros, r.ts, confirmed],
             )?;
             if confirmed {
                 tx.execute(

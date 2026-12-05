@@ -4,6 +4,7 @@
 //! several emitters that share (run.run_id, run.span_id) so one operation
 //! is counted once.
 
+use crate::sources::Provider;
 use serde_json::Value;
 
 /// one record, checked and reduced to what pricelab stores
@@ -20,7 +21,7 @@ pub struct AudrRec {
     pub customer: String,
     pub feature: String,
     pub model: String,
-    pub provider: String,
+    pub billing_source: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
     /// the asserted cost in millionths of a usd. none when the record has no
@@ -86,6 +87,22 @@ fn count(v: &Value, path: &str) -> Result<i64, String> {
     }
 }
 
+fn billing_source<'a>(v: &'a Value, component: &str) -> &'a str {
+    // AUDR names the executing provider in resource.provider, which may differ from the biller.
+    let emitter = s(v, "emitter.name").unwrap_or("");
+    let name = emitter.strip_prefix("@audr/").unwrap_or(emitter);
+    match (component, name) {
+        ("router", "openrouter") => Provider::Openrouter.id(),
+        ("router", "gateway" | "vercel-ai-gateway" | "vercel_ai_gateway" | "@ai-sdk/gateway") => Provider::VercelAiGateway.id(),
+        ("router", "litellm") => Provider::Litellm.id(),
+        _ => match s(v, "resource.provider") {
+            Some("gateway" | "vercel-ai-gateway") => Provider::VercelAiGateway.id(),
+            Some(provider) => provider,
+            None => "",
+        },
+    }
+}
+
 /// check one record against the parts of the AUDR 1.x schema pricelab relies on
 pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
     if !v.is_object() {
@@ -121,11 +138,6 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
         return Err("timing.event_time must be within the last 400 days".into());
     }
     let model = need(v, "resource.name", 1, 200)?.to_string();
-    let provider = match s(v, "resource.provider") {
-        Some("gateway" | "vercel-ai-gateway") => "vercel_ai_gateway",
-        Some(provider) => provider,
-        None => "",
-    };
     let operation = need(v, "resource.operation", 1, 32)?;
     let kind = need(v, "resource.type", 1, 16)?;
     let is_model = match operation {
@@ -240,7 +252,7 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
         customer,
         feature,
         model,
-        provider: provider.to_string(),
+        billing_source: billing_source(v, component).to_string(),
         input_tokens,
         output_tokens,
         cost_micros,
@@ -321,7 +333,8 @@ mod tests {
     fn audr_preserves_partial_provider_spend_without_double_counting_full_coverage() {
         let now = chrono::Utc::now().timestamp();
         let db = Db::open(":memory:").unwrap();
-        let value = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.004, now);
+        let mut value = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now);
+        value["emitter"]["name"] = "@pricelab/harness".into();
         let r = keep(&value, now);
         let provider = |id: &str, model: &str, cost_micros| crate::db::CostEvent {
             id: format!("src:anthropic:{id}"),
@@ -341,10 +354,76 @@ mod tests {
         db.ingest_audr(&[r]).unwrap().unwrap();
         assert_eq!(total(), 15_000, "partial coverage should preserve provider spend");
 
-        let mut extra = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "router", 0.006, now);
+        let mut extra = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "harness", 0.006, now);
+        extra["emitter"]["name"] = "@pricelab/harness".into();
         extra["run"]["span_id"] = "model-call-2".into();
         db.ingest_audr(&[keep(&extra, now)]).unwrap().unwrap();
         assert_eq!(total(), 15_000, "full coverage should count each cost once");
+    }
+
+    #[test]
+    fn audr_billing_openrouter_and_collector_count_one_charge() {
+        let now = chrono::Utc::now().timestamp();
+        let db = Db::open(":memory:").unwrap();
+        let call = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.0084, now), now);
+        let day = call.ts / 86_400 * 86_400;
+        db.replace_source_costs("openrouter", day, now, &[crate::db::CostEvent {
+            id: format!("src:openrouter:{day}:fixture"),
+            customer: call.customer.clone(),
+            feature: "OpenRouter".into(),
+            model: call.model.clone(),
+            input_tokens: 2_000,
+            output_tokens: 300,
+            cost_micros: 8_400,
+            ts: day,
+        }]).unwrap();
+        db.ingest_audr(&[call]).unwrap().unwrap();
+
+        let spend: i64 = db.costs_between(day, now).unwrap().iter().map(|r| r.cost_micros).sum();
+        assert_eq!(spend, 8_400);
+        assert!(db.costs_raw(day).unwrap().iter().any(|event| event.feature == "ticket-triage" && event.cost_micros == 8_400));
+    }
+
+    #[test]
+    fn audr_billing_counts_independent_calls_without_a_collector() {
+        let now = chrono::Utc::now().timestamp();
+        let db = Db::open(":memory:").unwrap();
+        let first = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.0084, now);
+        let mut second = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "router", 0.0084, now);
+        second["run"]["span_id"] = "model-call-2".into();
+        db.ingest_audr(&[keep(&first, now), keep(&second, now)]).unwrap().unwrap();
+
+        let costs = db.costs_between(0, now).unwrap();
+        assert_eq!(costs.iter().map(|r| (r.events, r.cost_micros)).collect::<Vec<_>>(), vec![(2, 16_800)]);
+    }
+
+    #[test]
+    fn audr_billing_partial_rollout_keeps_the_collectors_entire_total() {
+        let now = chrono::Utc::now().timestamp();
+        let db = Db::open(":memory:").unwrap();
+        let mut value = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now);
+        value["emitter"]["name"] = "@pricelab/harness".into();
+        let call = keep(&value, now);
+        let day = call.ts / 86_400 * 86_400;
+        let collector_event = |key: &str, model: &str, cost_micros| crate::db::CostEvent {
+            id: format!("src:anthropic:{day}:{key}"),
+            customer: call.customer.clone(),
+            feature: "Anthropic".into(),
+            model: model.into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_micros,
+            ts: day,
+        };
+        db.replace_source_costs("anthropic", day, now, &[
+            collector_event("covered", "anthropic/claude-sonnet-4-20250514", 10_000),
+            collector_event("other", "another-model", 5_000),
+        ]).unwrap();
+        db.ingest_audr(&[call]).unwrap().unwrap();
+
+        let costs = db.costs_between(day, now).unwrap();
+        assert_eq!(costs.iter().map(|r| (r.model.as_str(), r.cost_micros)).collect::<Vec<_>>(),
+            vec![("another-model", 5_000), ("anthropic/claude-sonnet-4-20250514", 10_000)]);
     }
 
     #[test]
