@@ -150,8 +150,8 @@ export default function GettingStarted({
   const [ways, setWays] = useState(false)
   const seen = useSeen(path)
   if (!state) return null
-  // the home page always shows the path; the sidebar copy steps aside there
-  if (!home && (hidden || path === '/')) return null
+  // one place on every page: the sidebar. it never jumps into the page and back
+  if (!home && hidden) return null
   const done = STEPS.map((s) => s.done(state, seen))
   const count = done.filter(Boolean).length
   const next = done.indexOf(false)
