@@ -3622,7 +3622,7 @@
         "properties": {
           "kind": {
             "type": "string",
-            "description": "fixed, usage, credits, cap, true_up, minimum, commit_funding or commit_drawdown."
+            "description": "`fixed`, `usage`, `credits`, `cap`, `true_up`, `minimum`, `commit_funding` or `commit_drawdown`."
           },
           "charge": {
             "type": "string"

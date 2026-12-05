@@ -1,4 +1,4 @@
-//! OpenAPI projections for engine types that live outside the HTTP crate.
+//! Schema projections for engine types that live outside the HTTP crate.
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
@@ -93,7 +93,7 @@ struct Invoice {
 
 #[derive(ToSchema)]
 struct Line {
-    /// fixed, usage, credits, cap, true_up, minimum, commit_funding or commit_drawdown.
+    /// `fixed`, `usage`, `credits`, `cap`, `true_up`, `minimum`, `commit_funding` or `commit_drawdown`.
     kind: String,
     charge: String,
     label: String,
