@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { api, ApiError, type Proposals, type Replay as ReplayT } from '../api'
 import { useApp } from '../App'
 import { Count, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, SubNav, usd, usdK, useLoad, usePoll } from '../ui'
+import { ModelMargins } from '../charts'
 
 const sum = (v: number[] = []) => v.reduce((a, b) => a + b, 0)
 const ZERO = new Set(['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'])
@@ -196,49 +197,26 @@ export default function Replay() {
             )}
           </div>
         )}
-        <div className="seg" role="group" aria-label="Model" style={{ marginBottom: 24 }}>
-          {r.results.map((m) => (
-            <button key={m.id} className={m.id === model ? 'on' : ''} onClick={() => setPick(m.id)}>
-              {m.name}
-            </button>
-          ))}
-        </div>
-
         {best && (
-          <div className="card pad" key={best.id} style={{ animation: 'rise var(--slow) var(--ease-out) both' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24 }}>
+          <div className="card pad" key="models">
+            <ModelMargins
+              picked={model}
+              onPick={setPick}
+              rows={[
+                { id: 'current', name: 'Today', margin: base.margin_pct, losing: base.loss_customers, current: true },
+                ...r.results.map((m) => ({ id: m.id, name: m.name, margin: m.margin_pct, losing: m.loss_customers })),
+              ]}
+            />
+            <p className="replay-note">
+              <b>{best.name}</b> takes margin from {pct(base.margin_pct)} to {pct(best.margin_pct)} and customers losing you money from {base.loss_customers} to{' '}
+              {best.loss_customers}. {best.same} of {best.same + best.pay_more + best.pay_less} bills stay the same, {best.pay_more} go up
+              {best.pay_less ? `, ${best.pay_less} go down` : ''}.
+            </p>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 14 }}>
               <Logo kind="stripe" sm />
               <span className="sub">
-                {r.stripe_previews} invoice previews in {(r.took_ms / 1000).toFixed(0)}s. Every number below is Stripe's math on real usage.
+                Priced by Stripe: {r.stripe_previews.toLocaleString('en-US')} invoice previews on real usage, in {(r.took_ms / 1000).toFixed(0)}s. Nothing was charged.
               </span>
-            </div>
-            <div className="replay-figs">
-              <div>
-                <div className="sub">Gross margin, same 90 days</div>
-                <div className="big-delta" style={{ marginTop: 8 }}>
-                  <span className="loss-t">{pct(base.margin_pct)}</span>
-                  <span className="arrow">to</span>
-                  <span className="gain-t">
-                    <Count value={best.margin_pct} format={(v) => pct(v)} />
-                  </span>
-                </div>
-              </div>
-              <div>
-                <div className="sub">Customers losing you money</div>
-                <div className="big-delta" style={{ marginTop: 8 }}>
-                  {base.loss_customers} <span className="arrow">to</span> <Count value={best.loss_customers} format={(v) => String(Math.round(v))} />
-                </div>
-              </div>
-              <div>
-                <div className="sub">Bills that stay the same</div>
-                <div className="big-delta" style={{ marginTop: 8 }}>
-                  <Count value={best.same} format={(v) => String(Math.round(v))} />
-                  <span className="faint" style={{ fontSize: 22, fontWeight: 400 }}>of {best.same + best.pay_more + best.pay_less}</span>
-                </div>
-                <div className="sub" style={{ marginTop: 6 }}>
-                  {best.pay_more} pay more, {best.pay_less} pay less
-                </div>
-              </div>
             </div>
           </div>
         )}
@@ -248,17 +226,13 @@ export default function Replay() {
             <div>
               <h2>Customer by customer</h2>
               <p>
-                Biggest change first, priced by Stripe invoice previews.
-                {(() => {
-                  const cs = new Set(rows.map((x) => x.country).filter(Boolean))
-                  const cur = new Set(rows.map((x) => (x.currency || 'usd').toLowerCase()))
-                  return cs.size > 1 ? ` ${rows.length} customers in ${cs.size} countries, billed in ${cur.size} ${cur.size === 1 ? 'currency' : 'currencies'}.` : ''
-                })()}
-                {rows.some((x) => x.currency && x.currency !== 'usd') && ' Customers who pay in another currency are replayed in it, at the local price pricelab suggests; totals above count them in dollars at Stripe\'s rate.'}
+                Biggest change first. <b>Would pay</b> is the full new price on their real usage, so a heavy user on a small plan can show a rise
+                above 1,000%. The switch never charges that at once: no first bill goes up more than 50%, and a customer who would is held for you to handle.
+                {rows.some((x) => x.currency && x.currency !== 'usd') && ' Customers who pay in another currency are shown in it; totals above count them in dollars.'}
               </p>
             </div>
           </div>
-          <div className="card table-wrap">
+          <div className={'card table-wrap' + (rows.length > 8 ? ' scrolls' : '')}>
             <table className="ledger">
               <thead>
                 <tr>
@@ -276,18 +250,16 @@ export default function Replay() {
                     <td className="name">
                       {row.name}
                       <span className="meta">
-                        {row.plan}
-                        {(row.country || row.currency) && (
-                          <span className="where">
-                            {row.country ? `${flag(row.country)} ${row.country}` : ''}
-                            {row.country && row.currency ? ', ' : ''}
-                            {(row.currency || 'usd').toUpperCase()}
-                          </span>
-                        )}
+                        {row.plan ? row.plan.charAt(0).toUpperCase() + row.plan.slice(1) : ''}
+                        {row.country ? `, ${flag(row.country)} ${row.country}` : ''}
+                        {row.currency && row.currency.toLowerCase() !== 'usd' ? `, ${row.currency.toUpperCase()}` : ''}
                       </span>
                     </td>
                     <td className="r num">{money(row.actual, row.currency)}</td>
-                    <td className="r num">{money(row.next, row.currency)}</td>
+                    <td className="r num">
+                      {money(row.next, row.currency)}
+                      {row.change > 50 && <span className="num-cap">above the 50% step</span>}
+                    </td>
                     <td className={'r num hide-sm ' + (row.change < -2 ? 'gain-t' : row.change > 2 ? '' : 'muted')}>{pct(row.change, true)}</td>
                     <td className={'r num hide-sm ' + (row.before < 0 ? 'loss-t' : '')}>{pct(row.before)}</td>
                     <td className={'r num ' + (row.after < 0 ? 'loss-t' : row.after > 55 ? 'gain-t' : '')}>{pct(row.after)}</td>

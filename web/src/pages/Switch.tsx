@@ -3,7 +3,7 @@ import { api, ApiError, type AnalysisResponse, type AuthStatus, type Proposals, 
 import { useApp } from '../App'
 import { ArrowRightLeft, Check, ClipboardCheck, ExternalLink, Info, Lock, Mail, ShieldCheck } from 'lucide-react'
 import EmailsSheet from '../Emails'
-import { Count, day, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
+import { Count, day, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, plainReason, Skeleton, Spin, SubNav, usd, useLoad, usePoll } from '../ui'
 import Code from '../Code'
 
 const count = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
@@ -408,14 +408,14 @@ export default function Switch() {
                   </dd>
                   <dt>The Stripe fact</dt>
                   <dd>
-                    {last.detail}.{last.fact && <> <code>{last.fact}</code></>}
+                    {plainReason(last.detail)}.
                   </dd>
                   <dt>The answer</dt>
                   <dd>{refused ?? 'Refused by the server and logged below.'}</dd>
                 </dl>
               ) : (
                 <p className="muted" style={{ margin: '8px 0 0' }}>
-                  {blocked!.name} is locked. {blocked!.guard!.detail}. Press the button and the server checks Stripe again, then refuses.
+                  {blocked!.name} is locked. {plainReason(blocked!.guard!.detail)}. Press the button and the server checks Stripe again, then refuses.
                 </p>
               )}
               <p className="why-lock">
@@ -470,7 +470,7 @@ export default function Switch() {
                         <span className="tag loss">
                           <Lock size={11} strokeWidth={2} aria-hidden /> {RULE_NAME[x.guard.rule] ?? 'Blocked'}
                         </span>
-                        <span>{x.guard.detail}.</span>
+                        <span>{plainReason(x.guard.detail)}.</span>
                         <button
                           className="btn plain small"
                           disabled={trying === x.id}
@@ -488,7 +488,7 @@ export default function Switch() {
                       <span className="hold">
                         <span className="tag warn">Held</span>
                         <span>
-                          {x.hold.summary}
+                          {plainReason(x.hold.summary)}
                           {x.hold.until ? ` Until ${x.hold.until}.` : ''} Per{' '}
                           {x.hold.link ? (
                             <a className="link" href={x.hold.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
@@ -497,7 +497,7 @@ export default function Switch() {
                           ) : (
                             `#${x.hold.channel}`
                           )}
-                          {x.hold.fictional ? ' (fictional example)' : ''}.
+                          {x.hold.fictional ? ' (a made-up example)' : ''}.
                         </span>
                       </span>
                     )}
@@ -544,7 +544,7 @@ export default function Switch() {
                       <td>
                         <span className="tag loss">{RULE_NAME[g.rule] ?? g.rule}</span>
                       </td>
-                      <td className="muted">{g.detail}</td>
+                      <td className="muted">{plainReason(g.detail)}</td>
                       <td className="r muted">{new Date(g.at * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</td>
                     </tr>
                   ))}
@@ -566,8 +566,9 @@ export default function Switch() {
               {picked.length ? `${count(picked.length, 'customer')} to ${modelObj ? modelObj.name.charAt(0).toLowerCase() + modelObj.name.slice(1) : ''}` : 'Pick at least one customer'}
             </div>
             <div className="sub">
-              Stripe gets {count(tiers.length, 'product')}, {count(prices, 'price')}{m === 'credits' ? ', 1 meter' : ''}, {count(picked.length, 'schedule')}
-              {ramps ? `, ${count(ramps, 'credit grant')}` : ''}, 1 test clock{state?.metronome ? '. Metronome gets a rate card.' : '.'}
+              {picked.length
+                ? `Stripe gets ${count(tiers.length, 'product')}, ${count(prices, 'price')}${m === 'credits' ? ', 1 meter' : ''}, ${count(picked.length, 'schedule')}${ramps ? `, ${count(ramps, 'credit grant')}` : ''}.`
+                : 'Tick customers in the table, or press Losing money.'}
             </div>
           </div>
           <div className="action-bar-btns">

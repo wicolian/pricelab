@@ -18,7 +18,9 @@ export const unitPrice = (cents: number) => {
   const t = (cents / 100).toFixed(4).replace(/0+$/, '')
   return '$' + (t.split('.')[1].length < 2 ? (cents / 100).toFixed(2) : t)
 }
-export const pct = (p: number, signed = false) => `${signed && p > 0 ? '+' : ''}${p.toFixed(1)}%`
+// 100% and up reads as a whole number with a thousands comma (+1,553%), under 100 keeps one decimal
+export const pct = (p: number, signed = false) =>
+  `${signed && p > 0 ? '+' : ''}${Math.abs(p) >= 100 ? Math.round(p).toLocaleString('en-US') : p.toFixed(1)}%`
 export const n = (v: number) => Math.round(v).toLocaleString('en-US')
 export const day = (t: number) => new Date(t * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 export const ago = (t: number) => {
@@ -299,3 +301,16 @@ export function MenuItem({ icon: Icon, children, onClick, disabled }: { icon?: L
     </button>
   )
 }
+
+/** "1 customer", "7 customers" */
+export const plural = (k: number, word: string, many = word + 's') => `${k.toLocaleString('en-US')} ${k === 1 ? word : many}`
+
+/** a refusal or hold reason from the server, in words a person reads: no raw stripe ids, no "is needs response" */
+export const plainReason = (t: string) =>
+  t
+    .replace(/\s*\b(?:du|in|cus|sub|sub_sched|pi|ch|price|prod|cs|evt)_[A-Za-z0-9]{6,}\b/g, '')
+    .replace(/\s*\b[A-Z0-9]{6,}-\d{3,}\b/g, '')
+    .replace(/\bis needs response\b/g, 'needs a response')
+    .replace(/\bis needs_response\b/g, 'needs a response')
+    .replace(/\s{2,}/g, ' ')
+    .trim()

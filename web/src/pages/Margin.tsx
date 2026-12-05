@@ -4,7 +4,8 @@ import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
 import AlertSheet from '../Alert'
 import McpSheet from '../Mcp'
-import { ago, Count, DemoLock, Empty, ErrorBox, flag, Fold, Logo, MarginBar, MenuItem, More, pct, Skeleton, Spin, SubNav, unitPrice, usd, usdK, useLoad } from '../ui'
+import { ago, Count, DemoLock, Empty, ErrorBox, flag, Fold, Logo, MarginBar, MenuItem, More, pct, plural, Skeleton, Spin, SubNav, unitPrice, usd, usdK, useLoad } from '../ui'
+import { MonthBars } from '../charts'
 
 /** lower-case the first word for use mid-sentence, but keep acronyms like AI */
 const lowerFirst = (t: string) => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t)
@@ -51,7 +52,6 @@ export default function Margin() {
       filter === 'loss' ? c.loss : filter === 'failed' ? c.failed_payment : filter === 'week' ? c.week_cost_cents > c.week_revenue_cents : true,
     )
   }, [a, filter])
-  const scale = useMemo(() => Math.max(1, ...(a?.customers ?? []).map((c) => Math.max(c.billed_cents, c.cost_cents))), [a])
 
   const nav = (
     <SubNav title="Margin">
@@ -169,11 +169,11 @@ export default function Margin() {
           <div className="tile hero">
             <div>
               <h2>
-                {lossCount} customers cost more in AI than they pay.
+                {plural(lossCount, 'customer')} {lossCount === 1 ? 'costs' : 'cost'} more in AI than {lossCount === 1 ? 'it pays' : 'they pay'}.
               </h2>
               <p>
-                <span className="loss-t">{usd(a.alarm.leak_per_month_cents, 0)} a month</span> leaks out. Most of it is{' '}
-                {lowerFirst(a.by_feature[0]?.name ?? '')}.
+                <span className="loss-t">{usd(a.alarm.leak_per_month_cents, 0)} a month</span> leaks out.
+                {a.by_feature[0]?.name ? ` Most of it is ${lowerFirst(a.by_feature[0].name)}.` : ''}
               </p>
             </div>
             <button className="btn primary big on-tile" onClick={() => go('/models')}>
@@ -214,6 +214,12 @@ export default function Margin() {
           </div>
         </div>
 
+        {a.windows?.length > 1 && (a.billed_by_window?.length ?? 0) === a.windows.length && (
+          <div className="card pad" style={{ marginTop: 24 }}>
+            <MonthBars labels={a.windows.map((w) => w.label)} billed={a.billed_by_window} cost={a.cost_by_window ?? []} />
+          </div>
+        )}
+
         <div className="section">
           <div className="section-h">
             <div>
@@ -234,7 +240,7 @@ export default function Margin() {
               ))}
             </div>
           </div>
-          <div className="card table-wrap">
+          <div className={'card table-wrap' + (rows.length > 8 ? ' scrolls' : '')}>
             <table className="ledger">
               <thead>
                 <tr>
@@ -274,7 +280,7 @@ export default function Margin() {
                       <td className="r num">{usd(c.billed_cents, 0)}</td>
                       <td className="r num muted hide-sm">{usd(c.cost_cents, 0)}</td>
                       <td className="hide-sm">
-                        <MarginBar paid={c.billed_cents} cost={c.cost_cents} scale={scale} />
+                        <MarginBar paid={c.billed_cents} cost={c.cost_cents} scale={Math.max(1, c.billed_cents, c.cost_cents)} />
                       </td>
                       <td className={'r num ' + (c.loss ? 'loss-t' : c.margin_pct > 60 ? 'gain-t' : '')}>{c.billed_cents === 0 ? 'Free' : pct(c.margin_pct)}</td>
                       <td className="hide-sm">
