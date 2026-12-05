@@ -1,0 +1,139 @@
+//! properties of the pricing math that must hold for any numbers, not just the fixtures.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use pricelab_pricing::fixtures::{day, usage};
+use pricelab_pricing::{
+    Charge, OverTime, Plan, Price, Qty, Rate, Rounding, Source, TenantAggregation, Tier, TierMode,
+    UnitDef, UnitRounding, Usage, price_window,
+};
+use proptest::prelude::*;
+
+fn plan(source: Source, price: Price) -> Plan {
+    Plan {
+        id: "p".into(),
+        name: "p".into(),
+        currency: "usd".into(),
+        units: vec![UnitDef {
+            id: "u".into(),
+            name: "unit".into(),
+            source,
+            over_time: OverTime::Sum,
+            about: String::new(),
+        }],
+        charges: vec![Charge {
+            id: "c".into(),
+            label: "c".into(),
+            unit: Some("u".into()),
+            price,
+            included: None,
+            cap: None,
+            per_tenant: false,
+        }],
+    }
+}
+
+fn bill(p: &Plan, u: &[Usage]) -> i64 {
+    price_window(p, u, day(2026, 1, 1), day(2026, 2, 1), Rounding::HalfUp)
+        .unwrap()
+        .total
+}
+
+fn meter() -> Source {
+    Source::Meter { meter: "m".into() }
+}
+
+fn tiers() -> impl Strategy<Value = Vec<Tier>> {
+    (
+        prop::collection::vec((1_i64..50_000, 0_i64..5_000_000), 1..4),
+        0_i64..5_000_000,
+    )
+        .prop_map(|(steps, top)| {
+            let mut edge = 0;
+            let mut t: Vec<Tier> = steps
+                .into_iter()
+                .map(|(w, r)| {
+                    edge += w;
+                    Tier {
+                        up_to: Some(Qty::units(edge)),
+                        rate: Rate(r),
+                        flat: 0,
+                    }
+                })
+                .collect();
+            t.push(Tier {
+                up_to: None,
+                rate: Rate(top),
+                flat: 0,
+            });
+            t
+        })
+}
+
+proptest! {
+    // a derived unit billed on exact units is raw x rate / per, rounded once: worked out here without the engine
+    #[test]
+    fn exact_derived_units_bill_raw_times_rate_over_per(raw in 0_i64..2_000_000_000, per in 1_i64..100_000, rate in 0_i64..10_000_000_000) {
+        let p = plan(Source::Derived { meter: "m".into(), per, rounding: UnitRounding::Exact, tenants: TenantAggregation::RollUp, decimals: 6 }, Price::PerUnit { rate: Rate(rate) });
+        let got = bill(&p, &[usage(day(2026, 1, 5), "m", "", raw)]);
+        // units to a millionth, half up; then cents, half up
+        let units = (i128::from(raw) * 1_000_000 * 2 + i128::from(per)) / (2 * i128::from(per));
+        let want = (units * i128::from(rate) * 2 + 1_000_000_000_000) / 2_000_000_000_000;
+        prop_assert_eq!(i128::from(got), want);
+    }
+
+    // splitting a month's usage over more records never changes the bill
+    #[test]
+    fn splitting_usage_across_days_does_not_change_the_bill(parts in prop::collection::vec(0_i64..1_000_000, 1..20), tiers in tiers()) {
+        let p = plan(meter(), Price::Tiered { mode: TierMode::Graduated, tiers, select_by: None });
+        let total: i64 = parts.iter().sum();
+        let one = bill(&p, &[usage(day(2026, 1, 3), "m", "", total)]);
+        let many: Vec<Usage> = parts.iter().enumerate().map(|(i, q)| usage(day(2026, 1, 1 + u32::try_from(i).unwrap()), "m", "", *q)).collect();
+        prop_assert_eq!(one, bill(&p, &many));
+    }
+
+    // graduated tiers never bill less for more units
+    #[test]
+    fn graduated_tiers_never_bill_less_for_more(q in 0_i64..200_000, extra in 0_i64..50_000, tiers in tiers()) {
+        let p = plan(meter(), Price::Tiered { mode: TierMode::Graduated, tiers, select_by: None });
+        let a = bill(&p, &[usage(day(2026, 1, 3), "m", "", q)]);
+        let b = bill(&p, &[usage(day(2026, 1, 3), "m", "", q + extra)]);
+        prop_assert!(b >= a);
+    }
+
+    // volume tiers bill every unit at one tier's rate, so the bill is units x some tier rate
+    #[test]
+    fn volume_tiers_bill_every_unit_at_one_rate(q in 1_i64..200_000, tiers in tiers()) {
+        let p = plan(meter(), Price::Tiered { mode: TierMode::Volume, tiers: tiers.clone(), select_by: None });
+        let got = i128::from(bill(&p, &[usage(day(2026, 1, 3), "m", "", q)]));
+        let candidates: Vec<i128> = tiers.iter().map(|t| (i128::from(q) * i128::from(t.rate.0) * 2 + 1_000_000) / 2_000_000).collect();
+        prop_assert!(candidates.contains(&got), "{} not in {:?}", got, candidates);
+    }
+
+    // a discount never raises a price, and 0% changes nothing
+    #[test]
+    fn a_discount_never_raises_the_bill(q in 0_i64..1_000_000, rate in 0_i64..1_000_000_000, bps in 0_u32..=10_000) {
+        let full = plan(meter(), Price::PerUnit { rate: Rate(rate) });
+        let off = plan(meter(), Price::PerUnit { rate: Rate(rate) }.less_bps(bps));
+        let u = [usage(day(2026, 1, 3), "m", "", q)];
+        prop_assert!(bill(&off, &u) <= bill(&full, &u));
+        prop_assert_eq!(bill(&plan(meter(), Price::PerUnit { rate: Rate(rate) }.less_bps(0)), &u), bill(&full, &u));
+    }
+
+    // an allowance takes exactly its units off the top of a per unit price
+    #[test]
+    fn an_allowance_bills_only_the_units_past_it(q in 0_i64..1_000_000, free in 0_i64..1_000_000, rate in 0_i64..1_000_000_000) {
+        let mut p = plan(meter(), Price::PerUnit { rate: Rate(rate) });
+        p.charges[0].included = Some(pricelab_pricing::Allowance { units: Qty::units(free), per: pricelab_pricing::AllowancePer::Period, times: None });
+        let with = bill(&p, &[usage(day(2026, 1, 3), "m", "", q)]);
+        let without = bill(&plan(meter(), Price::PerUnit { rate: Rate(rate) }), &[usage(day(2026, 1, 3), "m", "", (q - free).max(0))]);
+        prop_assert_eq!(with, without);
+    }
+
+    // json in, json out: any per unit rate survives a round trip as text
+    #[test]
+    fn rates_and_quantities_survive_json(rate in any::<i64>(), q in any::<i64>()) {
+        let r: Rate = serde_json::from_str(&serde_json::to_string(&Rate(rate)).unwrap()).unwrap();
+        let back: Qty = serde_json::from_str(&serde_json::to_string(&Qty(q)).unwrap()).unwrap();
+        prop_assert_eq!((r, back), (Rate(rate), Qty(q)));
+    }
+}

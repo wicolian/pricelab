@@ -1,0 +1,157 @@
+{
+  "billed_through": "2026-05-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "customer": "Lumen Parcel",
+    "id": "fixture-3-volume",
+    "list": {
+      "charges": [
+        {
+          "id": "api",
+          "label": "API calls",
+          "price": {
+            "kind": "tiered",
+            "mode": "volume",
+            "tiers": [
+              {
+                "flat": 0,
+                "rate": "0.01",
+                "up_to": "10000"
+              },
+              {
+                "flat": 0,
+                "rate": "0.008",
+                "up_to": "100000"
+              },
+              {
+                "flat": 0,
+                "rate": "0.006"
+              }
+            ]
+          },
+          "unit": "call"
+        }
+      ],
+      "currency": "usd",
+      "id": "api",
+      "name": "API",
+      "units": [
+        {
+          "id": "call",
+          "name": "call",
+          "over_time": "sum",
+          "source": {
+            "kind": "meter",
+            "meter": "calls"
+          }
+        }
+      ]
+    },
+    "start": "2026-01-01"
+  },
+  "statement": {
+    "contract": "fixture-3-volume",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-02-01",
+        "lines": [
+          {
+            "amount": 10000,
+            "charge": "api",
+            "end": "2026-02-01",
+            "how": "10,000 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $100.00",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "10000",
+            "start": "2026-01-01"
+          }
+        ],
+        "total": 10000
+      },
+      {
+        "issued_on": "2026-03-01",
+        "lines": [
+          {
+            "amount": 8001,
+            "charge": "api",
+            "end": "2026-03-01",
+            "how": "10,001 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $80.01",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "10001",
+            "start": "2026-02-01"
+          }
+        ],
+        "total": 8001
+      },
+      {
+        "issued_on": "2026-04-01",
+        "lines": [
+          {
+            "amount": 150000,
+            "charge": "api",
+            "end": "2026-04-01",
+            "how": "250,000 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $1,500.00",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "250000",
+            "start": "2026-03-01"
+          }
+        ],
+        "total": 150000
+      },
+      {
+        "issued_on": "2026-05-01",
+        "lines": [
+          {
+            "amount": 0,
+            "charge": "api",
+            "end": "2026-05-01",
+            "how": "0 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $0.00",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "0",
+            "start": "2026-04-01"
+          }
+        ],
+        "total": 0
+      }
+    ],
+    "total": 168001
+  },
+  "usage": [
+    {
+      "day": "2026-01-05",
+      "meter": "calls",
+      "quantity": 10000
+    },
+    {
+      "day": "2026-02-05",
+      "meter": "calls",
+      "quantity": 10001
+    },
+    {
+      "day": "2026-03-05",
+      "meter": "calls",
+      "quantity": 250000
+    }
+  ],
+  "words": [
+    "Lumen Parcel is on API from 2026-01-01, running until cancelled.",
+    "1 call = 1 calls event.",
+    "List price, API calls: volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) per call.",
+    "Billed monthly on calendar periods (from the 1st), in arrears, on actual usage at period end.",
+    "No minimum: they pay only for what they use.",
+    "Invoice of 2026-02-01: API calls, 2026-01-01 to 2026-01-31: 10,000 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $100.00. Total $100.00.",
+    "Invoice of 2026-03-01: API calls, 2026-02-01 to 2026-02-28: 10,001 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $80.01. Total $80.01.",
+    "Invoice of 2026-04-01: API calls, 2026-03-01 to 2026-03-31: 250,000 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $1,500.00. Total $1,500.00.",
+    "Invoice of 2026-05-01: API calls, 2026-04-01 to 2026-04-30: 0 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $0.00. Total $0.00.",
+    "All invoices: $1,680.01."
+  ]
+}
