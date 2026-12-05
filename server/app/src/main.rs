@@ -49,6 +49,11 @@ use tower_http::services::{ServeDir, ServeFile};
 #[tokio::main]
 async fn main() -> Result<()> {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
+    // the /v1 OpenAPI document, the same bytes GET /v1/openapi.json serves
+    if cmd == "openapi" {
+        print!("{}", api::v1::openapi::spec_json());
+        return Ok(());
+    }
     // init runs in the person's own project: read only that folder's .env
     if cmd != "init" {
         let _ = dotenvy::from_filename("../.env");
@@ -351,6 +356,9 @@ async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) ->
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
         }
     });
+    // signed outgoing webhooks and the weekly digest (each does nothing while its flag is off)
+    api::v1::webhooks::spawn(app.clone());
+    api::v1::digest::spawn(app.clone());
     // provider cost from pricelab.config.json, read again on its schedule (never on the public demo)
     if !cfg.default_readonly {
         if let Ok(Some(file)) = sources::load_config(&sources::config_path()) {

@@ -339,6 +339,8 @@ impl NeedScope for Reads {
 pub struct Access<S> {
     pub ws: Arc<Ws>,
     pub via: Via,
+    /// the api key, when the caller used one
+    pub key: Option<crate::keys::KeyRecord>,
     _scope: std::marker::PhantomData<S>,
 }
 
@@ -457,7 +459,7 @@ fn ws_env(ws: &Ws) -> crate::keys::Environment {
 impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
     type Rejection = Response;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
-        let wrap = |ws, via| Access { ws, via, _scope: std::marker::PhantomData };
+        let wrap = |ws, via, key| Access { ws, via, key, _scope: std::marker::PhantomData };
         // the legacy token is checked first, so a self-hoster whose token happens to start
         // with pl_ keeps working
         let cred = credential(app, &parts.headers);
@@ -472,23 +474,23 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
             let ws = app.get(DEFAULT_WS).ok_or_else(|| {
                 bad(StatusCode::PRECONDITION_REQUIRED, "Connect a Stripe sandbox key to start").into_response()
             })?;
-            return Ok(wrap(ws, Via::Legacy));
+            return Ok(wrap(ws, Via::Legacy, None));
         }
         if let Cred::Key(key) = cred {
-            let ws = key_access(app, &parts.headers, key, S::SCOPE).await?;
+            let (ws, rec) = key_access(app, &parts.headers, key, S::SCOPE).await?;
             if let Some(slot) = parts.extensions.get::<gate::KeyWs>() {
                 let _ = slot.0.set(ws.id.clone());
             }
-            return Ok(wrap(ws, Via::Key));
+            return Ok(wrap(ws, Via::Key, Some(rec)));
         }
         let W(ws) = W::from_request_parts(parts, app).await.map_err(IntoResponse::into_response)?;
-        Ok(wrap(ws, Via::Session))
+        Ok(wrap(ws, Via::Session, None))
     }
 }
 
 /// a request with a pricelab api key: refused unless the key is known, live, for this
 /// workspace, in its environment and carries the scope. logs show the 12-character prefix only
-async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::keys::Scope) -> Result<Arc<Ws>, Response> {
+async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::keys::Scope) -> Result<(Arc<Ws>, crate::keys::KeyRecord), Response> {
     use crate::keys::{Refusal, bound, identify, permit, shown_prefix};
     let prefix = shown_prefix(key);
     if !app.keys.enabled() {
@@ -540,14 +542,18 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
     ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
     app.keys.touch(rec, now);
     tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %crate::platform::handle(id.as_str()), scope = scope.as_str(), "api key accepted");
-    Ok(ws)
+    Ok((ws, rec.clone()))
 }
 
 pub fn router(app: App) -> Router {
     table()
         .router
+        // inside the gate: an Idempotency-Key is kept per workspace, after the caller is known
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), v1::idem::layer))
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), gate::gate))
         .layer(axum::middleware::from_fn(workspace_routes::count))
+        // outside everything: every /v1 refusal leaves in the /v1 error shape
+        .layer(axum::middleware::from_fn(v1::error::normalize))
         .with_state(app)
 }
 
@@ -555,7 +561,7 @@ pub fn router(app: App) -> Router {
 /// route without a rule, and `gate` refuses any request whose route has none
 pub fn table() -> gate::Routes {
     use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, KEY_ADMINS, MONEY, OWNER, Rule::*};
-    gate::Routes::new()
+    let api = gate::Routes::new()
         .get("/api/state", state, Public("what the app shows before a workspace exists"))
         .get("/healthz", workspace_routes::healthz, Public("health check for the load balancer"))
         .get("/metrics", workspace_routes::metrics_text, Public("process counters, no workspace data"))
@@ -659,7 +665,8 @@ pub fn table() -> gate::Routes {
         .get("/api/members", platform_routes::members_list, Roles(ADMINS))
         .post("/api/members", platform_routes::members_add, Roles(ADMINS))
         .delete("/api/members/{id}", platform_routes::members_revoke, Roles(ADMINS))
-        .get("/api/audit", platform_routes::audit_get, Roles(MONEY))
+        .get("/api/audit", platform_routes::audit_get, Roles(MONEY));
+    v1::routes(api)
 }
 
 fn account_name(a: &Value) -> String {
@@ -1177,11 +1184,13 @@ fn write_allowed(demo: bool, what: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub async fn do_sync(_app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
+pub async fn do_sync(app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
     let _guard = ws.syncing.lock().await;
     let snap = sync::run(ws.billing.as_ref(), &ws.db).await?;
     let a = margin::analyse(&snap, &ws.db)?;
+    let before: Option<Analysis> = ws.db.get("analysis").ok().flatten();
     ws.db.put("analysis", &a)?;
+    v1::webhooks::analysis_changed(app, ws, before.as_ref(), &a).await;
     let mut history: Vec<margin::Alarm> = ws.db.get("alarms")?.unwrap_or_default();
     history.insert(0, a.alarm.clone());
     history.truncate(12);
@@ -1246,19 +1255,29 @@ async fn get_proposals(W(ws): W) -> R<Value> {
 }
 
 async fn make_proposals(State(app): State<App>, W(ws): W) -> R<Proposals> {
-    writable(&app, &ws, "draft new pricing models")?;
+    Ok(Json(make_proposals_for(&app, &ws).await?))
+}
+
+/// draft pricing models with the llm, for the app and for /v1
+async fn make_proposals_for(app: &App, ws: &Ws) -> Result<Proposals, ApiError> {
+    writable(app, ws, "draft new pricing models")?;
     let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
     let a: Analysis = ws.db.get("analysis")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
     if a.by_feature.iter().all(|f| f.cost_cents == 0) {
         return Err(bad(StatusCode::CONFLICT, "pricelab needs AI cost to price against. Set a cost per unit on the workspace page, or send cost events"));
     }
-    let ctx = with_finance(&ws, ws.db.get("pricing_context")?)?;
-    let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), target_margin(&ws), &mut |_| {}).await?;
+    let ctx = with_finance(ws, ws.db.get("pricing_context")?)?;
+    let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), target_margin(ws), &mut |_| {}).await?;
     ws.db.put("proposals", &p)?;
-    Ok(Json(p))
+    Ok(p)
 }
 
 async fn get_replay(W(ws): W) -> R<Replay> {
+    Ok(Json(replay_now(&ws)?))
+}
+
+/// the running or last saved replay, as the app shows it
+fn replay_now(ws: &Ws) -> Result<Replay, ApiError> {
     let mut r = ws.replay.lock().unwrap().clone();
     if r.status.is_empty() {
         if let Some(saved) = ws.db.get::<Replay>("replay")? {
@@ -1276,7 +1295,7 @@ async fn get_replay(W(ws): W) -> R<Replay> {
             }
         }
     }
-    Ok(Json(r))
+    Ok(r)
 }
 
 fn customer_of(ws: &Ws, id: &str) -> Result<(Snapshot, sync::Customer), ApiError> {
@@ -1449,7 +1468,12 @@ async fn start_crash(State(app): State<App>, W(ws): W) -> R<crash::Run> {
 }
 
 async fn start_replay(State(app): State<App>, W(ws): W) -> R<Replay> {
-    writable(&app, &ws, "run a new replay")?;
+    Ok(Json(start_replay_for(&app, &ws)?))
+}
+
+/// start a replay in the background, for the app and for /v1
+fn start_replay_for(app: &App, ws: &Arc<Ws>) -> Result<Replay, ApiError> {
+    writable(app, ws, "run a new replay")?;
     let snap: Snapshot = ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?;
     let p: Proposals = ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?;
     let previous = {
@@ -1486,7 +1510,8 @@ async fn start_replay(State(app): State<App>, W(ws): W) -> R<Replay> {
             }
         }
     });
-    Ok(Json(ws.replay.lock().unwrap().clone()))
+    let started = ws.replay.lock().unwrap().clone();
+    Ok(started)
 }
 
 async fn get_switch(W(ws): W) -> R<switch::Run> {
@@ -1610,12 +1635,17 @@ async fn switch_plan(W(ws): W, Query(q): Query<PlanQuery>) -> R<Value> {
 }
 
 #[derive(Deserialize)]
-struct SwitchReq {
-    model: String,
-    customers: Vec<String>,
+pub(crate) struct SwitchReq {
+    pub(crate) model: String,
+    pub(crate) customers: Vec<String>,
 }
 
 async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchReq>) -> R<switch::Run> {
+    Ok(Json(begin_switch(app, ws, req).await?))
+}
+
+/// check and start a switch in the background, for the app and for a confirmed /v1 proposal
+async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq) -> Result<switch::Run, ApiError> {
     writable(&app, &ws, "run the switch")?;
     if ws.link.as_ref().is_some_and(|l| l.1 == oauth::AppKind::Reader) {
         return Err(bad(StatusCode::UPGRADE_REQUIRED, "Moving customers needs permission to write to your Stripe account. Review what pricelab will change, then grant it"));
@@ -1734,9 +1764,11 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
                 tracing::warn!("could not record moved customers: {e:#}");
             }
         }
+        v1::webhooks::switch_finished(&app, &ws2, &run).await;
         let _ = do_sync(&app, &ws2).await;
     });
-    Ok(Json(ws.switch.lock().unwrap().clone()))
+    let started = ws.switch.lock().unwrap().clone();
+    Ok(started)
 }
 
 // ---------- your bill: pricelab's outcome fee ----------
@@ -3761,6 +3793,7 @@ mod gate;
 mod platform_routes;
 pub mod workspace_routes;
 mod roles;
+pub mod v1;
 
 #[cfg(test)]
 mod key_tests;

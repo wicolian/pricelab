@@ -1,0 +1,2940 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "pricelab api",
+    "description": "See which customers cost more in AI than they pay, decide on new prices with Stripe-priced replays, and act with a confirmation step. Errors are {\"error\": {\"code\", \"message\"}}. Writes take an Idempotency-Key. Lists take limit and cursor.",
+    "license": {
+      "name": "pricelab License 1.0"
+    },
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/coverage": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "where AI cost comes from and how much of it is tied to a customer, last 30 days",
+        "operationId": "coverage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoverageOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sources not read yet (not_ready)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/customers": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "customers, worst margin first. `losing=true` keeps only those who lose money",
+        "operationId": "customers",
+        "parameters": [
+          {
+            "name": "losing",
+            "in": "query",
+            "description": "only customers who lose money",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerList"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No margin check yet (not_ready)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/customers/{id}": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "one customer's margin",
+        "operationId": "customer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stripe customer id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/digest": {
+      "get": {
+        "tags": [
+          "digest"
+        ],
+        "summary": "the digest settings",
+        "operationId": "settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DigestSettings"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "digest"
+        ],
+        "summary": "save the digest settings. destinations must be test catchers on this machine",
+        "operationId": "save",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "same key and body give the same answer",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DigestSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DigestSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "destination_not_allowed or bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/digest/preview": {
+      "get": {
+        "tags": [
+          "digest"
+        ],
+        "summary": "the digest as it would go out now",
+        "operationId": "preview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DigestPreview"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/digest/test": {
+      "post": {
+        "tags": [
+          "digest"
+        ],
+        "summary": "send the digest now to the saved destinations (test catchers only)",
+        "operationId": "test_send",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/drafts": {
+      "get": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "the drafted pricing models, side by side, with the recommended one",
+        "operationId": "drafts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftsOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No drafts yet (not_ready)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "draft new pricing models from the workspace's margin (takes about 20 seconds; replaces the old drafts)",
+        "operationId": "make_drafts",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "same key and body give the same answer",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftsOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No margin or no AI cost yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/keys": {
+      "get": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "the workspace's api keys (never the secret)",
+        "operationId": "keys_list",
+        "responses": {
+          "200": {
+            "description": "The keys"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "make an api key. the answer shows the key once",
+        "operationId": "keys_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The key, shown once"
+          },
+          "403": {
+            "description": "switch:approve asked by someone not an owner or admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/keys/{id}": {
+      "delete": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "revoke an api key at once",
+        "operationId": "keys_revoke",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the key's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/margin": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "margin for the last 90 days: billed, AI cost, the loss a month and the worst customer",
+        "operationId": "margin",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarginOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No margin check yet (not_ready)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/onboarding": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "how far the workspace is: Stripe read, AI cost in, drafts, replay",
+        "operationId": "onboarding",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/ontology": {
+      "get": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "the pricing ontology: the approved one, else the saved draft, else a preview",
+        "operationId": "ontology",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OntologyOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "ontology:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/ontology/drafts": {
+      "post": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "draft the ontology again from the last sync and save it. an owner or admin approves it",
+        "operationId": "ontology_draft",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "same key and body give the same answer",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OntologyOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/ontology/drafts/{id}/approve": {
+      "post": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "approve the saved draft with this id. only an owner or admin, never an api key",
+        "operationId": "ontology_approve",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ont_... of the saved draft",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OntologyOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The saved draft is not this id (stale_proposal), or there is none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/replays": {
+      "post": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "replay the last 90 days under each draft with Stripe invoice previews (runs in the background; poll GET /v1/replays/{id})",
+        "operationId": "start_replay",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "same key and body give the same answer",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No drafts, or a replay is already running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/replays/{id}": {
+      "get": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "a replay's progress and results. `latest` is the newest one",
+        "operationId": "replay",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "rpl_... or latest",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/sources/run": {
+      "post": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "read the AI providers now and store their cost",
+        "operationId": "sources_run",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourcesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The sources report"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/switches": {
+      "get": {
+        "tags": [
+          "act"
+        ],
+        "summary": "switches, newest first",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "how many items to return, 1 to 100, default 20",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` from the previous page; leave out for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwitchList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "act"
+        ],
+        "summary": "propose moving customers to a draft. nothing changes in Stripe until someone confirms",
+        "operationId": "propose",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "same key and body give the same answer",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Proposed. The answer holds the confirmation_id, once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwitchOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "approvals flag off (flag_off), or the demo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No replay, or the drafts changed after it (stale_proposal)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "switch:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/switches/{id}": {
+      "get": {
+        "tags": [
+          "act"
+        ],
+        "summary": "one switch: its diff, who proposed and confirmed it, and the step receipts",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "sw_...",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwitchOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/switches/{id}/confirm": {
+      "post": {
+        "tags": [
+          "act"
+        ],
+        "summary": "confirm a proposed switch and run it on Stripe. needs an Idempotency-Key",
+        "operationId": "confirm",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "sw_...",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "required: this moves money",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Confirmed and running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwitchOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "confirmation_mismatch, second_approver_needed, forbidden_role or flag_off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_proposal, or not waiting for a confirmation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "confirmation_expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "switch:approve"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/sync": {
+      "post": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "read Stripe again and check margin (takes a few seconds on a sandbox)",
+        "operationId": "sync",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "same key and body give the same answer",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncOut"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Stripe could not be read (upstream_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/unit-costs": {
+      "post": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "set the AI cost of one unit of each meter, in US dollars (an estimate until cost records come in)",
+        "operationId": "unit_costs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "the workspace's webhook endpoints (secrets are never listed)",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "how many items to return, 1 to 100, default 20",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` from the previous page; leave out for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "webhooks:write"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "add an endpoint. the answer holds its signing secret, once",
+        "operationId": "create",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "same key and body give the same answer",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad url or event (destination_not_allowed, bad_request)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "webhooks_out flag off (flag_off)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "webhooks:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/{id}": {
+      "delete": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "remove an endpoint; deliveries not sent yet are dropped",
+        "operationId": "remove",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "whe_...",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "webhooks:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/{id}/deliveries": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "the delivery log of one endpoint, newest first",
+        "operationId": "deliveries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "whe_...",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "how many items to return, 1 to 100, default 20",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` from the previous page; leave out for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryList"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "webhooks:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/{id}/test": {
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "send a webhook.test event to one endpoint now, and say what the receiver answered",
+        "operationId": "test_send",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "whe_...",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "webhooks:write"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Code": {
+        "type": "string",
+        "description": "every error code a /v1 route can answer with. new codes are added here, never invented in a handler",
+        "enum": [
+          "bad_request",
+          "invalid_cursor",
+          "not_found",
+          "not_connected",
+          "not_ready",
+          "forbidden",
+          "forbidden_role",
+          "key_not_allowed",
+          "missing_scope",
+          "invalid_key",
+          "key_revoked",
+          "invalid_member",
+          "environment_mismatch",
+          "keys_off",
+          "rate_limited",
+          "flag_off",
+          "conflict",
+          "idempotency_key_reused",
+          "idempotency_in_progress",
+          "idempotency_key_required",
+          "confirmation_mismatch",
+          "confirmation_expired",
+          "stale_proposal",
+          "second_approver_needed",
+          "needs_write",
+          "needs_card",
+          "destination_not_allowed",
+          "payload_too_large",
+          "unavailable",
+          "upstream_error",
+          "internal"
+        ]
+      },
+      "ConfirmIn": {
+        "type": "object",
+        "required": [
+          "confirmation_id"
+        ],
+        "properties": {
+          "confirmation_id": {
+            "type": "string",
+            "description": "the confirmation_id the proposal returned"
+          }
+        }
+      },
+      "CoverageOut": {
+        "type": "object",
+        "required": [
+          "meta",
+          "window",
+          "total_ai_cost_cents",
+          "matched_exactly_pct",
+          "matched_by_name_pct",
+          "split_by_usage_pct",
+          "not_matched_pct",
+          "customers_with_cost",
+          "sources",
+          "gaps"
+        ],
+        "properties": {
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "window": {
+            "type": "string"
+          },
+          "total_ai_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "matched_exactly_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "matched_by_name_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "split_by_usage_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "not_matched_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "customers_with_cost": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceRow"
+            }
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "what keeps cost from being matched, biggest first, with the fix"
+          }
+        }
+      },
+      "CoverageShort": {
+        "type": "object",
+        "required": [
+          "matched_exactly_pct",
+          "matched_by_name_pct",
+          "split_by_usage_pct",
+          "not_matched_pct"
+        ],
+        "properties": {
+          "matched_exactly_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "matched_by_name_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "split_by_usage_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "not_matched_pct": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "CustomerList": {
+        "type": "object",
+        "required": [
+          "meta",
+          "data",
+          "has_more"
+        ],
+        "properties": {
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerRow"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CustomerOut": {
+        "type": "object",
+        "required": [
+          "meta",
+          "customer",
+          "usage"
+        ],
+        "properties": {
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "customer": {
+            "$ref": "#/components/schemas/CustomerRow"
+          },
+          "usage": {
+            "type": "object",
+            "description": "usage per meter over the window",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CustomerRow": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "plan",
+          "billed_cents",
+          "ai_cost_cents",
+          "margin_cents",
+          "margin_pct",
+          "losing_money",
+          "loss_per_month_cents",
+          "costliest_feature",
+          "failed_payment",
+          "cost_basis",
+          "certainty"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "the Stripe customer id"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "billed_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ai_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "margin_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "margin_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "losing_money": {
+            "type": "boolean",
+            "description": "AI cost is higher than what the customer was billed"
+          },
+          "loss_per_month_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "costliest_feature": {
+            "type": "string"
+          },
+          "failed_payment": {
+            "type": "boolean"
+          },
+          "cost_basis": {
+            "type": "string",
+            "description": "where the cost came from: records (sent by your app or a provider), usage_x_unit_cost (an estimate), none"
+          },
+          "certainty": {
+            "type": "string",
+            "description": "confirmed only when the cost is from records and the Stripe read is complete"
+          }
+        }
+      },
+      "DeliveryList": {
+        "type": "object",
+        "required": [
+          "data",
+          "has_more"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeliveryOut"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DeliveryOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "endpoint",
+          "event_id",
+          "event_type",
+          "status",
+          "attempts",
+          "payload"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "whd_..."
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "pending, delivered, failed or dropped"
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "when the next try is, while pending"
+          },
+          "last_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "the receiver's http status on the last try"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payload": {}
+        }
+      },
+      "Diff": {
+        "type": "object",
+        "description": "exactly what a confirmation runs. if any part of it changes, the proposal is stale",
+        "required": [
+          "replay_id",
+          "drafts_hash",
+          "model",
+          "model_name",
+          "customers",
+          "rows",
+          "rules_version"
+        ],
+        "properties": {
+          "replay_id": {
+            "type": "string"
+          },
+          "drafts_hash": {
+            "type": "string",
+            "description": "the drafts' fingerprint when the proposal was made"
+          },
+          "model": {
+            "type": "string"
+          },
+          "model_name": {
+            "type": "string"
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the customers to move, sorted"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiffRow"
+            }
+          },
+          "rules_version": {
+            "type": "string",
+            "description": "the guardrail list's fingerprint; the rules are checked again when the switch runs"
+          }
+        }
+      },
+      "DiffRow": {
+        "type": "object",
+        "required": [
+          "customer",
+          "name",
+          "pays_now_cents",
+          "would_pay_cents"
+        ],
+        "properties": {
+          "customer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pays_now_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "the customer's last month as Stripe billed it"
+          },
+          "would_pay_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "the same month priced on the draft by a Stripe invoice preview"
+          }
+        }
+      },
+      "DigestPreview": {
+        "type": "object",
+        "required": [
+          "subject",
+          "text"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "DigestSettings": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "slack_webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "a Slack incoming webhook url; on this build only a local catcher (http://127.0.0.1:...)"
+          },
+          "email_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "an email address; sent through PRICELAB_SMTP_URL, a local SMTP catcher"
+          },
+          "weekday": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 Monday to 7 Sunday (UTC). 1 when left out",
+            "minimum": 0
+          },
+          "hour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "0 to 23 (UTC). 8 when left out",
+            "minimum": 0
+          },
+          "last_sent_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "when the last digest went out (unix seconds); set by pricelab"
+          }
+        }
+      },
+      "DraftOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "headline",
+          "reasoning",
+          "risks",
+          "tiers"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "reasoning": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "risks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TierOut"
+            }
+          }
+        }
+      },
+      "DraftsOut": {
+        "type": "object",
+        "required": [
+          "meta",
+          "recommended",
+          "why",
+          "target_margin_pct",
+          "drafts"
+        ],
+        "properties": {
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "generated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "when the drafts were made (RFC 3339)"
+          },
+          "recommended": {
+            "type": "string",
+            "description": "the recommended draft's id"
+          },
+          "why": {
+            "type": "string"
+          },
+          "target_margin_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "drafts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftOut"
+            }
+          }
+        }
+      },
+      "EndpointIn": {
+        "type": "object",
+        "required": [
+          "url",
+          "events"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "where to POST the events: https, or http to this machine"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "event types, or [\"*\"] for every event"
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      },
+      "EndpointList": {
+        "type": "object",
+        "required": [
+          "data",
+          "has_more",
+          "events"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EndpointOut"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "every event an endpoint can ask for"
+          }
+        }
+      },
+      "EndpointOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "events",
+          "description"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "whe_..."
+          },
+          "url": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the signing secret: shown once, in the answer that made the endpoint"
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "the error body, for the OpenAPI document",
+        "required": [
+          "error",
+          "code"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          },
+          "code": {
+            "$ref": "#/components/schemas/Code",
+            "description": "the same word as `error.code`"
+          }
+        }
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/Code"
+          },
+          "message": {
+            "type": "string",
+            "description": "plain words: what went wrong and what to do next"
+          }
+        }
+      },
+      "FeatureRow": {
+        "type": "object",
+        "required": [
+          "feature",
+          "units",
+          "ai_cost_cents",
+          "share_of_cost_pct",
+          "cost_on_losing_customers_cents"
+        ],
+        "properties": {
+          "feature": {
+            "type": "string"
+          },
+          "units": {
+            "type": "number",
+            "format": "double"
+          },
+          "ai_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "share_of_cost_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "cost_on_losing_customers_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "KeyIn": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "read, ingest:write, ontology:read, write, switch:write, switch:approve, webhooks:write, quote:write"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "live or test; must be the workspace's own"
+          }
+        }
+      },
+      "MarginOut": {
+        "type": "object",
+        "required": [
+          "meta",
+          "customers",
+          "billed_cents",
+          "ai_cost_cents",
+          "gross_margin_pct",
+          "customers_losing_money",
+          "loss_per_month_cents",
+          "by_plan",
+          "by_feature",
+          "next"
+        ],
+        "properties": {
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "customers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "billed_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ai_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gross_margin_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "customers_losing_money": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "loss_per_month_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "the money lost on customers below zero margin, a month: each losing customer's\n(cost minus billed) over the window, divided by 3, rounded down to the cent, summed"
+          },
+          "worst_customer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorstCustomer",
+                "description": "the customer who loses the most; null when nobody loses money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "by_plan": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanRow"
+            }
+          },
+          "by_feature": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FeatureRow"
+            }
+          },
+          "next": {
+            "type": "string",
+            "description": "the one next step, as a command"
+          }
+        }
+      },
+      "Meta": {
+        "type": "object",
+        "description": "what every answer says about the numbers in it: when, on which basis, how complete",
+        "required": [
+          "window",
+          "basis",
+          "sync_complete",
+          "demo_data"
+        ],
+        "properties": {
+          "as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "when the numbers were read from Stripe (RFC 3339), null before the first sync"
+          },
+          "window": {
+            "type": "string",
+            "description": "the window the numbers cover"
+          },
+          "basis": {
+            "type": "string",
+            "description": "\"billed\": invoice totals as Stripe issued them (paid net of credits comes later)"
+          },
+          "sync_complete": {
+            "type": "boolean",
+            "description": "true when a full Stripe read finished and none is running now"
+          },
+          "coverage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CoverageShort",
+                "description": "how much of the AI cost is tied to a customer, last 30 days; null before sources are read"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "demo_data": {
+            "type": "boolean",
+            "description": "the public demo's made-up data"
+          }
+        }
+      },
+      "ModelRow": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "revenue_cents",
+          "ai_cost_cents",
+          "margin_pct",
+          "customers_losing_money",
+          "pay_more",
+          "pay_less",
+          "same",
+          "median_change_pct",
+          "priced_by"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "\"today\" for what customers pay now, else the draft's id"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revenue_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ai_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "margin_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "customers_losing_money": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pay_more": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pay_less": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "same": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "median_change_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "priced_by": {
+            "type": "string",
+            "description": "who priced this row: \"stripe\" (invoice previews)"
+          }
+        }
+      },
+      "OnboardingOut": {
+        "type": "object",
+        "required": [
+          "meta",
+          "steps"
+        ],
+        "properties": {
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Step"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the first step not done, or null when all are"
+          }
+        }
+      },
+      "OntologyOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "draft_pending",
+          "ontology"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "ont_ and a fingerprint of the document"
+          },
+          "status": {
+            "type": "string",
+            "description": "approved: an owner or admin approved it and drafts price against it.\ndraft: saved, waiting for approval. preview: built now from the last sync, not saved"
+          },
+          "draft_pending": {
+            "type": "boolean",
+            "description": "a saved draft is waiting while another version is approved"
+          },
+          "ontology": {
+            "type": "object",
+            "description": "the document: products, units, cost drivers, margin target"
+          }
+        }
+      },
+      "PlanRow": {
+        "type": "object",
+        "required": [
+          "plan",
+          "customers",
+          "billed_cents",
+          "ai_cost_cents",
+          "margin_pct",
+          "customers_losing_money"
+        ],
+        "properties": {
+          "plan": {
+            "type": "string"
+          },
+          "customers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "billed_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ai_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "margin_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "customers_losing_money": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ProposeIn": {
+        "type": "object",
+        "required": [
+          "model",
+          "customers"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "the draft's id, from GET /v1/drafts"
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stripe customer ids to move"
+          }
+        }
+      },
+      "Receipt": {
+        "type": "object",
+        "required": [
+          "status",
+          "steps"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "running, done or error"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptStep"
+            }
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ReceiptStep": {
+        "type": "object",
+        "required": [
+          "label",
+          "detail",
+          "ok"
+        ],
+        "properties": {
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "object": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the Stripe object this step made or touched"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ReplayOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "done",
+          "total",
+          "stripe_previews",
+          "drafts_current",
+          "drafts",
+          "note"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "rpl_ and the start time; \"latest\" also finds it"
+          },
+          "status": {
+            "type": "string",
+            "description": "running, done or error"
+          },
+          "done": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stripe_previews": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "drafts_current": {
+            "type": "boolean",
+            "description": "false when the drafts changed after this replay: replay again before a switch"
+          },
+          "today": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "drafts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelRow"
+            }
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "description": "projections from Stripe invoice previews, not money"
+          }
+        }
+      },
+      "SendResult": {
+        "type": "object",
+        "required": [
+          "destination",
+          "ok",
+          "detail"
+        ],
+        "properties": {
+          "destination": {
+            "type": "string",
+            "description": "slack or email"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "SourceRow": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "state",
+          "detail",
+          "next",
+          "ai_cost_cents"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "ok, not_set, not_supported, error"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string"
+          },
+          "ai_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "SourcesIn": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "object",
+            "description": "provider id to key, used for this one run and never stored",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "litellm_base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "days to read, 1 to 365 (90 when left out)",
+            "minimum": 0
+          }
+        }
+      },
+      "Step": {
+        "type": "object",
+        "required": [
+          "id",
+          "done",
+          "detail",
+          "next"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "stripe, cost, drafts, replay"
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string",
+            "description": "the command or route that does this step"
+          }
+        }
+      },
+      "SwitchList": {
+        "type": "object",
+        "required": [
+          "data",
+          "has_more"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SwitchOut"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SwitchOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "diff",
+          "proposed_by",
+          "self_approved",
+          "next"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "sw_..."
+          },
+          "status": {
+            "type": "string",
+            "description": "proposed, running, done, error, expired, stale"
+          },
+          "diff": {
+            "$ref": "#/components/schemas/Diff"
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "proposed_by": {
+            "type": "string",
+            "description": "who proposed: member:..., session:... or key:..."
+          },
+          "confirmed_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirmed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "self_approved": {
+            "type": "boolean",
+            "description": "the only owner or admin confirmed their own proposal (recorded in the audit log)"
+          },
+          "confirmation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "only in the answer to the proposal: send it to confirm. it works once"
+          },
+          "receipt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Receipt",
+                "description": "the switch run's step receipts, once confirmed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next": {
+            "type": "string",
+            "description": "the next step, as a command"
+          }
+        }
+      },
+      "SyncOut": {
+        "type": "object",
+        "required": [
+          "margin"
+        ],
+        "properties": {
+          "margin": {
+            "$ref": "#/components/schemas/MarginOut",
+            "description": "the margin after this read, the same answer as GET /v1/margin"
+          },
+          "stripe_calls": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "took_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "TestOut": {
+        "type": "object",
+        "required": [
+          "preview",
+          "sent"
+        ],
+        "properties": {
+          "preview": {
+            "$ref": "#/components/schemas/DigestPreview"
+          },
+          "sent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SendResult"
+            }
+          }
+        }
+      },
+      "TierOut": {
+        "type": "object",
+        "required": [
+          "replaces_plan",
+          "name",
+          "prices"
+        ],
+        "properties": {
+          "replaces_plan": {
+            "type": "string",
+            "description": "the plan these customers move from"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "each price component in plain words"
+          }
+        }
+      },
+      "WorstCustomer": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "plan",
+          "billed_cents",
+          "ai_cost_cents",
+          "margin_pct",
+          "loss_per_month_cents"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "billed_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ai_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "margin_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "loss_per_month_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "this customer's loss over the window divided by 3 and rounded down to the cent"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "api_key": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "pl_test_... or pl_live_...",
+        "description": "A workspace api key. Its scopes say which routes it may call. An invited member's token (plm_...) works here too, with the member's role."
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "pl_ws",
+        "description": "The pricelab app's browser session, or a member token (plm_...) as a bearer. Api keys are refused on these routes."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "see",
+      "description": "Margin, customers losing money, coverage"
+    },
+    {
+      "name": "decide",
+      "description": "Pricing drafts and Stripe-priced replays"
+    },
+    {
+      "name": "act",
+      "description": "Propose a price switch, confirm it, read its receipts"
+    },
+    {
+      "name": "connect",
+      "description": "Stripe, the pricing ontology, keys, unit costs, AI cost sources"
+    },
+    {
+      "name": "webhooks",
+      "description": "Signed events to your endpoints"
+    },
+    {
+      "name": "digest",
+      "description": "The weekly margin digest"
+    }
+  ]
+}
