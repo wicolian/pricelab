@@ -1696,6 +1696,11 @@ async fn connect_oauth(
         Some(w) => w.db.clone(),
         None => Db::open(&path)?,
     };
+    if app.get(&id).is_none() {
+        let mut policy = db.spend_policy()?;
+        policy.collectors.clear();
+        crate::sources::update_spend_policy(&db, &policy)?;
+    }
     let ws = make_ws(&id, cfg, db, true).await?;
     let email = ws.account["email"].as_str().unwrap_or("").to_string();
     let name = account_name(&ws.account);
@@ -1716,7 +1721,11 @@ async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
     if let Some(dir) = std::path::Path::new(&path).parent() {
         std::fs::create_dir_all(dir).ok()?;
     }
-    let ws = Arc::new(make_ws(id, cfg, Db::open(&path).ok()?, true).await.ok()?);
+    let db = Db::open(&path).ok()?;
+    let mut policy = db.spend_policy().ok()?;
+    policy.collectors.clear();
+    crate::sources::update_spend_policy(&db, &policy).map_err(|err| tracing::warn!(workspace = id, "could not update saved spend policy: {err:#}")).ok()?;
+    let ws = Arc::new(make_ws(id, cfg, db, true).await.ok()?);
     app.workspaces.write().unwrap().insert(id.to_string(), ws.clone());
     Some(ws)
 }
@@ -1981,12 +1990,13 @@ struct SourcesRun {
 /// own run, or the demo's example
 async fn get_sources(W(ws): W) -> R<Value> {
     let report: Option<crate::sources::Report> = ws.db.get("sources_report")?;
-    let cost_sources = ws.db.cost_sources()?;
+    let policy = ws.db.spend_policy()?;
+    let cost_sources = ws.db.cost_sources(&policy)?;
     let report = report.map(|report| report.with_cost_sources(cost_sources.clone()));
     Ok(Json(json!({
         "report": report,
         "cost_sources": cost_sources,
-        "audr_spend_sources": ws.db.get::<std::collections::BTreeSet<String>>("audr_spend_sources")?.unwrap_or_default(),
+        "audr_spend_sources": policy.audr,
         "providers": crate::sources::Provider::ALL.iter().map(|p| json!({
             "id": p.id(), "name": p.name(), "key_env": p.key_envs().first(), "hint": p.key_hint(), "unsupported": p.unsupported(),
         })).collect::<Vec<_>>(),
@@ -2004,17 +2014,12 @@ async fn set_spend_sources(State(app): State<App>, W(ws): W, Json(input): Json<S
         return Err(bad(StatusCode::BAD_REQUEST, "Send up to 100 lowercase billing source IDs in audr."));
     }
     let _guard = ws.syncing.lock().await;
-    let previous = ws.db.get::<std::collections::BTreeSet<String>>("audr_spend_sources")?.unwrap_or_default();
-    let snapshot = ws.db.get::<Snapshot>("snapshot")?;
-    ws.db.put("audr_spend_sources", &input.audr)?;
-    if let Some(mut snapshot) = snapshot {
-        if let Err(err) = crate::sources::refresh_margin(&ws.db, &mut snapshot) {
-            ws.db.put("audr_spend_sources", &previous)?;
-            return Err(err.into());
-        }
-    }
-    tracing::info!(workspace = %ws.id, audr_sources = input.audr.len(), "updated margin cost sources");
-    Ok(Json(json!({"cost_sources": ws.db.cost_sources()?, "audr_spend_sources": input.audr})))
+    let mut policy = ws.db.spend_policy()?;
+    policy.audr = input.audr;
+    let cost_sources = ws.db.cost_sources(&policy)?;
+    crate::sources::update_spend_policy(&ws.db, &policy)?;
+    tracing::info!(workspace = %ws.id, audr_sources = policy.audr.len(), "updated margin cost sources");
+    Ok(Json(json!({"cost_sources": cost_sources, "audr_spend_sources": policy.audr})))
 }
 
 /// read the providers now and store their cost. a visitor workspace only uses the
@@ -2044,6 +2049,12 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
         return Err(bad(StatusCode::UNPROCESSABLE_ENTITY, "LiteLLM runs next to your app. Read it with pricelab init on that machine."));
     }
     let _guard = ws.syncing.lock().await;
+    let mut policy = ws.db.spend_policy()?;
+    let configured = if ws.visitor { Default::default() } else { crate::sources::configured_collectors(file.as_ref()) };
+    if configured != policy.collectors {
+        policy.collectors = configured;
+        crate::sources::update_spend_policy(&ws.db, &policy)?;
+    }
     let mut snap: Snapshot = match ws.db.get("snapshot")? {
         Some(s) => s,
         None => sync::run(&ws.st.clone().read_only(), &ws.cfg, &ws.db).await?,
@@ -2058,7 +2069,7 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     let mut r = crate::sources::make_report(false, crate::sources::stripe_view(&snap), mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
     r.note = if ws.visitor { "Keys from this screen were used for this run only and were not stored.".into() } else { String::new() };
     ws.db.put("sources_report", &r)?;
-    Ok(Json(r.with_cost_sources(ws.db.cost_sources()?)))
+    Ok(Json(r.with_cost_sources(ws.db.cost_sources(&policy)?)))
 }
 
 /// the public demo: build the margin check, the pricing models and one replay once

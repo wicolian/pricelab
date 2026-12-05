@@ -24,6 +24,7 @@ pub struct AudrRec {
     pub billing_source: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub token_counts_reported: bool,
     /// the asserted cost in millionths of a usd. none when the record has no
     /// cost block or its cost is not in usd: pricelab has no token price table
     pub cost_micros: Option<i64>,
@@ -185,6 +186,9 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
     } else {
         (0, 0)
     };
+    let token_counts_reported = is_model && [
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
+    ].iter().any(|key| v["usage"]["llm"].get(key).is_some_and(|count| !count.is_null()));
     let cost_micros = match v.get("cost") {
         None | Some(Value::Null) => None,
         Some(c) => {
@@ -257,6 +261,7 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
         billing_source: billing_source(v, component).to_string(),
         input_tokens,
         output_tokens,
+        token_counts_reported,
         cost_micros,
         ts,
     }))
@@ -335,6 +340,7 @@ mod tests {
     fn audr_preserves_partial_provider_spend_without_double_counting_full_coverage() {
         let now = chrono::Utc::now().timestamp();
         let db = Db::open(":memory:").unwrap();
+        db.put("active_cost_collectors", &["anthropic"]).unwrap();
         let mut value = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now);
         value["emitter"]["name"] = "@pricelab/harness".into();
         let r = keep(&value, now);
@@ -367,6 +373,7 @@ mod tests {
     fn audr_billing_openrouter_and_collector_count_one_charge() {
         let now = chrono::Utc::now().timestamp();
         let db = Db::open(":memory:").unwrap();
+        db.put("active_cost_collectors", &["openrouter"]).unwrap();
         let call = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.0084, now), now);
         let day = call.ts / 86_400 * 86_400;
         db.replace_source_costs("openrouter", day, now, &[crate::db::CostEvent {
@@ -403,6 +410,7 @@ mod tests {
     fn audr_billing_partial_rollout_keeps_the_collectors_entire_total() {
         let now = chrono::Utc::now().timestamp();
         let db = Db::open(":memory:").unwrap();
+        db.put("active_cost_collectors", &["anthropic"]).unwrap();
         let mut value = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now);
         value["emitter"]["name"] = "@pricelab/harness".into();
         value["resource"]["name"] = "anthropic/claude-sonnet-4-20250514".into();
@@ -444,9 +452,116 @@ mod tests {
     }
 
     #[test]
+    fn audr_round_four_removed_collector_leaves_imported_rows_but_uses_audr_spend() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let call = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "provider", 0.004, now), now);
+        let day = call.ts / 86_400 * 86_400;
+        let bill = collected("src:anthropic:fixture", &call, day, 15_000);
+        db.put("active_cost_collectors", &["anthropic"]).unwrap();
+        db.replace_source_costs("anthropic", day, now, &[bill]).unwrap();
+        db.ingest_audr(&[call]).unwrap().unwrap();
+
+        let spend = || db.costs_between(day, now).unwrap().iter().map(|r| r.cost_micros).sum::<i64>();
+        assert_eq!(spend(), 15_000);
+        db.put("active_cost_collectors", &Vec::<String>::new()).unwrap();
+        assert!(db.costs_raw(day).unwrap().iter().any(|r| r.id == "src:anthropic:fixture"));
+        assert_eq!(spend(), 4_000);
+        assert_eq!(db.cost_sources(&db.spend_policy().unwrap()).unwrap()["anthropic"], crate::db::SpendFeed::Audr);
+    }
+
+    #[test]
+    fn audr_round_four_zero_price_zero_tokens_still_count_one_operation() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let mut raw = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "provider", 0.0, now);
+        raw["usage"]["llm"] = serde_json::json!({"input_tokens": 0, "output_tokens": 0});
+        db.ingest_audr(&[keep(&raw, now)]).unwrap().unwrap();
+        let rows = db.costs_between(0, now).unwrap();
+        assert_eq!(rows.iter().map(|r| (r.cost_micros, r.tokens, r.events)).collect::<Vec<_>>(), vec![(0, 0, 1)]);
+    }
+
+    #[test]
+    fn audr_round_four_direct_billing_uses_the_priced_observations_provider() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let call = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "provider", 0.004, now - 1), now);
+        let mut summary = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "harness", 0.0, now);
+        summary.as_object_mut().unwrap().remove("cost");
+        summary["resource"]["provider"] = "anthropic-wrapper".into();
+        let day = call.ts / 86_400 * 86_400;
+        let bill = collected("src:anthropic:fixture", &call, day, 15_000);
+        db.put("active_cost_collectors", &["anthropic"]).unwrap();
+        db.replace_source_costs("anthropic", day, now, &[bill]).unwrap();
+        db.ingest_audr(&[call, keep(&summary, now)]).unwrap().unwrap();
+        let rows = db.costs_between(day, now).unwrap();
+        assert_eq!(rows.iter().map(|r| r.cost_micros).sum::<i64>(), 15_000);
+        assert!(!db.cost_sources(&db.spend_policy().unwrap()).unwrap().contains_key("anthropic-wrapper"));
+    }
+
+    #[test]
+    fn audr_round_four_only_reported_token_counts_replace_collector_usage() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let mut raw = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "provider", 0.004, now);
+        raw["usage"]["llm"] = serde_json::json!({"requests": 1});
+        let call = keep(&raw, now);
+        let day = call.ts / 86_400 * 86_400;
+        let mut bill = collected("src:anthropic:fixture", &call, day, 15_000);
+        bill.input_tokens = 50_000;
+        db.put("active_cost_collectors", &["anthropic"]).unwrap();
+        db.replace_source_costs("anthropic", day, now, &[bill]).unwrap();
+        db.ingest_audr(&[call]).unwrap().unwrap();
+        let usage = || db.costs_between(day, now).unwrap().iter().map(|r| (r.tokens, r.events))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        assert_eq!(usage(), (50_000, 1));
+
+        raw["record_id"] = "01K4N8D2J4P7Q9R3S6T8V1W5X2".into();
+        raw["corrects"] = "01K4N8D2J4P7Q9R3S6T8V1W5X1".into();
+        raw["usage"]["llm"]["input_tokens"] = 0.into();
+        db.ingest_audr(&[keep(&raw, now)]).unwrap().unwrap();
+        assert_eq!(usage(), (0, 1));
+    }
+
+    #[test]
+    fn audr_round_four_publishing_a_policy_updates_saved_margin_from_rows() {
+        use crate::{db::SpendFeed, margin::Analysis, playground::{to_snapshot, CustomerRow, Tables}, sources::update_spend_policy, sync::Snapshot};
+
+        let now = 20_000 * 86_400;
+        let db = Db::open(":memory:").unwrap();
+        let call = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "provider", 0.04, now), now);
+        let mut snap = to_snapshot(&Tables {
+            customers: vec![CustomerRow { id: call.customer.clone(), name: "Test account".into(), plan: "Test plan".into(), seats: 1 }],
+            ..Default::default()
+        }, now).unwrap();
+        snap.customers[0].months.last_mut().unwrap().cost_micros = 190_000;
+        db.put("snapshot", &snap).unwrap();
+        db.put("analysis", &crate::margin::analyse(&snap, &db).unwrap()).unwrap();
+        let bill = collected("src:anthropic:fixture", &call, call.ts / 86_400 * 86_400, 150_000);
+        db.replace_source_costs("anthropic", 0, now, &[bill]).unwrap();
+        db.ingest_audr(&[call]).unwrap().unwrap();
+
+        let mut policy = db.spend_policy().unwrap();
+        policy.collectors.insert("anthropic".into());
+        update_spend_policy(&db, &policy).unwrap();
+        let analysis: Analysis = db.get("analysis").unwrap().unwrap();
+        assert_eq!((analysis.totals.cost_cents, analysis.cost_sources["anthropic"]), (15, SpendFeed::Collector));
+
+        policy.audr.insert("anthropic".into());
+        update_spend_policy(&db, &policy).unwrap();
+        let analysis: Analysis = db.get("analysis").unwrap().unwrap();
+        let snap: Snapshot = db.get("snapshot").unwrap().unwrap();
+        assert_eq!((analysis.totals.cost_cents, analysis.cost_sources["anthropic"]), (4, SpendFeed::Audr));
+        let month = snap.customers[0].months.last().unwrap();
+        assert_eq!((month.cost_micros, month.tokens), (40_000, 2_300));
+        assert!(db.spend_policy().unwrap().audr.contains("anthropic"));
+    }
+
+    #[test]
     fn audr_spend_uses_router_billing_with_a_priced_provider_observation() {
         let now = 20_000 * 86_400 + 7_200;
         let db = Db::open(":memory:").unwrap();
+        db.put("active_cost_collectors", &["openrouter"]).unwrap();
         let router = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.0084, now), now);
         let provider = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5P1", "provider", 0.0084, now), now);
         let day = now / 86_400 * 86_400;
@@ -461,6 +576,7 @@ mod tests {
     fn audr_spend_keeps_usage_with_a_cost_only_bill() {
         let now = 20_000 * 86_400 + 7_200;
         let db = Db::open(":memory:").unwrap();
+        db.put("active_cost_collectors", &["anthropic"]).unwrap();
         let mut raw = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now);
         let call = keep(&raw, now);
         let day = now / 86_400 * 86_400;
@@ -477,6 +593,7 @@ mod tests {
     fn audr_spend_defaults_by_workspace_source_even_with_empty_coverage() {
         let now = 20_000 * 86_400 + 7_200;
         let db = Db::open(":memory:").unwrap();
+        db.put("active_cost_collectors", &["openrouter"]).unwrap();
         let router = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.0084, now), now);
         let mut raw = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "harness", 0.004, now);
         raw["run"]["span_id"] = "model-call-2".into();
@@ -492,6 +609,7 @@ mod tests {
     fn audr_spend_setting_replaces_the_bill_for_one_source() {
         let now = 20_000 * 86_400 + 7_200;
         let db = Db::open(":memory:").unwrap();
+        db.put("active_cost_collectors", &["anthropic"]).unwrap();
         let call = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now), now);
         let day = now / 86_400 * 86_400;
         let bill = collected("src:anthropic:fixture", &call, day, 15_000);

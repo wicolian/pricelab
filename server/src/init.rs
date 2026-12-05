@@ -455,6 +455,9 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
         if t.ask(&format!("Write {} and store {} days of AI cost?", o.config.display(), o.days), true) {
             std::fs::write(&o.config, json + "\n").with_context(|| format!("could not write {}", o.config.display()))?;
             t.status("ok", "Config", &format!("{} ({} sources, {} rules, no keys)", o.config.display(), file.sources.len(), file.mapping.rules.len()));
+            let mut policy = db.spend_policy()?;
+            policy.collectors = sources::configured_collectors(Some(&file));
+            sources::update_spend_policy(&db, &policy)?;
             let att2 = sources::apply(&db, &mut snap, &lines, &views, &file.mapping, from, to, true)?;
             t.status("ok", "Backfill", &format!("{} cost events from {} days. A re-run replaces them, it never adds twice.", att2.events.len(), o.days));
             if db.app_cost_count()? > 0 {
@@ -573,7 +576,7 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
     t.note(&format!("Sources: Stripe, {}{}", if report.metronome.state == "connected" { "Metronome, " } else { "" }, if connected.is_empty() { "no AI provider yet".to_string() } else { connected.join(", ") }));
     t.note(&format!("Coverage: {}", report.coverage.sentence()));
     if !o.dry_run {
-        let cost_sources = db.cost_sources()?;
+        let cost_sources = db.cost_sources(&db.spend_policy()?)?;
         for (source, feed) in cost_sources {
             let detail = match feed {
                 crate::db::SpendFeed::Collector => "collector spend, including when coverage is partial. Switch to AUDR in workspace settings if needed.",
