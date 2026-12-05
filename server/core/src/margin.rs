@@ -1,7 +1,7 @@
 //! margin alarm: who costs more than they pay, and where the margin leaks.
 
-use crate::{db::Db, sync::{Snapshot, DAY}};
-use anyhow::Result;
+use crate::cost::CostRow;
+use crate::snapshot::{Snapshot, DAY};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -81,7 +81,7 @@ pub struct Totals {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Analysis {
     pub as_of: i64,
-    pub windows: Vec<crate::sync::Window>,
+    pub windows: Vec<crate::snapshot::Window>,
     pub totals: Totals,
     #[serde(default)]
     pub cost_sources: BTreeMap<String, crate::db::SpendFeed>,
@@ -102,13 +102,15 @@ pub fn pct(num: i64, den: i64) -> f64 {
     }
 }
 
-pub fn analyse(snap: &Snapshot, db: &Db) -> Result<Analysis> {
-    analyse_with_policy(snap, db, &db.spend_policy()?)
+/// the days [`analyse`] reads cost rows for: the last week up to the snapshot's day
+pub fn week_range(snap: &Snapshot) -> (i64, i64) {
+    (snap.as_of - 7 * DAY, snap.as_of + DAY)
 }
 
-pub fn analyse_with_policy(snap: &Snapshot, db: &Db, policy: &crate::db::SpendPolicy) -> Result<Analysis> {
-    let week_start = snap.as_of - 7 * DAY;
-    let week = db.costs_with_policy(week_start, snap.as_of + DAY, policy)?;
+/// the margin analysis of a snapshot whose months already carry their ai cost.
+/// `week` is the cost rows for [`week_range`]; `now` is when the check ran
+pub fn analyse(snap: &Snapshot, week: &[CostRow], now: i64) -> Analysis {
+    let (week_start, _) = week_range(snap);
     let mut customers = vec![];
     let mut by_feature_cost: BTreeMap<String, i64> = BTreeMap::new();
     let mut by_feature_units: BTreeMap<String, f64> = BTreeMap::new();
@@ -274,7 +276,7 @@ pub fn analyse_with_policy(snap: &Snapshot, db: &Db, policy: &crate::db::SpendPo
     let mut by_model: Vec<(String, i64)> = by_model.into_iter().map(|(k, v)| (k, v / 10_000)).collect();
     by_model.sort_by(|a, b| b.1.cmp(&a.1));
 
-    Ok(Analysis {
+    Analysis {
         as_of: snap.as_of,
         windows: snap.windows.clone(),
         cost_sources: db.cost_sources(policy)?,
@@ -303,7 +305,7 @@ pub fn analyse_with_policy(snap: &Snapshot, db: &Db, policy: &crate::db::SpendPo
             week_end: snap.as_of,
             flagged,
             leak_per_month_cents: leak_month,
-            checked_at: chrono::Utc::now().timestamp(),
+            checked_at: now,
         },
-    })
+    }
 }

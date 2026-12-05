@@ -32,3 +32,19 @@ pub trait CostSource: Send + Sync {
     fn id(&self) -> &str;
     fn collect(&self, from: i64, to: i64) -> BoxFuture<'_, (SourceView, Vec<CostLine>)>;
 }
+
+/// a source that can not be read (no key, or a provider pricelab does not
+/// support yet): it only reports why, so the report still lists it
+#[derive(Clone, Debug)]
+pub struct Unavailable(pub SourceView);
+
+impl CostSource for Unavailable {
+    fn id(&self) -> &str {
+        &self.0.id
+    }
+
+    fn collect(&self, _from: i64, _to: i64) -> BoxFuture<'_, (SourceView, Vec<CostLine>)> {
+        let view = self.0.clone();
+        Box::pin(async move { (view, vec![]) })
+    }
+}
