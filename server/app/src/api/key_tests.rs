@@ -32,6 +32,8 @@ struct Opts {
     demo: bool,
     live: bool,
     keys_off: bool,
+    /// the visitor workspace was signed in with Stripe (it has a link), not made from a pasted key
+    linked: bool,
 }
 
 impl Fx {
@@ -272,6 +274,205 @@ async fn keys_never_reach_the_log() {
     }
 }
 
+// the review fixes. each test names the finding it closes
+
+/// T1: with no ingest token the server's own workspace stays open for key management (the
+/// self-host rule), but a key made in that state stops once an operator sets the token
+#[tokio::test]
+async fn a_key_made_before_the_ingest_token_stops_once_it_is_set() {
+    let fx = Fx::start(Opts::default()).await;
+    let open_key = fixture::mint(&fx, None, None).await;
+    assert_eq!(fx.audr(Some(&open_key), None, None).await.0, Http::OK, "open state: the key works");
+
+    // the operator sets PRICELAB_INGEST_TOKEN and restarts
+    let base = fixture::serve(fixture::reopen(&fx, "acct_fixture", true)).await;
+    let (status, body) = send(fx.http.post(format!("{base}/api/audr")).bearer_auth(&open_key).body(record())).await;
+    assert_eq!(status, Http::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "invalid_key");
+    assert!(body["error"].as_str().unwrap().contains("made before an ingest token was set"), "{body}");
+    // the token works, and a key made with it works
+    assert_eq!(send(fx.http.post(format!("{base}/api/audr")).bearer_auth(LEGACY).body(record())).await.0, Http::OK);
+    let (status, made) = send(fx.http.post(format!("{base}/api/keys")).bearer_auth(LEGACY).json(&json!({}))).await;
+    assert_eq!(status, Http::OK, "{made}");
+    let key = made["key"].as_str().unwrap();
+    assert_eq!(send(fx.http.post(format!("{base}/api/audr")).bearer_auth(key).body(record())).await.0, Http::OK);
+    assert_eq!(stored(&fx.a), 3, "the open key's call after the token did not land");
+}
+
+/// T2: a scoped key opens only the routes its scopes name. every browser route that picks a
+/// workspace (cookie or the server's own) refuses it, and nothing changes behind the refusal
+#[tokio::test]
+async fn an_api_key_is_refused_on_browser_routes() {
+    let fx = Fx::start(Opts::default()).await;
+    let key = fixture::mint(&fx, None, Some(&["ingest:write", "policy:read", "ontology:read", "read"])).await;
+    let cap = json!(crate::harness::Rule { action: crate::harness::Action::Cap, ..Default::default() });
+    let calls = [
+        (reqwest::Method::POST, "/api/harness/rule", Some(cap.clone())),
+        (reqwest::Method::POST, "/api/mcp/token", None),
+        (reqwest::Method::POST, "/api/ontology/approve", Some(json!({}))),
+        (reqwest::Method::POST, "/api/sources/run", Some(json!({}))),
+        (reqwest::Method::GET, "/api/state", None),
+        (reqwest::Method::GET, "/api/auth", None),
+        (reqwest::Method::POST, "/api/connect", Some(json!({"stripe_key": "sk_test_fixture"}))),
+        (reqwest::Method::POST, "/api/disconnect", None),
+    ];
+    for (method, path, body) in calls {
+        for cookie in [None, Some(fx.cookie())] {
+            let mut r = fx.req(method.clone(), path, Some(&key));
+            if let Some(b) = &body {
+                r = r.json(b);
+            }
+            if let Some(c) = &cookie {
+                r = r.header("cookie", c);
+            }
+            let (status, answer) = send(r).await;
+            assert_eq!(status, Http::FORBIDDEN, "{method} {path} cookie={}: {answer}", cookie.is_some());
+        }
+    }
+    assert_eq!(crate::harness::rule(&fx.a.db).unwrap().action, crate::harness::Action::Allow, "the rule did not change");
+    assert!(fx.a.db.get::<String>("mcp_token_hash").unwrap().is_none(), "no mcp token was made");
+    assert!(fx.app.get(&fx.b.id).is_some(), "the visitor workspace was not disconnected");
+}
+
+/// T3: the bearer scheme is read in any letter case, the same way on every route
+#[tokio::test]
+async fn the_bearer_scheme_is_read_in_any_case() {
+    let fx = Fx::start(Opts { legacy: true, ..Default::default() }).await;
+    let key = fixture::mint(&fx, None, None).await;
+    fixture::revoke(&fx, &key).await;
+    let auth = |scheme: &str, token: &str| format!("{scheme} {token}");
+    for scheme in ["bearer", "BEARER", "BeArEr"] {
+        let (status, body) = send(fx.req(reqwest::Method::POST, "/api/audr", None).header("authorization", auth(scheme, &key)).body(record())).await;
+        assert_eq!((status, body["code"].as_str()), (Http::UNAUTHORIZED, Some("key_revoked")), "{scheme}: {body}");
+        // a key cannot manage keys, whatever the case of the scheme
+        let (status, body) = send(fx.req(reqwest::Method::POST, "/api/keys", None).header("authorization", auth(scheme, &key)).json(&json!({}))).await;
+        assert_eq!(status, Http::FORBIDDEN, "{scheme}: {body}");
+        // the legacy token is read the same way
+        let (status, body) = send(fx.req(reqwest::Method::POST, "/api/audr", None).header("authorization", auth(scheme, LEGACY)).body(record())).await;
+        assert_eq!(status, Http::OK, "{scheme}: {body}");
+    }
+    // a key typed in capitals is still a key: refused, never another login
+    let (status, body) = fx.audr(Some(&key.to_uppercase()), None, None).await;
+    assert_eq!((status, body["code"].as_str()), (Http::UNAUTHORIZED, Some("invalid_key")), "{body}");
+    assert_eq!(stored(&fx.a), 3, "only the three legacy calls landed");
+}
+
+/// T4: a key is bound to the Stripe account its workspace ran on. the server's own workspace
+/// reopened on another account (same id, same mode) is another workspace to the key
+#[tokio::test]
+async fn a_key_stops_when_its_workspace_runs_on_another_stripe_account() {
+    let fx = Fx::start(Opts::default()).await;
+    let key = fixture::mint(&fx, None, None).await;
+    let same = fixture::serve(fixture::reopen(&fx, "acct_fixture", false)).await;
+    assert_eq!(send(fx.http.post(format!("{same}/api/audr")).bearer_auth(&key).body(record())).await.0, Http::OK);
+    let other = fixture::serve(fixture::reopen(&fx, "acct_other", false)).await;
+    let (status, body) = send(fx.http.post(format!("{other}/api/audr")).bearer_auth(&key).body(record())).await;
+    assert_eq!((status, body["code"].as_str()), (Http::UNAUTHORIZED, Some("invalid_key")), "{body}");
+    assert_eq!(stored(&fx.a), 1);
+}
+
+/// T4: signing in to the same Stripe account in the other mode never reuses (or restores) the
+/// workspace the first mode's data went into
+#[tokio::test]
+async fn a_sign_in_in_the_other_mode_gets_its_own_workspace() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let b = fx.b.id.clone();
+    let signed = |livemode: bool, ws: &str| oauth::Account {
+        account: "acct_fixture".into(),
+        email: String::new(),
+        name: String::new(),
+        livemode,
+        app: oauth::AppKind::Reader,
+        access: String::new(),
+        refresh: String::new(),
+        expires_at: 0,
+        connected_at: 0,
+        ws: ws.into(),
+    };
+    // same mode: the test-mode workspace is reused, from the account record or from the browser
+    assert_eq!(signed_in_ws(&fx.app, Some(&signed(false, &b)), "acct_fixture", false, None), Some(b.clone()));
+    assert_eq!(signed_in_ws(&fx.app, None, "acct_fixture", false, Some(b.clone())), Some(b.clone()));
+    // the other mode: neither
+    assert_eq!(signed_in_ws(&fx.app, Some(&signed(false, &b)), "acct_fixture", true, Some(b.clone())), None);
+    // a session restores its workspace only while the account's sign-in still points at it
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &signed(false, &b)).unwrap();
+    assert_eq!(restorable_account(&fx.app, &b).as_deref(), Some("acct_fixture"));
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &signed(true, "ws-live")).unwrap();
+    assert_eq!(restorable_account(&fx.app, &b), None);
+}
+
+/// T5: disconnect is the end of a signed-in workspace: its keys and its session record go, so
+/// no key can bring it back
+#[tokio::test]
+async fn disconnect_ends_a_signed_in_workspaces_keys_and_session() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let key = fixture::mint(&fx, Some(fx.cookie()), None).await;
+    fx.app.accounts.put(&oauth::session_key(&fx.b.id), &"acct_fixture").unwrap();
+    let (status, _) = send(fx.req(reqwest::Method::POST, "/api/disconnect", None).header("cookie", fx.cookie())).await;
+    assert_eq!(status, Http::OK);
+    assert!(fx.app.keys.find(&key).unwrap().is_none(), "the workspace's keys are gone");
+    assert!(fx.app.accounts.get::<String>(&oauth::session_key(&fx.b.id)).unwrap().is_none(), "nothing can restore it");
+    assert_eq!(fx.audr(Some(&key), None, None).await.0, Http::UNAUTHORIZED);
+}
+
+/// T5: an idle signed-in workspace leaves memory but keeps its database and keys, since a key
+/// or the browser brings it back; an idle pasted-key workspace is still closed for good
+#[tokio::test]
+async fn an_idle_signed_in_workspace_keeps_its_data() {
+    for linked in [true, false] {
+        let fx = Fx::start(Opts { linked, ..Default::default() }).await;
+        let key = fixture::mint(&fx, Some(fx.cookie()), None).await;
+        assert_eq!(fx.audr(Some(&key), None, None).await.0, Http::OK);
+        fx.b.last_seen.store(0, std::sync::atomic::Ordering::Relaxed);
+        drop_idle(&fx.app);
+        assert!(fx.app.get(&fx.b.id).is_none(), "linked={linked}: left memory");
+        let file = fx.dir.join(format!("ws/{}.db", fx.b.id));
+        assert_eq!(file.exists(), linked, "linked={linked}: database kept only when it can come back");
+        assert_eq!(fx.app.keys.find(&key).unwrap().is_some(), linked, "linked={linked}: keys kept only when it can come back");
+        if linked {
+            assert_eq!(Db::open(&file.display().to_string()).unwrap().cost_count().unwrap(), 1, "its data is still there");
+        }
+    }
+}
+
+/// T7: with keys off (no pepper) a key-shaped bearer gets a clear 503, and the legacy token works
+#[tokio::test]
+async fn keys_off_answers_503_for_a_key_and_the_legacy_token_still_works() {
+    let fx = Fx::start(Opts { keys_off: true, legacy: true, ..Default::default() }).await;
+    let key = format!("pl_test_{}", "a".repeat(43));
+    for path in ["/api/harness/rule", "/api/ontology", "/api/analysis"] {
+        let (status, body) = fx.get(path, Some(&key), None).await;
+        assert_eq!((status, body["code"].as_str()), (Http::SERVICE_UNAVAILABLE, Some("keys_off")), "{path}: {body}");
+    }
+    let (status, body) = fx.audr(Some(&key), None, None).await;
+    assert_eq!((status, body["code"].as_str()), (Http::SERVICE_UNAVAILABLE, Some("keys_off")), "{body}");
+    assert_eq!(fx.audr(Some(LEGACY), None, None).await.0, Http::OK);
+    assert_eq!(stored(&fx.a), 1);
+}
+
+/// no refusal for who works today: a self-hoster with only PRICELAB_INGEST_TOKEN (no pepper),
+/// and a visitor with a browser cookie
+#[tokio::test]
+async fn todays_self_hoster_and_visitor_keep_working() {
+    let fx = Fx::start(Opts { legacy: true, keys_off: true, ..Default::default() }).await;
+    let cap = json!(crate::harness::Rule { action: crate::harness::Action::Cap, ..Default::default() });
+    assert_eq!(fx.audr(Some(LEGACY), None, None).await.0, Http::OK);
+    assert_eq!(fx.get("/api/harness/check?customer=cus_fixture&model=m", Some(LEGACY), None).await.0, Http::OK);
+    // a browser route with the token as bearer, as a script would call it
+    assert_eq!(send(fx.req(reqwest::Method::POST, "/api/harness/rule", Some(LEGACY)).json(&cap)).await.0, Http::OK);
+    assert_eq!(fx.get("/api/state", Some(LEGACY), None).await.0, Http::OK);
+    assert_eq!(stored(&fx.a), 1);
+
+    let fx = Fx::start(Opts::default()).await;
+    let (status, state) = fx.get("/api/state", None, Some(fx.cookie())).await;
+    assert_eq!((status, state["visitor"].as_bool()), (Http::OK, Some(true)), "{state}");
+    assert_eq!(send(fx.req(reqwest::Method::POST, "/api/harness/rule", None).header("cookie", fx.cookie()).json(&cap)).await.0, Http::OK);
+    assert_eq!(fx.audr(None, Some(fx.cookie()), None).await.0, Http::OK);
+    assert_eq!(fixture::mint(&fx, Some(fx.cookie()), None).await.len(), 51);
+    assert_eq!(stored(&fx.b), 1);
+}
+
 /// one process-wide log sink at every level. a per-thread subscriber misses events while
 /// other tests run, so the capture is global; each test looks only for its own keys
 fn log_capture() -> Arc<Mutex<Vec<u8>>> {
@@ -364,6 +565,24 @@ mod fixture {
         }
     }
 
+    /// a running server on its own port, for the same app or one reopened from the same files
+    pub async fn serve(app: App) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
+        base
+    }
+
+    /// the same data dir and key store after a restart: the server's own workspace on `account`,
+    /// with or without the legacy ingest token
+    pub fn reopen(fx: &Fx, account: &str, legacy: bool) -> App {
+        let mut own = ws(DEFAULT_WS, fx.app.base.clone(), fx.a.db.clone(), false, false);
+        own.account = json!({"id": account});
+        let mut map = HashMap::new();
+        map.insert(DEFAULT_WS.to_string(), Arc::new(own));
+        App { workspaces: Arc::new(RwLock::new(map)), ingest_token: legacy.then(|| LEGACY.to_string()), ..fx.app.clone() }
+    }
+
     pub fn app(opts: Opts) -> (App, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("pricelab-key-tests-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(dir.join("ws")).unwrap();
@@ -372,7 +591,11 @@ mod fixture {
         let open = |p: std::path::PathBuf| Db::open(&p.display().to_string()).unwrap();
         let mut map = HashMap::new();
         map.insert(DEFAULT_WS.to_string(), Arc::new(ws(DEFAULT_WS, cfg.clone(), open(dir.join("pricelab.db")), false, opts.live)));
-        map.insert(visitor.clone(), Arc::new(ws(&visitor, cfg.clone(), open(dir.join(format!("ws/{visitor}.db"))), true, false)));
+        let mut b = ws(&visitor, cfg.clone(), open(dir.join(format!("ws/{visitor}.db"))), true, false);
+        if opts.linked {
+            b.link = Some(("acct_fixture".into(), oauth::AppKind::Reader));
+        }
+        map.insert(visitor.clone(), Arc::new(b));
         let accounts = open(dir.join("accounts.db"));
         let keys = crate::keys::Keyring::open(accounts.clone(), (!opts.keys_off).then(|| PEPPER.to_string())).unwrap();
         let app = App {
@@ -408,12 +631,13 @@ mod fixture {
     pub async fn mint_for(fx: &Fx, ws: &str, env: &str) -> String {
         let env = crate::keys::Environment::parse(env).unwrap();
         let ws = crate::keys::WorkspaceId::new(ws);
-        fx.app.keys.create(&ws, env, &crate::keys::Scope::HARNESS_DEFAULT, "test", 1).unwrap().0
+        fx.app.keys.create(&ws, env, "acct_fixture", false, &crate::keys::Scope::HARNESS_DEFAULT, "test", 1).unwrap().0
     }
 
     pub async fn revoke(fx: &Fx, key: &str) {
         let rec = fx.app.keys.find(key).unwrap().unwrap();
-        let (status, body) = send(fx.req(reqwest::Method::DELETE, &format!("/api/keys/{}", rec.id), None)).await;
+        let bearer = fx.app.ingest_token.clone();
+        let (status, body) = send(fx.req(reqwest::Method::DELETE, &format!("/api/keys/{}", rec.id), bearer.as_deref())).await;
         assert_eq!(status, Http::OK, "{body}");
     }
 }
