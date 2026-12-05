@@ -332,7 +332,7 @@ function checks(built) {
   for (const b of built) {
     const ids = new Set([...b.html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]))
     if ((b.html.match(/<h1[ >]/g) || []).length !== 1) errors.push(`${b.slug}: needs exactly one h1`)
-    if (/[—–·]/.test(b.source)) errors.push(`${b.slug}: an em dash, en dash or middle dot`)
+    if (/[\u2014\u2013\u00b7]/.test(b.source)) errors.push(`${b.slug}: an em dash, en dash or middle dot`)
     if (/\bPrice[Ll]ab\b/.test(b.source)) errors.push(`${b.slug}: write pricelab in lowercase`)
     if (/\b[sr]k_(live|test)_[A-Za-z0-9]{8,}/.test(b.source)) errors.push(`${b.slug}: a string shaped like a Stripe key`)
     if (/\bpl_(live|test)_[A-Za-z0-9]{12,}/.test(b.source)) errors.push(`${b.slug}: a string shaped like a pricelab key`)
