@@ -50,6 +50,37 @@ pub struct ModelResult {
     /// default) or pricelab's engine, for shapes Stripe has no native object for
     #[serde(default, skip_serializing_if = "is_stripe")]
     pub priced_by: crate::engine::PricedBy,
+    /// Whether an engine-priced model also includes a Stripe preview. Older replays omitted this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_pricing: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PricingSource {
+    Stripe,
+    Engine,
+    Mixed,
+    Unknown,
+}
+
+impl PricingSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stripe => "stripe",
+            Self::Engine => "pricelab",
+            Self::Mixed => "mixed",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn words(self) -> Option<&'static str> {
+        match self {
+            Self::Stripe => None,
+            Self::Engine => Some("priced by pricelab, not by Stripe"),
+            Self::Mixed => Some("includes rows priced by pricelab and Stripe invoice previews"),
+            Self::Unknown => Some("saved replay does not identify every pricing source"),
+        }
+    }
 }
 
 fn is_stripe(p: &crate::engine::PricedBy) -> bool {
@@ -71,6 +102,62 @@ pub struct Replay {
     pub stripe_previews: usize,
     pub error: Option<String>,
     pub took_ms: u128,
+}
+
+impl Replay {
+    pub fn pricing_source(&self, model: &ModelResult) -> PricingSource {
+        use PricingSource::{Engine, Mixed, Stripe, Unknown};
+
+        match (model.priced_by, model.mixed_pricing) {
+            (crate::engine::PricedBy::Stripe, _) => return Stripe,
+            (_, Some(true)) => return Mixed,
+            (_, Some(false)) => return Engine,
+            (_, None) => {}
+        }
+
+        let mut stripe = false;
+        let mut engine = false;
+        let mut zero_without_preview = false;
+        let mut missing = self.rows.is_empty();
+        for row in &self.rows {
+            let Some((amounts, previews)) = row.models.get(&model.id).zip(row.previews.get(&model.id)) else {
+                missing = true;
+                continue;
+            };
+            missing |= amounts.is_empty() || amounts.len() != previews.len();
+            for (amount, preview) in amounts.iter().zip(previews) {
+                // A native window with no Stripe preview has a zero total.
+                if !preview.is_empty() {
+                    stripe = true;
+                } else if *amount != 0 {
+                    engine = true;
+                } else {
+                    zero_without_preview = true;
+                }
+            }
+        }
+        match (stripe, engine) {
+            (true, true) => Mixed,
+            _ if missing => Unknown,
+            (true, false) if !zero_without_preview => Stripe,
+            // The legacy writer counted every completed native window in stripe_previews.
+            // With one engine-marked draft, any remaining completed windows belong to it.
+            (true, false)
+                if self.done > self.stripe_previews
+                    && self
+                        .results
+                        .iter()
+                        .filter(|m| !is_stripe(&m.priced_by))
+                        .count()
+                        == 1 =>
+            {
+                Mixed
+            }
+            (false, true) => Engine,
+            (false, false) if self.stripe_previews == 0 => Engine,
+            _ => Unknown,
+        }
+    }
 }
 
 pub fn shadow_key(m: &PricingModel, plan: &str, c: &Component) -> String {
@@ -143,6 +230,7 @@ pub fn summarise(
         biggest_rise: biggest,
         revenue_by_window: by_w,
         priced_by: crate::engine::PricedBy::Stripe,
+        mixed_pricing: None,
     }
 }
 

@@ -2,6 +2,14 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## pricing engine, money levers and test quotes
+
+- `what_if` opens `GET /v1/contracts` for approved contract IDs and inline contract calculations at `POST /v1/contracts`, `/v1/whatif` and `/v1/replay`. API keys need `ontology:read`. Send recorded usage and a cutoff date. The API returns engine invoice lines and reports whether Stripe can represent the shape. Its label is `priced by pricelab, not by Stripe`.
+- Workspace replay reports Stripe previews and engine prices using the saved amounts and preview IDs. Read saved replays with `GET /v1/replays/{id}` or MCP's `replay_results` at the default flag settings. Starting a replay with engine-priced drafts through `POST /v1/replays` still requires `what_if`. Switches refuse drafts with engine prices and explain that they have no switchable Stripe prices.
+- `money_levers` opens `GET /v1/levers` to finance, admins and owners, or `read` keys delegated by one of those active members. It shows what was found, the basis and next action, and the amount already recovered. With `webhooks_out` enabled, a read queues signed `lever.found` events for open findings and `ledger.gap_found` for unbilled usage. Each endpoint gets a finding once per event type. Delivery and retries pause when either flag is off and resume with the same attempt count.
+- `agent_quote` opens `POST /v1/quotes` and `POST /v1/paid-requests` on SQLite for sandbox workspaces, with `quote:write` for delegated keys. A quote is for one ontology unit, rounds up to the least whole-cent price that meets the approved margin and expires in five minutes. It carries simulated x402 v2 and MPP challenge data. After expiration, replaying the original `Idempotency-Key` and request returns `410 quote_expired` for the rest of the key's 24-hour retention period. Use a new key for a fresh quote. A paid request needs an `Idempotency-Key` and a unique `test_` receipt reference that matches the quote's amount and currency. The trailing 90-day agent totals in `/v1/margin` use simulated revenue and expected costs. Stripe-billed amounts continue to come from Stripe. On Postgres, turning on `agent_quote` or calling the two write endpoints returns `501`.
+- MCP discovery starts with six tools. Enabling `mcp_tools_v2` and the matching feature flag adds read tools for contracts, what-if, replay, money levers, quote price preview and simulated agent margin. Use HTTP to issue a quote ID and record its receipt.
+
 ## public api on the platform layer (restack)
 
 The public api now sits on the platform layer (roles, Postgres, export and delete, the closed check).

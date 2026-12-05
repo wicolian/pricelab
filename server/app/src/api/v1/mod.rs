@@ -18,6 +18,9 @@ pub mod connect;
 pub mod decide;
 pub mod digest;
 pub mod error;
+mod engine;
+mod lever_routes;
+mod quotes;
 pub mod idem;
 pub mod mcp_tools;
 pub mod openapi;
@@ -51,6 +54,10 @@ pub struct SwitchScope;
 pub struct ApproveScope;
 pub struct HooksScope;
 pub struct OntologyScope;
+pub struct QuoteScope;
+impl NeedScope for QuoteScope {
+    const SCOPE: Scope = Scope::QuoteWrite;
+}
 impl NeedScope for ReadScope {
     const SCOPE: crate::keys::Scope = crate::keys::Scope::Read;
 }
@@ -141,6 +148,7 @@ pub(super) struct Authorized {
 
 pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck: bool) -> Result<Authorized, Response> {
     let keys_route = matches!(path, "/v1/keys" | "/v1/keys/{id}");
+    let contract_read = contract_calculation(path);
     let auth = &parts.headers.get_all(header::AUTHORIZATION);
     if auth.iter().count() > 1 || auth.iter().any(|value| value.to_str().is_err()) {
         return Err(V1Error::bad("Send one readable Authorization header").into_response());
@@ -152,7 +160,7 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
             !parts.headers.contains_key(header::AUTHORIZATION)
                 && (super::cookie_ws(&parts.headers).is_some()
                     || (keys_route && app.ingest_token.is_none())
-                    || (app.base.default_readonly && matches!(parts.method, Method::GET | Method::HEAD)))
+                    || (app.base.default_readonly && (matches!(parts.method, Method::GET | Method::HEAD) || contract_read)))
         }
         gate::Credential::Legacy => keys_route,
         gate::Credential::Malformed => return Err(V1Error::bad("Send one readable Authorization header").into_response()),
@@ -163,7 +171,8 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
 
     let legacy = credential == gate::Credential::Legacy;
     let scope = match (path, &parts.method) {
-        ("/v1/ontology", _) => Scope::OntologyRead,
+        ("/v1/ontology" | "/v1/contracts" | "/v1/whatif" | "/v1/replay", _) => Scope::OntologyRead,
+        ("/v1/quotes" | "/v1/paid-requests", _) => Scope::QuoteWrite,
         ("/v1/switches", &Method::POST) | ("/v1/replays", &Method::POST) => Scope::SwitchWrite,
         ("/v1/switches/{id}/confirm", _) => Scope::SwitchApprove,
         ("/v1/drafts" | "/v1/sync" | "/v1/ontology/drafts" | "/v1/digest" | "/v1/digest/test", &Method::POST | &Method::PUT) => Scope::Write,
@@ -178,6 +187,9 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
         };
         let maker = key_maker(app, &ws, &rec.id).await.map_err(IntoResponse::into_response)?;
         require_maker(&maker, scope).map_err(IntoResponse::into_response)?;
+        if path == "/v1/levers" && !matches!(maker, KeyMaker::Active(role) if MONEY.has(role)) {
+            return Err(V1Error::new(StatusCode::FORBIDDEN, Code::ForbiddenRole, "Money levers require a key made by an active finance, admin or owner member").into_response());
+        }
         (ws, Principal::key(app, &rec))
     } else {
         if recheck {
@@ -198,20 +210,33 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
         (ws, who)
     };
     let demo = is_demo(app, &ws);
-    if !matches!(parts.method, Method::GET | Method::HEAD) {
+    if !matches!(parts.method, Method::GET | Method::HEAD) && !contract_read {
         let flag = match path {
             "/v1/switches" | "/v1/switches/{id}/confirm" => Some(Flag::Approvals),
             "/v1/ontology/drafts/{id}/approve" => Some(Flag::OntologyApprove),
             "/v1/digest" | "/v1/digest/test" => Some(Flag::DigestDecision),
+            "/v1/quotes" | "/v1/paid-requests" => {
+                quotes::need_sqlite(app).map_err(IntoResponse::into_response)?;
+                quotes::need_test(&ws).map_err(IntoResponse::into_response)?;
+                Some(Flag::AgentQuote)
+            }
             p if p.starts_with("/v1/webhooks") => Some(Flag::WebhooksOut),
             _ => None,
         };
         if let Some(flag) = flag {
             need_flag(app, &ws, flag).await.map_err(IntoResponse::into_response)?;
         }
+        if path == "/v1/replays" && parts.method == Method::POST {
+            decide::need_engine_replay(app, &ws).await.map_err(IntoResponse::into_response)?;
+        }
         need_writable(demo, "make this change").map_err(IntoResponse::into_response)?;
     }
     Ok(Authorized { ws, who, demo, scope })
+}
+
+/// These POST handlers evaluate input and never change workspace state.
+fn contract_calculation(path: &str) -> bool {
+    matches!(path, "/v1/contracts" | "/v1/whatif" | "/v1/replay")
 }
 
 /// the role floor for a delegated scope, also used when issuing the key
@@ -367,6 +392,7 @@ pub fn routes(r: gate::Routes) -> gate::Routes {
     r.get("/v1/openapi.json", openapi::serve, Public("the public api description"))
         // see
         .get("/v1/margin", see::margin, Scoped(EVERYONE))
+        .get("/v1/levers", lever_routes::get, Scoped(MONEY))
         .get("/v1/customers", see::customers, Scoped(EVERYONE))
         .get("/v1/customers/{id}", see::customer, Scoped(EVERYONE))
         .get("/v1/coverage", see::coverage, Scoped(EVERYONE))
@@ -376,6 +402,12 @@ pub fn routes(r: gate::Routes) -> gate::Routes {
         .post("/v1/drafts", decide::make_drafts, Scoped(EDITORS))
         .post("/v1/replays", decide::start_replay, Scoped(MONEY))
         .get("/v1/replays/{id}", decide::replay, Scoped(EVERYONE))
+        .get("/v1/contracts", engine::contracts, Scoped(EVERYONE))
+        .post("/v1/contracts", engine::calculate, Scoped(EVERYONE))
+        .post("/v1/whatif", engine::what_if, Scoped(EVERYONE))
+        .post("/v1/replay", engine::contract_replay, Scoped(EVERYONE))
+        .post("/v1/quotes", quotes::quote, Scoped(MONEY))
+        .post("/v1/paid-requests", quotes::paid, Scoped(MONEY))
         // act
         .get("/v1/switches", act::list, Scoped(EVERYONE))
         .post("/v1/switches", act::propose, Scoped(MONEY))

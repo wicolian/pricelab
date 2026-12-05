@@ -390,6 +390,10 @@ fn stale() -> V1Error {
 fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Diff, Execution), V1Error> {
     let p: crate::pricing::Proposals = ws.db.get("proposals")?.ok_or_else(|| V1Error::not_ready("No pricing drafts yet. POST /v1/drafts makes them"))?;
     let m = p.models.iter().find(|m| m.id == model).ok_or_else(|| V1Error::bad(format!("No draft with id {model}. GET /v1/drafts lists them")))?;
+    if m.priced_by() == pricelab_core::engine::PricedBy::Engine {
+        return Err(V1Error::new(StatusCode::CONFLICT, Code::MappedShapeNeedsPush,
+            "This draft contains engine-priced shapes without switchable Stripe prices. No customers were moved"));
+    }
     let saved: crate::replay::SavedReplay = ws.db.get("replay")?.filter(|r: &crate::replay::SavedReplay| r.replay.status == "done")
         .ok_or_else(|| V1Error::not_ready("No finished replay. POST /v1/replays, then propose"))?;
     let r = saved.replay;

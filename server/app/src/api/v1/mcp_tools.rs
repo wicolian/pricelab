@@ -12,7 +12,7 @@
 //! owners and admins. every tool runs the same function as its /v1 route.
 
 use super::super::{App, Ws, make_proposals_for, start_replay_for};
-use super::{Principal, act};
+use super::{Principal, act, engine, lever_routes, quotes};
 use crate::keys::Scope;
 use crate::platform::flags::Flag;
 use serde_json::{Value, json};
@@ -129,7 +129,7 @@ async fn visible(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Ve
 
 /// the extra tools for tools/list, in the same shape as the first six
 pub async fn list(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Vec<Value> {
-    visible(app, ws, key)
+    let mut tools: Vec<Value> = visible(app, ws, key)
         .await
         .into_iter()
         .map(|t| {
@@ -139,7 +139,98 @@ pub async fn list(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> V
                 "annotations": {"title": t.title, "readOnlyHint": read_only, "destructiveHint": t.destructive, "idempotentHint": read_only, "openWorldHint": false},
             })
         })
-        .collect()
+        .collect();
+    tools.extend(engine_tools(app, ws, key).await.into_iter().map(|tool| {
+        json!({
+            "name": tool.name, "title": tool.title, "description": tool.description, "inputSchema": (tool.input)(),
+            "annotations": {"title": tool.title, "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+        })
+    }));
+    tools
+}
+
+struct EngineTool {
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    flag: Flag,
+    input: fn() -> Value,
+}
+
+fn period() -> Value {
+    json!({"type":"object","required":["to","usage"],"additionalProperties":false,
+        "properties":{
+            "to":{"type":"string","format":"date"},
+            "usage":{"type":"array","items":{"type":"object","required":["day","meter","quantity"],
+                "properties":{"day":{"type":"string","format":"date"},"time":{"type":"string"},"meter":{"type":"string"},
+                    "tenant":{"type":"string"},"quantity":{"type":"integer"}}}}
+        }
+    })
+}
+
+fn contract_ref() -> Value {
+    json!({"oneOf":[{"type":"string","description":"Approved contract ID in this workspace"},
+        {"type":"object","description":"Inline pricing engine contract, including its price book and billing terms"}]})
+}
+
+fn contract_input() -> Value {
+    json!({"type":"object","required":["contract","period"],"additionalProperties":false,
+        "properties":{"contract":contract_ref(),"period":period()}})
+}
+
+fn whatif_input() -> Value {
+    json!({"type":"object","required":["current","proposed","period","cost_cents"],"additionalProperties":false,
+        "properties":{"current":contract_ref(),"proposed":contract_ref(),"period":period(),
+            "cost_cents":{"type":"integer","minimum":0}}})
+}
+
+fn replay_input() -> Value {
+    json!({"type":"object","required":["rows"],"additionalProperties":false,
+        "properties":{"rows":{"type":"array","items":contract_input(),"minItems":1,"maxItems":100}}})
+}
+
+fn quote_input() -> Value {
+    json!({"type":"object","required":["feature","expected_cost_micros"],"additionalProperties":false,
+        "properties":{"feature":{"type":"string"},"expected_cost_micros":{"type":"integer","minimum":1},
+            "customer":{"type":"string","description":"Customer ID, omitted for an anonymous payer"}}})
+}
+
+const ENGINE_TOOLS: [EngineTool; 7] = [
+    EngineTool { name: "pricing_contracts", title: "Approved pricing contracts", description: "List approved pricing contracts in this workspace.", flag: Flag::WhatIf, input: no_input },
+    EngineTool { name: "price_contract", title: "Price a contract", description: "Validate a pricing contract and compute invoice lines through a cutoff from supplied usage.", flag: Flag::WhatIf, input: contract_input },
+    EngineTool { name: "pricing_whatif", title: "Compare two contracts", description: "Compute what current and proposed contracts would bill for the same recorded usage and cost.", flag: Flag::WhatIf, input: whatif_input },
+    EngineTool { name: "replay_contracts", title: "Replay contracts", description: "Price recorded contract periods in the pricelab engine.", flag: Flag::WhatIf, input: replay_input },
+    EngineTool { name: "money_levers", title: "Money found and recovered", description: "Read findings, safe next actions and the found and recovered totals.", flag: Flag::MoneyLevers, input: no_input },
+    EngineTool { name: "quote_request", title: "Preview an agent price quote", description: "Calculate the sandbox quote price per ontology unit. Use POST /v1/quotes to issue a quote ID.", flag: Flag::AgentQuote, input: quote_input },
+    EngineTool { name: "agent_request_margin", title: "Simulated agent request margin", description: "Read the last 90 days of simulated agent receipts and expected gross margin.", flag: Flag::AgentQuote, input: no_input },
+];
+
+async fn engine_tools(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Vec<&'static EngineTool> {
+    let Ok(flags) = app.gov.flags(Some(&ws.id)).await else { return vec![] };
+    if !flags.on(Flag::McpToolsV2) {
+        return vec![];
+    }
+    let maker = match key {
+        Some(k) if flags.on(Flag::MoneyLevers) || flags.on(Flag::AgentQuote) => super::key_maker(app, ws, &k.id).await.ok(),
+        _ => None,
+    };
+    let money = matches!(maker, Some(super::KeyMaker::Active(role)) if crate::platform::roles::MONEY.has(role));
+    let agent = money && key.is_some_and(|k| k.scopes.contains(&Scope::QuoteWrite))
+        && !super::super::is_demo(app, ws) && quotes::need_test(ws).is_ok() && quotes::need_sqlite(app).is_ok();
+    ENGINE_TOOLS.iter().filter(|t| flags.on(t.flag) && match t.flag {
+        Flag::MoneyLevers => money,
+        Flag::AgentQuote => agent,
+        Flag::WhatIf => key.is_none_or(|k| k.scopes.contains(&Scope::OntologyRead)),
+        _ => false,
+    }).collect()
+}
+
+fn args_as<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, super::V1Error> {
+    serde_json::from_value(args.clone()).map_err(|e| super::V1Error::bad(e.to_string()))
+}
+
+fn tool_json<T: serde::Serialize>(result: Result<T, super::V1Error>) -> Result<Value, String> {
+    result.and_then(|out| serde_json::to_value(out).map_err(super::V1Error::internal)).map_err(text)
 }
 
 fn text(e: super::error::V1Error) -> String {
@@ -149,6 +240,20 @@ fn text(e: super::error::V1Error) -> String {
 /// answer an extra tool. None: not a tool this caller sees here (the caller says "unknown tool").
 /// Some(Err): the tool ran and refused, in words for the person
 pub async fn call(app: &App, ws: &Arc<Ws>, key: Option<&crate::keys::KeyRecord>, demo: bool, name: &str, args: &Value) -> Option<Result<Value, String>> {
+    if ENGINE_TOOLS.iter().any(|t| t.name == name) {
+        let tool = engine_tools(app, ws, key).await.into_iter().find(|t| t.name == name)?;
+        tracing::info!(target: "pricelab::mcp", workspace = %ws.id, tool = tool.name, "pricing read called");
+        return Some(match tool.name {
+            "pricing_contracts" => tool_json(engine::list(ws)),
+            "price_contract" => tool_json(args_as(args).and_then(|input| engine::contract(ws, input))),
+            "pricing_whatif" => tool_json(args_as(args).and_then(|input| engine::compare(ws, input))),
+            "replay_contracts" => tool_json(args_as(args).and_then(|input| engine::replay(ws, input))),
+            "money_levers" => lever_routes::read(app, ws).await.map_err(text),
+            "quote_request" => tool_json(args_as(args).and_then(|input| quotes::preview(ws, input))),
+            "agent_request_margin" => tool_json(quotes::revenue(ws)),
+            _ => return None,
+        });
+    }
     let tool = visible(app, ws, key).await.into_iter().find(|t| t.name == name)?;
     let who = key.map(|k| Principal::key(app, k))?;
     let str_arg = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
@@ -174,12 +279,17 @@ pub async fn call(app: &App, ws: &Arc<Ws>, key: Option<&crate::keys::KeyRecord>,
             }
             Err(e) => Err(e.1),
         },
-        "run_replay" => match start_replay_for(app, ws) {
+        "run_replay" => {
+            if let Err(e) = super::decide::need_engine_replay(app, ws).await {
+                return Some(Err(text(e)));
+            }
+            match start_replay_for(app, ws) {
             Ok(r) => {
                 super::audit(app, ws, &who, "replay.started", "replay", &super::decide::replay_id(&r), json!({"via": "mcp"})).await;
                 Ok(json!({"replay": super::decide::replay_id(&r), "status": r.status, "next": "replay_results, in a minute or two"}))
             }
             Err(e) => Err(e.1),
+            }
         },
         "propose_switch" => {
             let customers: Vec<String> = args["customers"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();

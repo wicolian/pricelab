@@ -1710,6 +1710,9 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
     };
     let model = p.models.iter().find(|m| m.id == req.model)
         .ok_or_else(|| bad(StatusCode::BAD_REQUEST, "Unknown pricing model"))?;
+    if model.priced_by() == pricelab_core::engine::PricedBy::Engine {
+        return Err(SwitchFailure::App(bad(StatusCode::CONFLICT, "This draft contains engine-priced shapes without switchable Stripe prices. No customers were moved")));
+    }
     let valid: Vec<String> =
         req.customers.iter().filter(|id| snap.customers.iter().any(|c| &c.id == *id)).cloned().collect();
     // a running price lock or custom deal from the finance notes keeps a customer where they are

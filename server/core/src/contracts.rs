@@ -45,12 +45,13 @@ pub fn margin(contract: &Contract, usage: &[Usage], cost_cents: i64, to: NaiveDa
     let statement = engine::statement(contract, usage, to)?;
     let priced_by = engine::priced_by(&engine::map(contract));
     let revenue = statement.total;
+    let profit = revenue.checked_sub(cost_cents).ok_or(engine::Error::Overflow)?;
     Ok(ContractMargin {
         contract: contract.id.clone(),
         customer: contract.customer.clone(),
         revenue_cents: revenue,
         cost_cents,
-        margin_pct: pct(revenue - cost_cents, revenue),
+        margin_pct: pct(profit, revenue),
         invoices: statement.invoices.len(),
         priced_by,
         priced_by_words: priced_by.words().into(),
@@ -66,7 +67,7 @@ pub fn margin(contract: &Contract, usage: &[Usage], cost_cents: i64, to: NaiveDa
 pub fn what_if(current: &Contract, proposed: &Contract, usage: &[Usage], cost_cents: i64, to: NaiveDate) -> Result<WhatIf, engine::Error> {
     let a = margin(current, usage, cost_cents, to)?;
     let b = margin(proposed, usage, cost_cents, to)?;
-    let change = b.revenue_cents - a.revenue_cents;
+    let change = b.revenue_cents.checked_sub(a.revenue_cents).ok_or(engine::Error::Overflow)?;
     Ok(WhatIf { change_pct: pct(change, a.revenue_cents), change_cents: change, current: a, proposed: b })
 }
 

@@ -7,7 +7,7 @@ use super::{Ctx, Meta, Out, ReadScope, V1Error, meta};
 use crate::margin::Analysis;
 use axum::{
     Json,
-    extract::{Path, Query},
+    extract::{Path, Query, State},
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -58,6 +58,9 @@ pub struct MarginOut {
     pub loss_per_month_cents: i64,
     /// the customer who loses the most; null when nobody loses money
     pub worst_customer: Option<WorstCustomer>,
+    /// Simulated agent receipts and estimated costs for the trailing 90 days.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_requests: Option<super::quotes::AgentRevenue>,
     pub by_plan: Vec<PlanRow>,
     pub by_feature: Vec<FeatureRow>,
     /// the one next step, as a command
@@ -98,8 +101,14 @@ pub(super) fn worst(a: &Analysis) -> Option<WorstCustomer> {
 #[utoipa::path(get, path = "/v1/margin", tag = "see",
     responses((status = 200, body = MarginOut), (status = 409, description = "No margin check yet (not_ready)", body = super::error::ErrorBody)),
     security(("api_key" = ["read"])))]
-pub async fn margin(c: Ctx<ReadScope>) -> Out<MarginOut> {
-    Ok(Json(margin_out(&c.ws, c.demo)?))
+pub async fn margin(State(app): State<super::App>, c: Ctx<ReadScope>) -> Out<MarginOut> {
+    let mut out = margin_out(&c.ws, c.demo)?;
+    if app.gov.flag_on(crate::platform::flags::Flag::AgentQuote, &c.ws.id).await
+        && !c.demo && super::quotes::need_sqlite(&app).is_ok() && super::quotes::need_test(&c.ws).is_ok()
+    {
+        out.agent_requests = Some(super::quotes::revenue(&c.ws)?);
+    }
+    Ok(Json(out))
 }
 
 pub(super) fn margin_out(ws: &super::Ws, demo: bool) -> Result<MarginOut, V1Error> {
@@ -118,6 +127,7 @@ pub(super) fn margin_out(ws: &super::Ws, demo: bool) -> Result<MarginOut, V1Erro
         customers_losing_money: a.totals.loss_customers,
         loss_per_month_cents: a.alarm.leak_per_month_cents,
         worst_customer: worst,
+        agent_requests: None,
         by_plan: a.by_plan.iter().map(|p| PlanRow {
             plan: p.plan_name.clone(),
             customers: p.customers,
