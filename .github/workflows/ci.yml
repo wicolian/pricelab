@@ -179,10 +179,8 @@ jobs:
           uv run mypy
           uv run pytest
           uv build
-      - name: licence copies match the repo licence
-        run: |
-          diff LICENSE sdk/typescript/LICENSE
-          diff LICENSE sdk/python/LICENSE
+      - name: sdk package names and apache-2.0 licence, as npm pack and the wheel show them
+        run: bash scripts/check-sdk-packages.sh
 
   sdk-rust:
     runs-on: ubuntu-latest
@@ -200,7 +198,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit,cargo-deny
-      - run: cargo fmt -p pricelab-sdk -p pricelab-402 -- --check
+      - run: cargo fmt -p pricelab -p pricelab-402 -- --check
       - run: cargo clippy --locked --all-targets --no-deps -- -D warnings
       - run: cargo test --locked
       - run: cargo deny --locked check

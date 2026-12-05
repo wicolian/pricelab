@@ -1,10 +1,10 @@
 # pricelab Rust SDK
 
-`pricelab-sdk` provides typed quotes and simulated receipts, AUDR reporting and the model guard. The client uses the pricing returned by pricelab. For local math, use the shared Rust engine re-exported as `pricelab_sdk::pricing`.
+The `pricelab` crate provides typed quotes and simulated receipts, AUDR reporting and the model guard. The client uses the pricing returned by pricelab. For local math, use the shared Rust engine re-exported as `pricelab::pricing`.
 
 ```toml
 [dependencies]
-pricelab-sdk = { path = "path/to/pricelab/sdk/rust/pricelab-sdk" }
+pricelab = { path = "path/to/pricelab/sdk/rust/pricelab-sdk" }
 ```
 
 Create a `Client` with the server origin and bearer credential. Call `check` for a structured guard decision, or `guard` for the model to call. A server cap is a typed `Error::Cap`. A guard failure within its 150 ms request budget lets the original model proceed. Use `report_cost` for one observed call or `report_audr` for a batch of existing records. Keep the AUDR record IDs stable when resending an application-level batch.
@@ -32,3 +32,7 @@ cargo run --locked -p pricelab-402 --example sandbox -- app_events 20001
 Substitute the feature event and expected cost for your sandbox ontology. The example starts two loopback routes and prints the bare response, challenge, successful retry and replay refusal.
 
 Both crates have `publish = false`. Keep this workspace under `sdk/rust` and run its Cargo commands there.
+
+## Licence
+
+The `pricelab` and `pricelab-402` crates are open source under the [Apache License 2.0](pricelab-sdk/LICENSE-APACHE). Neither is published to crates.io yet.

@@ -159,4 +159,4 @@ For your own AUDR records: `pl.record(record)` queues one; `pl.send_records([...
 - OpenAI chat streams only carry usage when you ask for it (`stream_options={"include_usage": True}`); without it the call is reported with no token counts.
 - Streams are patched in place (the stream's class is swapped for a subclass that reports as it is read). A stream you stop reading is reported when you close it or it is garbage collected; one you never start reading is not reported.
 
-Source available under the [pricelab License](LICENSE).
+Open source under the [Apache License 2.0](LICENSE-APACHE). The PyPI package name is `pricelab`.

@@ -1,8 +1,8 @@
 {
-  "name": "@pricelab/sdk",
+  "name": "pricelab",
   "version": "0.1.0",
   "description": "Report what each AI call costs per Stripe customer to pricelab, and ask before a call runs. Wraps the OpenAI and Anthropic clients and the Vercel AI SDK. Fails open.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -13,7 +13,7 @@
     },
     "./package.json": "./package.json"
   },
-  "files": ["dist", "LICENSE", "README.md"],
+  "files": ["dist", "LICENSE-APACHE", "README.md"],
   "sideEffects": false,
   "engines": {
     "node": ">=20"

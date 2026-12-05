@@ -13,10 +13,10 @@ use axum::{
     routing::{get, post},
 };
 use mpp::protocol::core::Base64UrlJson;
+use pricelab::{Client, PaidRequest, QuoteRequest};
 use pricelab_402::{
     NoRoutes, QUOTE_ID_HEADER, Sandbox, SimulationKey, TEST_KEY_HEADER, TEST_RECEIPT_HEADER,
 };
-use pricelab_sdk::{Client, PaidRequest, QuoteRequest};
 use serde_json::{Value, json};
 use x402_types::util::Base64Bytes;
 

@@ -15,7 +15,7 @@ use axum::{
 };
 use chrono::{DateTime, FixedOffset, Utc};
 use mpp::protocol::core::PaymentChallenge;
-use pricelab_sdk::{Client, PaidRequest, Quote, QuoteRequest};
+use pricelab::{Client, PaidRequest, Quote, QuoteRequest};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -86,7 +86,7 @@ enum Failure {
     #[error("pricelab returned an invalid sandbox quote or receipt")]
     Invalid,
     #[error("pricelab could not issue a quote or record a receipt")]
-    Api(#[from] pricelab_sdk::Error),
+    Api(#[from] pricelab::Error),
 }
 
 impl IntoResponse for Failure {

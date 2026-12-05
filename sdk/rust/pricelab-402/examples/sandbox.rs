@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 use axum::{Router, http::StatusCode, routing::get};
+use pricelab::{Client, Quote, QuoteRequest};
 use pricelab_402::{QUOTE_ID_HEADER, Sandbox, SimulationKey, TEST_KEY_HEADER, TEST_RECEIPT_HEADER};
-use pricelab_sdk::{Client, Quote, QuoteRequest};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

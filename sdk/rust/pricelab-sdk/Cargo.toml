@@ -1,10 +1,10 @@
 [package]
-name = "pricelab-sdk"
+name = "pricelab"
 description = "Typed Rust client for the pricelab API and AUDR"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-license-file = "../../../LICENSE"
+license = "Apache-2.0"
 
 [dependencies]
 chrono.workspace = true

@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
-use pricelab_sdk::{CallCost, Client, Environment, Error, GuardAction, Operation, Usage};
+use pricelab::{CallCost, Client, Environment, Error, GuardAction, Operation, Usage};
 use serde_json::{Value, json};
 
 #[tokio::test]

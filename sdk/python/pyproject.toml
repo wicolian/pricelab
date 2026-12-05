@@ -8,8 +8,8 @@ version = "0.1.0"
 description = "Report what each AI call costs per Stripe customer to pricelab, and ask before a call runs. Wraps the OpenAI and Anthropic clients. Fails open."
 readme = "README.md"
 requires-python = ">=3.10"
-license = "LicenseRef-pricelab-1.0"
-license-files = ["LICENSE"]
+license = "Apache-2.0"
+license-files = ["LICENSE-APACHE"]
 authors = [{ name = "Koushik Venkatesan" }]
 keywords = ["pricelab", "stripe", "pricing", "usage-based-billing", "ai", "llm", "cost", "margin", "audr", "openai", "anthropic"]
 classifiers = [
@@ -39,7 +39,7 @@ dev = ["pytest>=8", "pytest-asyncio>=0.24", "openai>=1.50", "anthropic>=0.40", "
 packages = ["src/pricelab"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/pricelab", "tests", "README.md", "LICENSE", "pyproject.toml"]
+include = ["src/pricelab", "tests", "README.md", "LICENSE-APACHE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

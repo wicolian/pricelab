@@ -1,4 +1,4 @@
-// @pricelab/sdk: report what each AI call costs per Stripe customer, and ask
+// pricelab for TypeScript: report what each AI call costs per Stripe customer, and ask
 // pricelab before a call runs. Never breaks the app: when pricelab is down,
 // slow or misconfigured the call goes ahead and the sdk says so once.
 

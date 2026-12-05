@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use pricelab_sdk::{PaidReceipt, PaidRequest, Quote, QuoteRequest};
+use pricelab::{PaidReceipt, PaidRequest, Quote, QuoteRequest};
 use serde_json::{Value, json};
 
 fn assert_schema(spec: &Value, schema: &Value, instance: &Value) {

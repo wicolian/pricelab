@@ -2060,13 +2060,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pricelab"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "pricelab-pricing",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "pricelab-402"
 version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
  "mpp",
- "pricelab-sdk",
+ "pricelab",
  "reqwest",
  "serde_json",
  "subtle",
@@ -2085,22 +2101,6 @@ dependencies = [
  "serde",
  "thiserror",
  "tracing",
-]
-
-[[package]]
-name = "pricelab-sdk"
-version = "0.1.0"
-dependencies = [
- "axum",
- "chrono",
- "pricelab-pricing",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
 ]
 
 [[package]]

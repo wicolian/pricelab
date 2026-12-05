@@ -1,4 +1,4 @@
-# @pricelab/sdk
+# pricelab for TypeScript
 
 Report what each AI call costs, per Stripe customer, to [pricelab](https://github.com/wicolian/pricelab). Ask pricelab before a call runs whether it should go ahead for that customer. Wraps the OpenAI client, the Anthropic client and the Vercel AI SDK.
 
@@ -10,7 +10,7 @@ Not published yet. Until it is, build it from this repo: `cd sdk/typescript && p
 
 ```ts
 import OpenAI from 'openai'
-import { wrap, withCustomer, flush } from '@pricelab/sdk'
+import { wrap, withCustomer, flush } from 'pricelab'
 
 const openai = wrap(new OpenAI())          // or new Anthropic(); reads PRICELAB_URL and PRICELAB_API_KEY
 const messages = [{ role: 'user' as const, content: 'hello' }]
@@ -43,7 +43,7 @@ The demo is also view only. Even when the routes ship, it takes no records unles
 ## Guard: should this call go ahead?
 
 ```ts
-import { createClient, CapError } from '@pricelab/sdk'
+import { createClient, CapError } from 'pricelab'
 const pricelab = createClient({ check: true })     // PRICELAB_CHECK=1 does the same
 const openai = pricelab.wrap(new OpenAI())
 
@@ -71,7 +71,7 @@ You can ask directly: `const { decision, model, losing } = await pricelab.check(
 ## Sandbox quotes and receipts
 
 ```ts
-import { createClient } from '@pricelab/sdk'
+import { createClient } from 'pricelab'
 
 const sandbox = createClient({ url: serverUrl, apiKey: scopedKey })
 const quote = await sandbox.quote(
@@ -107,7 +107,7 @@ Client counts a resolved run as a resolved task, so it can show cost per resolve
 
 ```ts
 import { wrapLanguageModel, generateText } from 'ai'
-import { middleware } from '@pricelab/sdk'
+import { middleware } from 'pricelab'
 
 const model = wrapLanguageModel({ model: openai('gpt-6-luna'), middleware: middleware() })
 await generateText({ model, prompt, providerOptions: { pricelab: { customer: 'cus_123', feature: 'summarize' } } })
@@ -118,7 +118,7 @@ The customer can also come from `withCustomer()`. To let the guard downgrade, gi
 ## A call no wrapper sees
 
 ```ts
-import { reportCost } from '@pricelab/sdk'
+import { reportCost } from 'pricelab'
 reportCost({ customer: 'cus_123', model: 'my-model', usage: { input_tokens: 900, output_tokens: 300 }, cost: 0.0042 })
 ```
 
@@ -166,4 +166,4 @@ Records go out in the background every 2 seconds or 50 records. Before a handler
 - A stream that is read through `stream.tee()` or `toReadableStream()` is not seen. OpenAI chat streams only carry usage when you ask for it (`stream_options: { include_usage: true }`); without it the call is reported with no token counts.
 - Context (`withCustomer`, `run.with`) uses `AsyncLocalStorage`: Node, Bun, Deno, and Cloudflare Workers with `nodejs_compat`.
 
-Source available under the [pricelab License](LICENSE).
+Open source under the [Apache License 2.0](LICENSE-APACHE). The npm package name is `pricelab`.

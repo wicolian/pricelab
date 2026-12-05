@@ -21,7 +21,7 @@ tracing = "0.1.44"
 uuid = { version = "1.29.3", features = ["v4", "v7"] }
 x402-types = "2.0.2"
 pricelab-pricing = { path = "../../server/pricing" }
-pricelab-sdk = { path = "pricelab-sdk" }
+pricelab = { path = "pricelab-sdk" }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

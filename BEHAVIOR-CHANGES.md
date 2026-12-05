@@ -2,6 +2,12 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## sdk licence and package names (sdk layer)
+
+- The SDKs are open source under Apache-2.0 (owner decision 1): the Rust crates, the `pricelab-402` crate, `sdk/typescript` and `sdk/python` each declare `Apache-2.0` and ship `LICENSE-APACHE` instead of a copy of the pricelab License. A wheel now says `License-Expression: Apache-2.0`; the npm tarball carries `LICENSE-APACHE`.
+- Package names (owner decision 11, checked free on 6 Dec): the Rust SDK crate is `pricelab` (was `pricelab-sdk`; code now writes `use pricelab::...`), the TypeScript package is `pricelab` on npm (was `@pricelab/sdk`; `import ... from 'pricelab'`), the Python package stays `pricelab`, the 402 crate stays `pricelab-402`. Nothing is published. What an SDK sends on the wire is unchanged: AUDR `emitter.name` stays `@pricelab/sdk` (TypeScript), `pricelab-sdk` (Rust) and `pricelab` (Python), and so do the user agents.
+- CI: the step that compared each SDK's licence copy with the repo `LICENSE` now runs `scripts/check-sdk-packages.sh`, which reads the Rust manifests, `npm pack --dry-run` and the built wheel.
+
 ## pricing engine, money levers and test quotes
 
 - `what_if` opens `GET /v1/contracts` for approved contract IDs and inline contract calculations at `POST /v1/contracts`, `/v1/whatif` and `/v1/replay`. API keys need `ontology:read`. Send recorded usage and a cutoff date. The API returns engine invoice lines and reports whether Stripe can represent the shape. Its label is `priced by pricelab, not by Stripe`.
