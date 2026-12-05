@@ -30,41 +30,41 @@ pub fn block<T>(f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     }
 }
 
-/// the same query as `Db::costs_between`, in postgres words (least/greatest, strpos, bigint sums)
-const COSTS_BETWEEN: &str = "with audr as (
-   select * from pricelab.audr_cost_events where tenant_id = $3 and ts >= $1 and ts < $2
- ), coverage as (
-   select customer, provider, model, ts / 86400 as day, sum(cost_micros) as cost,
-          sum(input_tokens + output_tokens) as tokens
-   from audr where provider <> '' group by customer, provider, model, ts / 86400
+/// the same query as `Db::costs_with_policy`, in postgres words (strpos, jsonb, bigint sums).
+/// $4 is the json list of the cost collectors whose provider totals count
+const COSTS_WITH_POLICY: &str = "with collectors as (select jsonb_array_elements_text($4::text::jsonb) as id),
+ audr as (
+   select * from pricelab.audr_operations where tenant_id = $3 and ts >= $1 and ts < $2
  ), existing as (
    select e.*, substr(e.id, 1, 4) = 'src:' as source,
-          substr(substr(e.id, 5), 1, greatest(strpos(substr(e.id, 5), ':') - 1, 0)) as provider
+          substr(substr(e.id, 5), 1, greatest(strpos(substr(e.id, 5), ':') - 1, 0)) as billing_source
    from pricelab.cost_events e where e.tenant_id = $3 and e.ts >= $1 and e.ts < $2
      and (substr(e.id, 1, 4) <> 'src:' or not exists (
        select 1 from pricelab.cost_events a where a.tenant_id = $3 and a.customer = e.customer and substr(a.id, 1, 4) <> 'src:'
          and a.ts >= $1 and a.ts < $2 and a.ts / 86400 = e.ts / 86400))
- ), overlap as (
-   select e.customer, e.feature, e.model, e.cost_micros, e.input_tokens + e.output_tokens as tokens,
-          sum(e.cost_micros) over bucket - a.cost as balance,
-          sum(e.input_tokens + e.output_tokens) over bucket - a.tokens as token_balance
-   from existing e join coverage a
-     on e.source and a.customer = e.customer and a.provider = e.provider
-     and a.model = e.model and a.day = e.ts / 86400
-   window bucket as (partition by a.customer, a.provider, a.model, a.day order by e.id)
  ), costs as (
-   select e.customer, e.feature, e.model, e.cost_micros::numeric as cost_micros, (e.input_tokens + e.output_tokens)::numeric as tokens
-   from existing e where not e.source or not exists (
-     select 1 from coverage a where a.customer = e.customer and a.provider = e.provider
-       and a.model = e.model and a.day = e.ts / 86400)
+   select e.customer, e.feature, e.model,
+          case when not e.source or e.billing_source in (select id from collectors)
+               then e.cost_micros else 0 end as cost_micros,
+          case when not e.source or not exists (
+            select 1 from audr a where a.customer = e.customer and a.billing_source = e.billing_source
+              and a.ts / 86400 = e.ts / 86400 and a.model = e.model and a.tokens is not null)
+          then e.input_tokens + e.output_tokens else 0 end as tokens,
+          case when not e.source or not exists (
+            select 1 from audr a where a.customer = e.customer and a.billing_source = e.billing_source
+              and a.ts / 86400 = e.ts / 86400)
+          then 1 else 0 end as events
+     from existing e
    union all
-   select customer, feature, model, cost_micros, input_tokens + output_tokens from audr
-   union all
-   select customer, feature, model, least(cost_micros, greatest(0, balance)), least(tokens, greatest(0, token_balance))
-   from overlap where least(cost_micros, greatest(0, balance)) > 0 or least(tokens, greatest(0, token_balance)) > 0
+   select customer, feature, model,
+          case when billing_source in (select id from collectors)
+               then 0 else coalesce(cost_micros, 0) end,
+          coalesce(tokens, 0), 1
+     from audr
  )
- select customer, feature, model, sum(cost_micros)::bigint, sum(tokens)::bigint, count(*)
- from costs group by customer, feature, model";
+ select customer, feature, model, sum(cost_micros)::bigint, sum(tokens)::bigint, sum(events)::bigint
+ from costs group by customer, feature, model
+ having sum(cost_micros) <> 0 or sum(tokens) <> 0 or sum(events) <> 0";
 
 fn event(r: &sqlx::postgres::PgRow) -> std::result::Result<CostEvent, sqlx::Error> {
     Ok(CostEvent {
@@ -121,10 +121,11 @@ impl PgDb {
         })
     }
 
-    pub fn costs_between(&self, from: i64, to: i64) -> Result<Vec<CostRow>> {
+    /// `collectors`: the json list of cost collectors whose provider totals count
+    pub fn costs_with_policy(&self, from: i64, to: i64, collectors: &str) -> Result<Vec<CostRow>> {
         block(async {
             let mut tx = self.pg.tenant(&self.tenant).await?;
-            let rows = sqlx::query(COSTS_BETWEEN).bind(from).bind(to).bind(self.t()).fetch_all(&mut *tx).await?;
+            let rows = sqlx::query(COSTS_WITH_POLICY).bind(from).bind(to).bind(self.t()).bind(collectors).fetch_all(&mut *tx).await?;
             tx.commit().await?;
             Ok(rows
                 .iter()
@@ -302,8 +303,8 @@ impl PgDb {
                     true
                 };
                 sqlx::query(
-                    "insert into pricelab.audr_records(tenant_id,record_id,corrects,component,merge_key,run_id,outcome,customer,feature,model,provider,input_tokens,output_tokens,cost_micros,ts,confirmed)
-                     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
+                    "insert into pricelab.audr_records(tenant_id,record_id,corrects,component,merge_key,run_id,outcome,customer,feature,model,provider,input_tokens,output_tokens,cost_micros,ts,confirmed,token_counts_reported)
+                     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
                 )
                 .bind(t)
                 .bind(&r.record_id)
@@ -315,12 +316,13 @@ impl PgDb {
                 .bind(&r.customer)
                 .bind(&r.feature)
                 .bind(&r.model)
-                .bind(&r.provider)
+                .bind(&r.billing_source)
                 .bind(r.input_tokens)
                 .bind(r.output_tokens)
                 .bind(r.cost_micros)
                 .bind(r.ts)
                 .bind(confirmed)
+                .bind(r.token_counts_reported)
                 .execute(&mut *tx)
                 .await?;
                 if confirmed {
@@ -412,6 +414,104 @@ impl PgDb {
             put_in(&mut tx, self.t(), key, json).await?;
             tx.commit().await?;
             Ok(true)
+        })
+    }
+
+    /// the stored values of `keys` (missing keys are left out), in one read
+    pub fn get_many_raw(&self, keys: &[&str]) -> Result<Vec<(String, String)>> {
+        block(async {
+            let mut tx = self.pg.tenant(&self.tenant).await?;
+            let rows = sqlx::query("select key, value from pricelab.kv where tenant_id = $2 and key = any($1)")
+                .bind(keys)
+                .bind(self.t())
+                .fetch_all(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(rows.iter().map(|r| Ok((r.try_get(0)?, r.try_get(1)?))).collect::<std::result::Result<Vec<_>, sqlx::Error>>()?)
+        })
+    }
+
+    /// write `puts` and delete `dels` in one transaction: all land or none do
+    pub fn write_many_raw(&self, puts: &[(&str, String)], dels: &[&str]) -> Result<()> {
+        block(async {
+            let mut tx = self.pg.tenant(&self.tenant).await?;
+            for (key, json) in puts {
+                put_in(&mut tx, self.t(), key, json).await?;
+            }
+            if !dels.is_empty() {
+                sqlx::query("delete from pricelab.kv where tenant_id = $2 and key = any($1)").bind(dels).bind(self.t()).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// every billing source seen: in per operation records, and in provider totals split onto
+    /// customers (`src:<source>:...` ids). same query as `Db::cost_sources`
+    pub fn cost_source_names(&self) -> Result<Vec<String>> {
+        block(async {
+            let mut tx = self.pg.tenant(&self.tenant).await?;
+            let names: Vec<String> = sqlx::query_scalar(
+                "select distinct billing_source from pricelab.audr_operations where tenant_id = $1
+                 union
+                 select substr(substr(id, 5), 1, greatest(strpos(substr(id, 5), ':') - 1, 0))
+                   from pricelab.cost_events where tenant_id = $1 and substr(id, 1, 4) = 'src:'",
+            )
+            .bind(self.t())
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(names)
+        })
+    }
+
+    /// per operation records added up per customer, feature, model and utc day (the levers).
+    /// same query as the sqlite `RunStore`, ordered byte wise like sqlite
+    pub fn runs_between(&self, from: i64, to: i64) -> Result<Vec<pricelab_core::levers::RunRow>> {
+        block(async {
+            let mut tx = self.pg.tenant(&self.tenant).await?;
+            let rows = sqlx::query(
+                "select customer, feature, model, ts / 86400 * 86400 as day, count(*), sum(cost_micros)::bigint
+                 from pricelab.audr_cost_events where tenant_id = $3 and ts >= $1 and ts < $2
+                 group by customer, feature, model, ts / 86400 * 86400
+                 order by customer collate \"C\", feature collate \"C\", model collate \"C\", day",
+            )
+            .bind(from)
+            .bind(to)
+            .bind(self.t())
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows
+                .iter()
+                .map(|r| -> std::result::Result<_, sqlx::Error> {
+                    Ok(pricelab_core::levers::RunRow {
+                        customer: r.try_get(0)?,
+                        feature: r.try_get(1)?,
+                        model: r.try_get(2)?,
+                        day: r.try_get(3)?,
+                        runs: r.try_get(4)?,
+                        cost_micros: r.try_get(5)?,
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// cost rows in [from, to) that a provider total was split onto customers by usage
+    pub fn split_cost_count(&self, from: i64, to: i64) -> Result<i64> {
+        block(async {
+            let mut tx = self.pg.tenant(&self.tenant).await?;
+            let n: i64 = sqlx::query_scalar(
+                "select count(*) from pricelab.cost_events where tenant_id = $3 and substr(id, 1, 4) = 'src:' and ts >= $1 and ts < $2",
+            )
+            .bind(from)
+            .bind(to)
+            .bind(self.t())
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(n)
         })
     }
 
