@@ -26,6 +26,7 @@ mod ontology;
 mod guard;
 mod harness;
 mod outcome;
+mod platform;
 mod vault;
 mod webhook;
 mod sources;
@@ -223,6 +224,7 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
     if !keys.enabled() {
         tracing::info!("workspace api keys are off: set {} (32 or more random characters) to turn them on", keys::PEPPER_ENV);
     }
+    let gov = platform::Gov::sqlite(accounts.clone())?;
     // read as before: any value, even empty, is the token
     let ingest_token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
     if ingest_token.is_some() {
@@ -243,6 +245,7 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
         demo_limits: std::sync::Arc::new(demopay::Limits::default()),
         keys: std::sync::Arc::new(keys),
         ingest_token,
+        gov,
     };
     // keep signed-in Stripe connections fresh (access tokens last an hour)
     let refresher = app.clone();
