@@ -1,0 +1,159 @@
+//! roles over real http. the sweep is generated from the route table, so a new
+//! route is covered the day it is added.
+
+use super::key_tests::{Fx, Opts, send};
+use super::*;
+use crate::platform::roles::{Role, Rule};
+use reqwest::StatusCode as Http;
+
+async fn call(fx: &Fx, method: reqwest::Method, path: &str, bearer: Option<&str>, cookie: Option<String>, body: Value) -> (Http, Value) {
+    let mut r = fx.req(method, path, bearer).json(&body);
+    if let Some(c) = cookie {
+        r = r.header("cookie", c);
+    }
+    send(r).await
+}
+
+/// a member of the visitor workspace, invited over http by its owner session
+async fn invite(fx: &Fx, role: &str) -> (String, String) {
+    let (status, body) = call(fx, reqwest::Method::POST, "/api/members", None, Some(fx.cookie()), json!({"role": role, "name": role})).await;
+    assert_eq!(status, Http::OK, "{body}");
+    (body["token"].as_str().unwrap().to_string(), body["id"].as_str().unwrap().to_string())
+}
+
+fn concrete(path: &str) -> String {
+    path.split('/').map(|p| if p.starts_with('{') { "x" } else { p }).collect::<Vec<_>>().join("/")
+}
+
+fn method(m: &axum::http::Method) -> reqwest::Method {
+    reqwest::Method::from_bytes(m.as_str().as_bytes()).unwrap()
+}
+
+#[test]
+fn every_route_in_the_router_has_exactly_one_rule() {
+    let t = table();
+    let mut seen = std::collections::HashSet::new();
+    for (m, p, rule) in &t.rules {
+        assert!(seen.insert((m.clone(), *p)), "{m} {p} has two rules");
+        if let Rule::Public(why) = rule {
+            assert!(!why.trim().is_empty(), "{m} {p} is public without a reason");
+        }
+    }
+    // the governed routes this layer adds are in the table with the PRD role
+    let rule = |m: axum::http::Method, p: &str| t.rules.iter().find(|r| r.0 == m && r.1 == p).map(|r| r.2);
+    assert!(matches!(rule(axum::http::Method::POST, "/api/switch"), Some(Rule::Roles(s)) if !s.has(Role::Developer) && s.has(Role::Finance)));
+    assert!(matches!(rule(axum::http::Method::POST, "/api/ontology/approve"), Some(Rule::Roles(s)) if !s.has(Role::Finance) && s.has(Role::Admin)));
+}
+
+/// for every route a role may not use, that role is refused at the gate, before the handler runs
+#[tokio::test]
+async fn every_route_refuses_the_roles_its_rule_leaves_out() {
+    let fx = Fx::start(Opts::default()).await;
+    for role in ["viewer", "developer", "finance"] {
+        let (token, _) = invite(&fx, role).await;
+        let r = Role::parse(role).unwrap();
+        let mut refused = 0;
+        for (m, p, rule) in table().rules {
+            if matches!(rule, Rule::Public(_)) || rule.allows(r, false) {
+                continue;
+            }
+            let (status, body) = call(&fx, method(&m), &concrete(p), Some(&token), None, json!({})).await;
+            assert_eq!(status, Http::FORBIDDEN, "{role} {m} {p}: {body}");
+            assert_eq!(body["code"], json!("forbidden_role"), "{role} {m} {p}");
+            refused += 1;
+        }
+        assert!(refused > 0, "{role} is refused somewhere");
+    }
+}
+
+#[tokio::test]
+async fn the_owner_session_writes_and_an_invited_viewer_reads_only() {
+    let fx = Fx::start(Opts::default()).await;
+    // the browser session is the owner, recorded on first use
+    let (status, body) = call(&fx, reqwest::Method::PUT, "/api/flags/embed", None, Some(fx.cookie()), json!({"on": true})).await;
+    assert_eq!(status, Http::OK, "{body}");
+    let (viewer, _) = invite(&fx, "viewer").await;
+    let (_, list) = call(&fx, reqwest::Method::GET, "/api/members", None, Some(fx.cookie()), json!({})).await;
+    let roles: Vec<(String, String)> = list["members"].as_array().unwrap().iter().map(|m| (m["kind"].as_str().unwrap().into(), m["role"].as_str().unwrap().into())).collect();
+    assert!(roles.contains(&("session".into(), "owner".into())), "{list}");
+    assert!(roles.contains(&("member".into(), "viewer".into())), "{list}");
+    assert!(!list.to_string().contains(&viewer), "the token is shown once, never listed");
+
+    // the viewer reads its own workspace's flags (no cookie needed) and cannot change them
+    let (status, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), None, json!({})).await;
+    assert_eq!(status, Http::OK);
+    assert_eq!(flags["workspace"], json!(fx.b.id));
+    assert_eq!(flags["flags"]["embed"], json!(true));
+    let (status, body) = call(&fx, reqwest::Method::PUT, "/api/flags/embed", Some(&viewer), None, json!({"on": false})).await;
+    assert_eq!((status, body["code"].clone()), (Http::FORBIDDEN, json!("forbidden_role")));
+    let (status, _) = call(&fx, reqwest::Method::POST, "/api/sync", Some(&viewer), None, json!({})).await;
+    assert_eq!(status, Http::FORBIDDEN);
+    // the flag did not move
+    assert_eq!(fx.app.gov.flags(Some(&fx.b.id)).await.unwrap().on(crate::platform::flags::Flag::Embed), true);
+}
+
+#[tokio::test]
+async fn an_admin_cannot_make_an_owner_and_a_revoked_member_is_out() {
+    let fx = Fx::start(Opts::default()).await;
+    let (admin, _) = invite(&fx, "admin").await;
+    let (status, _) = call(&fx, reqwest::Method::POST, "/api/members", Some(&admin), None, json!({"role": "owner"})).await;
+    assert_eq!(status, Http::FORBIDDEN);
+    let (status, body) = call(&fx, reqwest::Method::POST, "/api/members", Some(&admin), None, json!({"role": "finance"})).await;
+    assert_eq!(status, Http::OK, "{body}");
+    let (finance, finance_id) = (body["token"].as_str().unwrap().to_string(), body["id"].as_str().unwrap().to_string());
+    let (status, _) = call(&fx, reqwest::Method::DELETE, &format!("/api/members/{finance_id}"), Some(&admin), None, json!({})).await;
+    assert_eq!(status, Http::OK);
+    let (status, body) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&finance), None, json!({})).await;
+    assert_eq!((status, body["code"].clone()), (Http::UNAUTHORIZED, json!("invalid_member")));
+    let actions: Vec<String> = fx.app.gov.audit(&fx.b.id).await.unwrap().into_iter().map(|e| e.action).collect();
+    assert_eq!(actions, vec!["member.invited", "member.invited", "member.revoked"]);
+}
+
+#[tokio::test]
+async fn the_demo_workspace_is_viewer_for_everyone() {
+    let fx = Fx::start(Opts { demo: true, ..Default::default() }).await;
+    for (m, p) in [(reqwest::Method::POST, "/api/sync"), (reqwest::Method::POST, "/api/members"), (reqwest::Method::PUT, "/api/flags/embed"), (reqwest::Method::POST, "/api/switch")] {
+        let (status, _) = call(&fx, m.clone(), p, None, None, json!({"role": "viewer", "on": true})).await;
+        assert_eq!(status, Http::FORBIDDEN, "{m} {p}");
+    }
+    let (status, _) = call(&fx, reqwest::Method::GET, "/api/flags", None, None, json!({})).await;
+    assert_eq!(status, Http::OK);
+    assert!(fx.app.gov.members(DEFAULT_WS).await.unwrap().is_empty(), "nobody becomes the demo's owner");
+}
+
+#[tokio::test]
+async fn a_member_or_a_session_never_reaches_another_workspace() {
+    let fx = Fx::start(Opts::default()).await;
+    let (viewer, viewer_id) = invite(&fx, "viewer").await;
+    // a member token with another workspace's cookie or header still lands in its own
+    let (_, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), Some("pl_ws=00000000-0000-0000-0000-000000000000".into()), json!({})).await;
+    assert_eq!(flags["workspace"], json!(fx.b.id));
+    // the server's own workspace session cannot revoke the visitor's member
+    let (status, _) = call(&fx, reqwest::Method::DELETE, &format!("/api/members/{viewer_id}"), None, None, json!({})).await;
+    assert_eq!(status, Http::NOT_FOUND);
+    let (status, _) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), None, json!({})).await;
+    assert_eq!(status, Http::OK, "still a member");
+    // and its members list does not show the visitor's members
+    let (_, list) = call(&fx, reqwest::Method::GET, "/api/members", None, None, json!({})).await;
+    assert!(!list.to_string().contains(&viewer_id));
+}
+
+#[tokio::test]
+async fn a_successful_write_lands_in_the_audit_log_and_a_refused_one_does_not() {
+    let fx = Fx::start(Opts::default()).await;
+    let (viewer, _) = invite(&fx, "viewer").await;
+    let (status, _) = call(&fx, reqwest::Method::POST, "/api/target-margin", Some(&viewer), None, json!({"target_margin_pct": 70.0})).await;
+    assert_eq!(status, Http::FORBIDDEN);
+    let (status, body) = call(&fx, reqwest::Method::POST, "/api/target-margin", None, Some(fx.cookie()), json!({"target_margin_pct": 70.0})).await;
+    assert!(status.is_success(), "{status} {body}");
+    let rows = fx.app.gov.audit(&fx.b.id).await.unwrap();
+    let writes: Vec<_> = rows.iter().filter(|e| e.target_id == "/api/target-margin").collect();
+    assert_eq!(writes.len(), 1, "one row for the owner's write, none for the viewer's refused one");
+    assert_eq!(writes[0].actor.role, "owner");
+    assert!(crate::platform::audit::verify(&rows).is_ok());
+    let (status, body) = call(&fx, reqwest::Method::GET, "/api/audit", None, Some(fx.cookie()), json!({})).await;
+    assert_eq!(status, Http::OK);
+    assert_eq!(body["intact"], json!(true));
+    let (status, _) = call(&fx, reqwest::Method::GET, "/api/audit", Some(&viewer), None, json!({})).await;
+    assert_eq!(status, Http::FORBIDDEN, "viewers do not read the audit log");
+}

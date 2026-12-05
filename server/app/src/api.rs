@@ -26,7 +26,6 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{get, post},
     Json, Router,
 };
 use pricelab_core::connector::{BillingSource, CostSources, UsageBilling};
@@ -215,6 +214,15 @@ impl FromRequestParts<App> for W {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
         no_api_key(app, &parts.headers)?;
+        // an invited member acts in the workspace of its member record, never one the request names
+        if let Some(id) = parts.extensions.get::<gate::Caller>().filter(|c| c.member).and_then(|c| c.workspace.clone()) {
+            let ws = match app.get(&id) {
+                Some(ws) => Some(ws),
+                None if id != DEFAULT_WS => restore_session(app, &id).await,
+                None => None,
+            };
+            return ws.map(W).ok_or_else(|| bad(StatusCode::PRECONDITION_REQUIRED, "This workspace is not connected right now. Ask its owner to sign in again"));
+        }
         if let Some(id) = cookie_ws(&parts.headers) {
             let ws = match app.get(&id) {
                 Some(ws) => Some(ws),
@@ -469,84 +477,115 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
 }
 
 pub fn router(app: App) -> Router {
-    Router::new()
-        .route("/api/state", get(state))
-        .route("/api/local-prices", get(local_prices))
-        .route("/api/owner/demo", get(owner_demo))
-        .route("/api/owner/demo/reset", post(owner_reset))
-        .route("/api/alert", get(alert_status).post(alert_save).delete(alert_remove))
-        .route("/api/alert/test", post(alert_test))
-        .route("/api/mcp", get(mcp_status))
-        .route("/api/mcp/token", post(mcp_new_token))
-        .route("/mcp", post(mcp_post).get(mcp_no_stream).delete(mcp_no_stream))
-        .route("/mcp/{token}", post(mcp_post_path).get(mcp_no_stream).delete(mcp_no_stream))
-        .route("/api/connect", post(connect))
-        .route("/api/disconnect", post(disconnect))
-        .route("/api/workspace", get(workspace))
-        .route("/api/unit-costs", post(set_unit_costs))
-        .route("/api/target-margin", get(get_target_margin).post(set_target_margin))
-        .route("/api/seed", get(seed_status).post(start_seed))
-        .route("/api/sync", post(sync_now))
-        .route("/api/analysis", get(analysis))
-        .route("/api/levers", get(levers_get))
-        .route("/api/proposals", get(get_proposals).post(make_proposals))
-        .route("/api/proposals/stream", post(stream_proposals))
-        .route("/api/emails/stream", post(stream_emails))
-        .route("/api/context", get(get_context).put(save_context))
-        .route("/api/context/read", post(read_context))
-        .route("/demo/{slug}/pricing", get(demo_page))
-        .route("/api/replay", get(get_replay).post(start_replay))
-        .route("/api/switch", get(get_switch).post(start_switch))
-        .route("/api/switch/plan", get(switch_plan))
-        .route("/api/crash", get(get_crash).post(start_crash))
-        .route("/api/invoices", get(invoice_list))
-        .route("/api/invoices/{customer}", get(invoice_get))
-        .route("/api/invoices/{customer}/link", post(invoice_link))
-        .route("/api/invoices/{customer}/credit", post(invoice_credit))
-        .route("/api/i/{token}", get(public_invoice))
-        .route("/api/i/{token}/ask", post(public_ask))
-        .route("/api/guardrails", get(guardrails))
-        .route("/api/guardrails/try", post(guardrails_try))
-        .route("/api/bill", get(bill))
-        .route("/api/bill/setup", post(bill_setup))
-        .route("/api/bill/confirm", post(bill_confirm))
-        .route("/api/bill/report", post(bill_report))
-        .route("/api/bill/close-month", post(bill_close_month))
-        .route("/api/bill/portal", post(bill_portal))
-        .route("/api/bill/demo", post(demo_pay_start))
-        .route("/api/bill/demo/{visit}", get(demo_pay_status))
-        .route("/api/auth", get(auth_status))
-        .route("/auth/stripe/start", get(stripe_start))
-        .route("/auth/stripe/callback", get(stripe_callback))
-        .route("/api/pricing", get(public_pricing))
-        .route("/api/finance", get(finance_get).delete(finance_disconnect))
-        .route("/api/finance/channels", get(finance_channels).post(finance_pick))
-        .route("/api/finance/read", post(finance_read))
-        .route("/api/finance/example", post(finance_example))
-        .route("/api/finance/notes", axum::routing::put(finance_save))
-        .route("/auth/slack/start", get(slack_start))
-        .route("/auth/slack/callback", get(slack_callback))
-        .route("/api/metronome", get(metronome_ledger))
-        .route("/api/activity", get(activity))
-        .route("/api/cost-events", post(cost_events))
-        .route("/api/audr", post(audr_records))
-        .route("/api/harness/check", get(harness_check_get).post(harness_check_post))
-        .route("/api/harness/rule", get(harness_rule_get).post(harness_rule_set))
-        .route("/api/ontology", get(ontology_get))
-        .route("/api/keys", get(keys_list).post(keys_create))
-        .route("/api/keys/{id}", axum::routing::delete(keys_revoke))
-        .route("/api/ontology/draft", post(ontology_draft))
-        .route("/api/ontology/approve", post(ontology_approve))
-        .route("/api/sources", get(get_sources))
-        .route("/api/sources/run", post(run_sources))
-        .route("/api/sources/spend", axum::routing::put(set_spend_sources))
-        .route("/api/playground/data", get(playground_data))
-        .route("/api/playground/check", post(playground_check))
-        .route("/api/stripe/webhook", post(webhook))
-        .route("/api/stripe/webhook/{ws}", post(workspace_webhook))
-        .route("/api/flags", get(platform_routes::flags_get))
-        .route("/api/flags/{flag}", axum::routing::put(platform_routes::flags_put))
+    table()
+        .router
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), gate::gate))
         .with_state(app)
+}
+
+/// every route with the rule that guards it (PRD 06 roles). `Routes` will not add a
+/// route without a rule, and `gate` refuses any request whose route has none
+pub fn table() -> gate::Routes {
+    use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, KEY_ADMINS, MONEY, OWNER, Rule::*};
+    gate::Routes::new()
+        .get("/api/state", state, Public("what the app shows before a workspace exists"))
+        .get("/api/local-prices", local_prices, Roles(EVERYONE))
+        .get("/api/owner/demo", owner_demo, Public("server owner token"))
+        .post("/api/owner/demo/reset", owner_reset, Public("server owner token"))
+        .get("/api/alert", alert_status, Roles(EVERYONE))
+        .post("/api/alert", alert_save, Roles(EDITORS))
+        .delete("/api/alert", alert_remove, Roles(EDITORS))
+        .post("/api/alert/test", alert_test, Roles(EDITORS))
+        .get("/api/mcp", mcp_status, Roles(EVERYONE))
+        .post("/api/mcp/token", mcp_new_token, Roles(KEY_ADMINS))
+        .post("/mcp", mcp_post, Public("mcp token or the public demo"))
+        .get("/mcp", mcp_no_stream, Public("no stream"))
+        .delete("/mcp", mcp_no_stream, Public("no stream"))
+        .post("/mcp/{token}", mcp_post_path, Public("mcp token in the path"))
+        .get("/mcp/{token}", mcp_no_stream, Public("no stream"))
+        .delete("/mcp/{token}", mcp_no_stream, Public("no stream"))
+        .post("/api/connect", connect, Public("makes a new workspace from pasted sandbox keys"))
+        .post("/api/disconnect", disconnect, Public("forgets the browser's own workspace"))
+        .get("/api/workspace", workspace, Roles(EVERYONE))
+        .post("/api/unit-costs", set_unit_costs, Roles(EDITORS))
+        .get("/api/target-margin", get_target_margin, Roles(EVERYONE))
+        .post("/api/target-margin", set_target_margin, Roles(EDITORS))
+        .get("/api/seed", seed_status, Roles(EVERYONE))
+        .post("/api/seed", start_seed, Roles(EDITORS))
+        .post("/api/sync", sync_now, Roles(EDITORS))
+        .get("/api/analysis", analysis, Scoped(EVERYONE))
+        .get("/api/levers", levers_get, Roles(EVERYONE))
+        .get("/api/proposals", get_proposals, Roles(EVERYONE))
+        .post("/api/proposals", make_proposals, Roles(EDITORS))
+        .post("/api/proposals/stream", stream_proposals, Roles(EDITORS))
+        .post("/api/emails/stream", stream_emails, RolesAndDemo(EDITORS))
+        .get("/api/context", get_context, Roles(EVERYONE))
+        .put("/api/context", save_context, Roles(EDITORS))
+        .post("/api/context/read", read_context, Roles(EDITORS))
+        .get("/demo/{slug}/pricing", demo_page, Public("a public demo page"))
+        .get("/api/replay", get_replay, Roles(EVERYONE))
+        .post("/api/replay", start_replay, Roles(MONEY))
+        .get("/api/switch", get_switch, Roles(EVERYONE))
+        .post("/api/switch", start_switch, Roles(MONEY))
+        .get("/api/switch/plan", switch_plan, Roles(EVERYONE))
+        .get("/api/crash", get_crash, Roles(EVERYONE))
+        .post("/api/crash", start_crash, RolesAndDemo(EDITORS))
+        .get("/api/invoices", invoice_list, Roles(EVERYONE))
+        .get("/api/invoices/{customer}", invoice_get, Roles(EVERYONE))
+        .post("/api/invoices/{customer}/link", invoice_link, RolesAndDemo(MONEY))
+        .post("/api/invoices/{customer}/credit", invoice_credit, Roles(MONEY))
+        .get("/api/i/{token}", public_invoice, Public("invoice link token in the path"))
+        .post("/api/i/{token}/ask", public_ask, Public("invoice link token in the path"))
+        .get("/api/guardrails", guardrails, Roles(EVERYONE))
+        .post("/api/guardrails/try", guardrails_try, Roles(EVERYONE))
+        .get("/api/bill", bill, Roles(EVERYONE))
+        .post("/api/bill/setup", bill_setup, Roles(OWNER))
+        .post("/api/bill/confirm", bill_confirm, RolesAndDemo(OWNER))
+        .post("/api/bill/report", bill_report, Roles(OWNER))
+        .post("/api/bill/close-month", bill_close_month, Roles(OWNER))
+        .post("/api/bill/portal", bill_portal, Roles(OWNER))
+        .post("/api/bill/demo", demo_pay_start, RolesAndDemo(OWNER))
+        .get("/api/bill/demo/{visit}", demo_pay_status, Roles(EVERYONE))
+        .get("/api/auth", auth_status, Public("sign-in state"))
+        .get("/auth/stripe/start", stripe_start, Public("sign-in flow"))
+        .get("/auth/stripe/callback", stripe_callback, Public("sign-in flow, state checked"))
+        .get("/api/pricing", public_pricing, Public("pricelab's own public prices"))
+        .get("/api/finance", finance_get, Roles(EVERYONE))
+        .delete("/api/finance", finance_disconnect, Roles(ADMINS))
+        .get("/api/finance/channels", finance_channels, Roles(EVERYONE))
+        .post("/api/finance/channels", finance_pick, RolesAndDemo(EDITORS))
+        .post("/api/finance/read", finance_read, Roles(EDITORS))
+        .post("/api/finance/example", finance_example, Roles(EVERYONE))
+        .put("/api/finance/notes", finance_save, Roles(EDITORS))
+        .get("/auth/slack/start", slack_start, Roles(ADMINS))
+        .get("/auth/slack/callback", slack_callback, Public("sign-in flow, state checked"))
+        .get("/api/metronome", metronome_ledger, Roles(EVERYONE))
+        .get("/api/activity", activity, Roles(EVERYONE))
+        .post("/api/cost-events", cost_events, Scoped(EDITORS))
+        .post("/api/audr", audr_records, Scoped(EDITORS))
+        .get("/api/harness/check", harness_check_get, Scoped(EVERYONE))
+        .post("/api/harness/check", harness_check_post, Scoped(EVERYONE))
+        .get("/api/harness/rule", harness_rule_get, Scoped(EVERYONE))
+        .post("/api/harness/rule", harness_rule_set, Roles(EDITORS))
+        .get("/api/ontology", ontology_get, Scoped(EVERYONE))
+        .get("/api/keys", keys_list, RolesAndDemo(KEY_ADMINS))
+        .post("/api/keys", keys_create, Roles(KEY_ADMINS))
+        .delete("/api/keys/{id}", keys_revoke, Roles(KEY_ADMINS))
+        .post("/api/ontology/draft", ontology_draft, Roles(EDITORS))
+        .post("/api/ontology/approve", ontology_approve, Roles(ADMINS))
+        .get("/api/sources", get_sources, Scoped(EVERYONE))
+        .post("/api/sources/run", run_sources, Roles(EDITORS))
+        .put("/api/sources/spend", set_spend_sources, Roles(EDITORS))
+        .get("/api/playground/data", playground_data, Roles(EVERYONE))
+        .post("/api/playground/check", playground_check, Public("a sandbox playground with no workspace data"))
+        .post("/api/stripe/webhook", webhook, Public("stripe signature"))
+        .post("/api/stripe/webhook/{ws}", workspace_webhook, Public("stripe signature per workspace"))
+        .get("/api/flags", platform_routes::flags_get, Roles(EVERYONE))
+        .put("/api/flags/{flag}", platform_routes::flags_put, Roles(ADMINS))
+        .get("/api/members", platform_routes::members_list, Roles(ADMINS))
+        .post("/api/members", platform_routes::members_add, Roles(ADMINS))
+        .delete("/api/members/{id}", platform_routes::members_revoke, Roles(ADMINS))
+        .get("/api/audit", platform_routes::audit_get, Roles(MONEY))
 }
 
 fn account_name(a: &Value) -> String {
@@ -3524,6 +3563,7 @@ async fn demo_page(Path(slug): Path<String>) -> Response {
     }
 }
 
+mod gate;
 mod platform_routes;
 mod roles;
 
@@ -3531,6 +3571,8 @@ mod roles;
 mod key_tests;
 #[cfg(test)]
 mod flag_tests;
+#[cfg(test)]
+mod role_tests;
 
 #[cfg(test)]
 mod ingest_tests {

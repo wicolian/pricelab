@@ -4,6 +4,8 @@
 
 use super::audit::{self, Entry, Event};
 use super::flags::Row;
+use super::members::{Member, session_member_id};
+use super::roles::Role;
 use crate::db::Db;
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -28,6 +30,11 @@ impl SqliteGov {
                begin select raise(abort, 'audit log is append only'); end;
              create trigger if not exists audit_log_no_delete before delete on audit_log
                begin select raise(abort, 'audit log is append only'); end;
+             create table if not exists members(
+               id text primary key, tenant_id text not null, kind text not null, role text not null,
+               name text not null, token_prefix text, token_hash text unique,
+               created_at integer not null, created_by text not null, revoked_at integer);
+             create index if not exists members_tenant on members(tenant_id);
              create table if not exists feature_flags(
                scope text not null, flag text not null, enabled integer not null,
                updated_at integer not null, updated_by text not null,
@@ -107,6 +114,83 @@ impl SqliteGov {
         let e = Self::append_in(&tx, ev, at).context("audit row for the flag change")?;
         tx.commit()?;
         Ok(e)
+    }
+}
+
+fn member_row(r: &rusqlite::Row) -> rusqlite::Result<Member> {
+    Ok(Member {
+        id: r.get(0)?,
+        workspace: r.get(1)?,
+        kind: r.get(2)?,
+        role: Role::parse(&r.get::<_, String>(3)?).unwrap_or(Role::Viewer),
+        name: r.get(4)?,
+        prefix: r.get(5)?,
+        created_at: r.get(6)?,
+        created_by: r.get(7)?,
+        revoked_at: r.get(8)?,
+    })
+}
+
+const MEMBER_COLS: &str = "id, tenant_id, kind, role, name, token_prefix, created_at, created_by, revoked_at";
+
+impl SqliteGov {
+    /// the session that uses a workspace is its owner: recorded once, then read like any member
+    pub fn session_role(&self, workspace: &str, at: i64) -> Result<Role> {
+        let conn = self.db.conn();
+        conn.execute(
+            "insert or ignore into members(id, tenant_id, kind, role, name, created_at, created_by)
+             values (?1, ?2, 'session', 'owner', 'browser session', ?3, 'first use')",
+            params![session_member_id(workspace), workspace, at],
+        )?;
+        let role: String = conn.query_row(
+            "select role from members where id = ?1 and revoked_at is null",
+            params![session_member_id(workspace)],
+            |r| r.get(0),
+        ).optional()?.unwrap_or_else(|| "viewer".into());
+        Ok(Role::parse(&role).unwrap_or(Role::Viewer))
+    }
+
+    /// add an invited member and its audit row in one transaction
+    pub fn add_member(&self, m: &Member, token_hash: &str, ev: Event, at: i64) -> Result<Entry> {
+        let mut conn = self.db.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "insert into members(id, tenant_id, kind, role, name, token_prefix, token_hash, created_at, created_by)
+             values (?1, ?2, 'member', ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![m.id, m.workspace, m.role.as_str(), m.name, m.prefix, token_hash, m.created_at, m.created_by],
+        )?;
+        let e = Self::append_in(&tx, ev, at)?;
+        tx.commit()?;
+        Ok(e)
+    }
+
+    pub fn find_member(&self, token_hash: &str) -> Result<Option<Member>> {
+        let conn = self.db.conn();
+        Ok(conn
+            .query_row(&format!("select {MEMBER_COLS} from members where token_hash = ?1 and kind = 'member'"), params![token_hash], member_row)
+            .optional()?)
+    }
+
+    pub fn members(&self, workspace: &str) -> Result<Vec<Member>> {
+        let conn = self.db.conn();
+        let mut stmt = conn.prepare(&format!("select {MEMBER_COLS} from members where tenant_id = ?1 order by created_at, id"))?;
+        let rows = stmt.query_map(params![workspace], member_row)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// revoke a member of this workspace (never another workspace's), with its audit row
+    pub fn revoke_member(&self, workspace: &str, id: &str, ev: Event, at: i64) -> Result<bool> {
+        let mut conn = self.db.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let n = tx.execute(
+            "update members set revoked_at = ?3 where id = ?1 and tenant_id = ?2 and kind = 'member' and revoked_at is null",
+            params![id, workspace, at],
+        )?;
+        if n > 0 {
+            Self::append_in(&tx, ev, at)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 }
 
