@@ -183,3 +183,33 @@ jobs:
         run: |
           diff LICENSE sdk/typescript/LICENSE
           diff LICENSE sdk/python/LICENSE
+
+  sdk-rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/rust
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdk/rust
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+      - run: cargo fmt -p pricelab-sdk -p pricelab-402 -- --check
+      - run: cargo clippy --locked --all-targets --no-deps -- -D warnings
+      - run: cargo test --locked
+      - run: cargo deny --locked check
+      - name: audit the SDK dependency graph
+        run: |
+          graph="$(cargo tree --locked --target all --prefix none)"
+          if grep -Eq '^crypto-bigint v0\.5\.5([[:space:]]|$)' <<<"$graph"; then
+            echo "The lockfile-only crypto-bigint advisory now affects the selected graph."
+            exit 1
+          fi
+          # mpp lists this dependency through disabled optional features.
+          cargo audit --ignore RUSTSEC-2026-0387

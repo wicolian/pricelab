@@ -1,0 +1,25 @@
+[package]
+name = "pricelab-sdk"
+description = "Typed Rust client for the pricelab API and AUDR"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../../LICENSE"
+
+[dependencies]
+chrono.workspace = true
+pricelab-pricing.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt"] }
+
+[lints]
+workspace = true
