@@ -139,7 +139,7 @@ async fn on_postgres_a_closed_workspace_loses_its_sealed_keys_even_when_not_in_m
     fx.app.gov.put_secret(&id, CONNECT_SECRET, "{}").await.unwrap();
     assert!(fx.app.get(&id).is_none(), "made on another server: not in this one's memory");
 
-    drop_ws(&fx.app, &id);
+    drop_ws(&fx.app, &id).unwrap();
     let mut gone = false;
     for _ in 0..100 {
         if fx.app.gov.get_secret(&id, CONNECT_SECRET).await.unwrap().is_none() {

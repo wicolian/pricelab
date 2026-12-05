@@ -86,14 +86,21 @@ pub async fn purge_workspace(app: &App, tenant: &TenantId) -> anyhow::Result<()>
     if id == DEFAULT_WS {
         anyhow::bail!("the server's own workspace is never purged by the job");
     }
-    // retired first, as on disconnect: no session, key or sealed restore brings the id back
-    app.accounts.put(&super::closed_key(id), &chrono::Utc::now().timestamp())?;
-    app.workspaces.write().unwrap().remove(id);
+    let acct = app.accounts.get::<String>(&crate::oauth::session_key(id))?;
+    {
+        // retired first, as on disconnect: with the session gone in the same transaction and under
+        // the lock a sign-in commits under, so no session, key or sealed restore brings the id back
+        let _records = crate::oauth::records_lock();
+        app.accounts.put_and_del(&super::closed_key(id), &chrono::Utc::now().timestamp(), &crate::oauth::session_key(id))?;
+        app.workspaces.write().unwrap().remove(id);
+    }
     super::remove_ws_store(app, id);
     app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id))?;
-    if let Some(acct) = app.accounts.get::<String>(&crate::oauth::session_key(id))? {
+    // the account's sign-in record goes only while it still points at this workspace
+    if let Some(acct) = acct
+        && app.accounts.get::<crate::oauth::Account>(&crate::oauth::key(&acct))?.is_some_and(|a| a.ws == id)
+    {
         app.accounts.del(&crate::oauth::key(&acct))?;
-        app.accounts.del(&crate::oauth::session_key(id))?;
     }
     app.gov.purge(id, Actor::system("purge")).await?;
     metrics::C.purged.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

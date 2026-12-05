@@ -28,6 +28,7 @@ Changed:
   - The server's own workspace keeps its public name, `default`, everywhere.
   - The cookie format does not change, so nobody is signed out.
 - **On Postgres, closing a workspace removes its sealed keys too**, whether or not this server holds it in memory, and a closed or purged id is never rebuilt from its sealed keys on any server. The purge job retires the id first, the same way disconnect does.
+- **On Postgres, closing a workspace and refreshing a Stripe token hold across servers.** Retirement (the closed record written, the session removed) is one Postgres transaction. A token refresh writes only if the sign-in record is still the one it read, checked under a row lock (`select ... for update`), so a refresh on one server never writes over a newer sign-in made on another. The purge job retires the id the same way, and removes the account's sign-in record only while it still points at the purged workspace. A pasted-key workspace made on another server (known by its sealed keys) is closed on disconnect too. SQLite behaves as before.
 - An `Authorization` header that cannot be read (two of them, or not text) gets the tenancy layer's `400` from the role gate, before any route or workspace.
 - A method a known path does not have answers `405`, as before; a route left out of the role table answers `500` and logs it (a guard for new code, no route is missing today).
 
