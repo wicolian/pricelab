@@ -64,6 +64,8 @@ pub struct StripeFacts {
     read: Stripe,
     preview: Stripe,
     meter_in_scope: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// sum meters whose value is a count of operations (`PRICELAB_COUNT_METERS`)
+    count_meters: Vec<String>,
     contracts: Vec<Contract>,
 }
 
@@ -73,6 +75,7 @@ impl StripeFacts {
         StripeFacts {
             read: ws.st.clone().read_only().why("Money levers: discounts, trials, open invoices and usage lines, read only"),
             preview: ws.st.why("Money levers: invoice preview with and without a discount past its term"),
+            count_meters: cfg.count_meters.clone(),
             meter_in_scope: Box::new(move |e| cfg.meter_in_scope(e)),
             contracts,
         }
@@ -83,13 +86,45 @@ fn date_ts(v: &str) -> Option<i64> {
     chrono::NaiveDate::parse_from_str(v.trim(), "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)).map(|d| d.and_utc().timestamp())
 }
 
-/// a decimal number of cents (Stripe `unit_amount_decimal`) as a rate, when it fits 6 decimals
+/// a decimal number of cents (Stripe `unit_amount_decimal`) as a rate, when it fits 6 decimals.
+/// none for tiers and for a price that bills per package of units (`transform_quantity`, for
+/// example $5 per 100 runs): its unit amount is not the price of one unit, so a gap in units is
+/// left unpriced rather than valued at the package price
 fn rate_of(price: &Value) -> Option<Rate> {
-    if price["billing_scheme"].as_str() != Some("per_unit") {
+    if price["billing_scheme"].as_str() != Some("per_unit") || !price["transform_quantity"].is_null() {
         return None;
     }
     let dec = price["unit_amount_decimal"].as_str().map(String::from).or_else(|| price["unit_amount"].as_i64().map(|c| c.to_string()))?;
     Qty::parse(&dec).ok().map(|q| Rate(q.0))
+}
+
+/// how a Stripe meter's events add up, as the levers compare them. a Stripe `sum` meter adds a
+/// value each event carries (tokens, minutes, credits); AUDR records carry no such value, so one
+/// record is not one unit of it and it is not compared, unless the workspace says its value is
+/// a count of operations (`count_meters`)
+fn meter_formula(meter: &Value, count_meters: &[String]) -> String {
+    match meter["default_aggregation"]["formula"].as_str() {
+        Some("sum") if count_meters.iter().any(|m| meter["event_name"].as_str() == Some(m.as_str())) => "sum".to_string(),
+        Some("sum") => levers::ledger::SUM_VALUE.to_string(),
+        other => other.unwrap_or_default().to_string(),
+    }
+}
+
+/// the discount Stripe took off each invoice: (created, cents), from `total_discount_amounts`
+fn invoice_discounts(invoices: &[Value]) -> Vec<(i64, i64)> {
+    invoices
+        .iter()
+        .filter(|v| !matches!(v["status"].as_str(), Some("draft" | "void")))
+        .map(|v| (i(&v["created"]), v["total_discount_amounts"].as_array().into_iter().flatten().map(|d| i(&d["amount"])).sum()))
+        .collect()
+}
+
+/// true when the invoices made since `since` exist and each took off exactly `diff`: then the
+/// next invoice preview's discount is what the past months really lost. else the preview is a
+/// guess about past months and is not used
+fn preview_holds(discounts: &[(i64, i64)], since: i64, diff: i64) -> bool {
+    let after: Vec<i64> = discounts.iter().filter(|(t, _)| *t >= since).map(|(_, d)| *d).collect();
+    !after.is_empty() && after.iter().all(|d| *d == diff)
 }
 
 fn qty_of(v: &Value) -> Qty {
@@ -138,7 +173,7 @@ impl StripeFacts {
         Ok(i(&self.preview.post("/v1/invoices/create_preview", &f).await?["total"]))
     }
 
-    async fn subscription(&self, c: &crate::sync::Customer, as_of: i64) -> Result<Sub> {
+    async fn subscription(&self, c: &crate::sync::Customer, start: i64, as_of: i64) -> Result<Sub> {
         let id = c.subscription_id.as_deref().ok_or_else(|| anyhow!("no subscription"))?;
         let sub = self.read.get(&format!("/v1/subscriptions/{id}"), &Form::new().set("expand[]", "discounts")).await?;
         let mut calls = 1;
@@ -190,13 +225,26 @@ impl StripeFacts {
             },
         };
         let active = discounts.iter().any(|d| d.end.is_none_or(|e| e > as_of));
-        let free = discounts.iter().any(|d| d.percent_off_bps == Some(10_000) && d.end.is_none());
+        // a `once` coupon has no end date either, but it is used up on the first invoice
+        let free_since = discounts.iter().find(|d| d.percent_off_bps == Some(10_000) && d.end.is_none() && d.duration == "forever").map(|d| d.start);
         let past_term = until.is_some_and(|u| u <= as_of) && active;
-        let preview = if past_term || free {
+        let preview = if past_term || free_since.is_some() {
             let both = async { Ok::<_, anyhow::Error>((self.total(&c.id, id, false).await?, self.total(&c.id, id, true).await?)) };
             calls += 2;
             match both.await {
-                Ok((with, without)) => Some(Preview { with_discount_cents: with, without_discount_cents: without }),
+                Ok((with, without)) => {
+                    // the preview prices the next invoice; it stands for the past months only when
+                    // the invoices since the term (or the coupon) took off the same amount
+                    let since = if past_term { until.unwrap_or(start) } else { free_since.unwrap_or(start) }.max(start);
+                    calls += 1;
+                    let past = self.read.list_all("/v1/invoices", &Form::new().set("customer", &c.id).set("subscription", id).set("created[gte]", start)).await?;
+                    if preview_holds(&invoice_discounts(&past), since, without - with) {
+                        Some(Preview { with_discount_cents: with, without_discount_cents: without })
+                    } else {
+                        tracing::info!(target: "pricelab::levers", customer = %c.id, "past invoices do not show the previewed discount, so the months are an estimate");
+                        None
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(target: "pricelab::levers", customer = %c.id, "invoice preview failed, using list price times the discount: {e:#}");
                     None
@@ -278,7 +326,7 @@ impl StripeFacts {
                         continue;
                     }
                     meter_names.insert(s(&m["id"]), ev.clone());
-                    facts.meters.push(MeterRule { event_name: ev, formula: s(&m["default_aggregation"]["formula"]), rate: None });
+                    facts.meters.push(MeterRule { event_name: ev, formula: meter_formula(&m, &self.count_meters), rate: None });
                 }
             }
             Err(e) => {
@@ -293,7 +341,7 @@ impl StripeFacts {
         let mut reads: Vec<BoxFuture<'_, (String, Result<Sub>)>> = vec![];
         for c in &with_sub {
             let id = c.id.clone();
-            let read = self.subscription(c, snap.as_of);
+            let read = self.subscription(c, start, snap.as_of);
             reads.push(Box::pin(async move { (id, read.await) }));
         }
         let subs: Vec<(String, Result<Sub>)> = stream::iter(reads).buffer_unordered(4).collect().await;
@@ -561,6 +609,47 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].customer.as_str(), rows[0].feature.as_str(), rows[0].runs, rows[0].cost_micros), ("cus_varnow", "agent_run", 2, 2_400_000));
         assert_eq!(rows[0].day % 86_400, 0, "runs are bucketed by utc day");
+    }
+
+    #[test]
+    fn a_stripe_sum_meter_is_a_different_unit_and_never_compared() {
+        // a Stripe sum meter adds a value per event (tokens, minutes, credits). the fixture's
+        // 60 recorded runs against a meter total of 54 are then not a 6 unit gap
+        assert_eq!(meter_formula(&json!({"default_aggregation": {"formula": "count"}}), &[]), "count");
+        // a sum meter the workspace says counts operations is compared
+        let counted = json!({"event_name": "agent_run", "default_aggregation": {"formula": "sum"}});
+        assert_eq!(meter_formula(&counted, &["agent_run".to_string()]), "sum");
+        let biz = Leaky::new();
+        let mut facts = biz.facts.clone();
+        for m in &mut facts.meters {
+            m.formula = meter_formula(&json!({"event_name": m.event_name, "default_aggregation": {"formula": "sum"}}), &[]);
+        }
+        let out = levers::ledger::detect(&biz.snapshot, &facts, &biz.runs, &Settings::all_on(67.0, true)).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings.iter().map(|f| f.found_cents).collect::<Vec<_>>());
+        assert!(out.status.notes.iter().any(|n| n.contains("Meter agent_run") && n.contains("different unit")), "{:?}", out.status.notes);
+    }
+
+    #[test]
+    fn a_price_per_package_of_units_has_no_per_unit_rate() {
+        // $5.00 per 100 runs: the unit amount is the package price, not the price of a run
+        let per_100 = json!({"billing_scheme": "per_unit", "unit_amount_decimal": "500", "transform_quantity": {"divide_by": 100, "round": "up"}});
+        assert_eq!(rate_of(&per_100), None);
+        let per_run = json!({"billing_scheme": "per_unit", "unit_amount_decimal": "40", "transform_quantity": null});
+        assert_eq!(rate_of(&per_run), Some(Rate::cents(40)));
+    }
+
+    #[test]
+    fn a_preview_stands_for_past_months_only_when_their_invoices_took_the_same_off() {
+        let inv = |created: i64, status: &str, amounts: &[i64]| json!({"created": created, "status": status, "total_discount_amounts": amounts.iter().map(|a| json!({"amount": a})).collect::<Vec<_>>()});
+        let invoices = [inv(100, "paid", &[1_980]), inv(200, "paid", &[1_000, 980]), inv(250, "draft", &[5]), inv(50, "paid", &[0])];
+        let d = invoice_discounts(&invoices);
+        assert_eq!(d, vec![(100, 1_980), (200, 1_980), (50, 0)]);
+        // since the term (day 90): both invoices took $19.80 off, as the preview says
+        assert!(preview_holds(&d, 90, 1_980));
+        // the preview says $25.00 a month, the invoices $19.80: the preview is not what was lost
+        assert!(!preview_holds(&d, 90, 2_500));
+        // no invoice since the term: nothing confirms the preview
+        assert!(!preview_holds(&d, 300, 1_980));
     }
 
     #[test]
