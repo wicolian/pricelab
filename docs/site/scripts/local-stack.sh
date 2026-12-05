@@ -33,8 +33,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# a fresh pepper for this run only: keys made here die with the folder
-PRICELAB_DB="$data/pricelab.db" PORT="$port" HOST=127.0.0.1 PUBLIC_URL="http://127.0.0.1:$port" \
+# a fresh pepper for this run only: keys made here die with the folder.
+# the server reads Stripe with STRIPE_SECRET_KEY; it never needs the CI secret under its own name.
+env -u PRICELAB_DOCS_SANDBOX_KEY PRICELAB_DB="$data/pricelab.db" PORT="$port" HOST=127.0.0.1 PUBLIC_URL="http://127.0.0.1:$port" \
   PRICELAB_KEY_PEPPER="$(node -e 'process.stdout.write(require("crypto").randomBytes(24).toString("hex"))')" \
   STRIPE_WEBHOOK_SECRET='' OPENAI_API_KEY='' \
   "$bin" serve >"$log" 2>&1 &
@@ -62,4 +63,6 @@ if [[ -z "$key" ]]; then echo "local-stack: could not make an api key. Server lo
 curl -sf -X POST "$url/v1/sync" -H "authorization: Bearer $key" -H 'content-type: application/json' -d '{}' >/dev/null ||
   { echo "local-stack: the first sync failed. Server log:" >&2; tail -20 "$log" >&2; exit 1; }
 
-PRICELAB_URL="$url" PRICELAB_API_KEY="$key" node "$here/../run-samples.mjs" --local "$@"
+# the samples only talk to pricelab: they get its url and the key made above, never a Stripe key
+env -u STRIPE_SECRET_KEY -u PRICELAB_DOCS_SANDBOX_KEY PRICELAB_URL="$url" PRICELAB_API_KEY="$key" \
+  node "$here/../run-samples.mjs" --local "$@"

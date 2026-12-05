@@ -5,7 +5,7 @@ What a self-hoster or an app calling pricelab sees change, newest first.
 ## docs: ci and hosting (decision 14)
 
 - **CI:** the docs build, a new `node --test docs/site/ci.test.mjs` and the offline samples block a pull request. The live demo samples (retried once) and the new sandbox samples do not: a failure shows as a warning on the run and in the job summary.
-- **Sandbox samples in CI:** they run only when the optional GitHub Actions secret `PRICELAB_DOCS_SANDBOX_KEY` holds a Stripe restricted sandbox key (`rk_test_`) with read permissions only (`docs/site/README.md` lists them). No secret: skipped with a message. A live key or a full secret key (`sk_test_`): refused and never used, and that step fails.
+- **Sandbox samples in CI:** they run only when the optional GitHub Actions secret `PRICELAB_DOCS_SANDBOX_KEY` holds a Stripe restricted sandbox key (`rk_test_`) with read permissions only (`docs/site/README.md` lists them). No secret: skipped with a message. A live key or a full secret key (`sk_test_`): refused and never used, and that step fails. Only the throwaway server gets the key; the sample shells never see `STRIPE_SECRET_KEY` or `PRICELAB_DOCS_SANDBOX_KEY`, also when you run `run-samples.mjs` or `local-stack.sh` yourself.
 - **Hosting:** `node docs/site/build.mjs --out <folder>` writes the docs into another folder, for the landing site's build at `/docs`. It replaces only a folder that an earlier docs build made or an empty one; any other folder is refused and left as it is. `node docs/site/build.mjs` with no option still writes `docs/site/dist`.
 
 ## public api on the platform layer (restack)

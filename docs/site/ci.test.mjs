@@ -86,3 +86,44 @@ test('sandbox gate: only a restricted test key runs, a live or full secret key i
   assert.match(ok.output, /^run=true$/m)
   assert.ok(!ok.text.includes(fake))
 })
+
+test('local stack: the server gets the Stripe key, the sample shells get no Stripe key', () => {
+  // a fake server binary and a fake curl on PATH stand in for the real server, so no Stripe call is made.
+  // the server and every curl the samples run record which keys they could see.
+  const dir = temp()
+  try {
+    const shim = join(dir, 'bin')
+    mkdirSync(shim)
+    const seen = join(dir, 'seen')
+    writeFileSync(seen, '')
+    const record = 'no_color=${NO_COLOR:-} stripe=${STRIPE_SECRET_KEY:+set} sandbox=${PRICELAB_DOCS_SANDBOX_KEY:+set}'
+    writeFileSync(join(shim, 'curl'), `#!/usr/bin/env bash
+echo "curl ${record}" >>"${seen}"
+case "$*" in *"/v1/keys"*) echo '{"key":"pl_test_fictional"}' ;; *) echo '{}' ;; esac
+`, { mode: 0o755 })
+    const server = join(dir, 'pricelab')
+    writeFileSync(server, `#!/usr/bin/env bash
+echo "server ${record}" >>"${seen}"
+exec sleep 60
+`, { mode: 0o755 })
+    // as CI calls it (ci-samples.sh sandbox): both names hold the sandbox key
+    const env = {
+      ...process.env,
+      PATH: `${shim}:${process.env.PATH}`,
+      PRICELAB_BIN: server,
+      PRICELAB_DOCS_PORT: '18799',
+      STRIPE_SECRET_KEY: 'rk_test_Abc123fictional000',
+      PRICELAB_DOCS_SANDBOX_KEY: 'rk_test_Abc123fictional000',
+    }
+    delete env.NO_COLOR
+    spawnSync('bash', [join(here, 'scripts', 'local-stack.sh'), '--only', 'quickstart'], { encoding: 'utf8', env, timeout: 60_000 })
+    const lines = readFileSync(seen, 'utf8').trim().split('\n')
+    assert.deepEqual(lines.filter((l) => l.startsWith('server ')), ['server no_color= stripe=set sandbox='], 'the server reads Stripe with STRIPE_SECRET_KEY only')
+    // run-samples.mjs sets NO_COLOR=1 for every sample shell, so these are the samples' own curl calls
+    const samples = lines.filter((l) => l.startsWith('curl no_color=1'))
+    assert.ok(samples.length > 0, 'the local samples ran')
+    for (const l of samples) assert.equal(l, 'curl no_color=1 stripe= sandbox=', 'a sample shell sees no Stripe key')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

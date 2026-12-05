@@ -52,6 +52,9 @@ export function samples() {
 
 function run(s) {
   const env = { ...process.env, NO_COLOR: '1' }
+  // a sample talks to pricelab or the demo, never to Stripe: it never sees a Stripe key
+  delete env.STRIPE_SECRET_KEY
+  delete env.PRICELAB_DOCS_SANDBOX_KEY
   if (s.run !== 'local') {
     delete env.PRICELAB_URL
     delete env.PRICELAB_API_KEY

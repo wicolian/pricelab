@@ -37,7 +37,7 @@ refused and left as it is, so a wrong path cannot wipe the landing build. the ho
 | step | blocks a pull request |
 |---|---|
 | build the docs | yes |
-| `node --test docs/site/ci.test.mjs` (the `--out` rule and the sandbox key gate) | yes |
+| `node --test docs/site/ci.test.mjs` (the `--out` rule, the sandbox key gate, no Stripe key in a sample shell) | yes |
 | offline samples | yes |
 | live demo samples, retried once | no: a failure is a warning on the run and in the job summary |
 | sandbox samples (the `run=local` ones, through `scripts/local-stack.sh`) | no: same warning. they run only when the secret below is set |
@@ -65,3 +65,7 @@ give the key these permissions, all **Read**, and every other permission **None*
 pricelab also asks for the account name (`GET /v1/account`); a restricted key may be refused that, and pricelab goes on
 without it. no sample writes to Stripe: none starts a replay (which makes shadow prices and invoice previews), drafts
 prices or switches anyone. if Stripe answers that a permission is missing, the failed sample's log names it.
+
+only the throwaway server gets the key (as `STRIPE_SECRET_KEY`). the samples get the server's url and a pricelab key
+made for the run, never a Stripe key: `run-samples.mjs` drops `STRIPE_SECRET_KEY` and `PRICELAB_DOCS_SANDBOX_KEY` from
+every sample's environment.
