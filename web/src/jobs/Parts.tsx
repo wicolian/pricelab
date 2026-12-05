@@ -20,10 +20,15 @@ export function JobTabs({ label, path, tabs }: { label: string; path: string; ta
     const nav = bar.current
     const active = nav?.querySelector('[aria-current]')
     if (!nav || !active) return
-    const { left, right } = active.getBoundingClientRect()
-    const bounds = nav.getBoundingClientRect()
-    if (left < bounds.left) nav.scrollLeft += left - bounds.left
-    if (right > bounds.right) nav.scrollLeft += right - bounds.right
+    let current = true
+    void document.fonts.ready.then(() => {
+      if (!current) return
+      const { left, right } = active.getBoundingClientRect()
+      const bounds = nav.getBoundingClientRect()
+      if (left < bounds.left) nav.scrollLeft += Math.floor(left - bounds.left - 8)
+      if (right > bounds.right) nav.scrollLeft += Math.ceil(right - bounds.right + 8)
+    })
+    return () => { current = false }
   }, [path])
   return (
     <nav className="job-tabs" aria-label={label} ref={bar}>

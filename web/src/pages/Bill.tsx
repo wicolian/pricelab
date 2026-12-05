@@ -23,7 +23,10 @@ export default function Bill() {
     setBusy('confirm')
     api<{ currency: string; card: string | null }>('/api/bill/confirm', { method: 'POST', body: { session_id: sid } })
       .then(async (r) => {
-        history.replaceState(null, '', '/bill')
+        const query = new URLSearchParams(location.search)
+        query.delete('setup')
+        const search = query.toString()
+        history.replaceState(null, '', location.pathname + (search ? '?' + search : '') + location.hash)
         toast(`Plan started${r.card ? ` with ${r.card}` : ''}. Billed in ${r.currency.toUpperCase()}.`)
         setData(await api<BillT>('/api/bill'))
       })

@@ -67,7 +67,8 @@
 .job-chart-data summary, .job-details summary, .job-ledger details summary { min-height: 36px; cursor: pointer; padding: 8px 0; }
 .job-chart-data table, .job-ledger { width: 100%; }
 .job-chart-data tbody th, .job-ledger tbody th { position: static; color: var(--ink); overflow-wrap: anywhere; white-space: normal; }
-.job-ledger { min-width: 700px; }
+.job-ledger { min-width: 800px; }
+.job-ledger-cards { display: none; }
 .job-ledger th:first-child { min-width: 152px; }
 .job-ledger td { white-space: nowrap; }
 .job-ledger th, .job-ledger td { padding-inline: 12px; }
@@ -86,11 +87,16 @@
 .job-switch-next { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; }
 
 @media (max-width: 640px) {
-  .job-tabs { gap: 16px; padding-inline: 16px; }
+  .job-tabs { gap: 8px; padding-inline: 12px; }
+  .job-tabs a { padding-inline: 2px; font-size: 13px; }
   .job-tabs a, .job-action, .job-link, .job-controls .btn, .job-controls .chip, .job-search :is(input, select) { min-height: 48px; }
-  .job-page { gap: 16px; }
+  .job-page { gap: 16px; padding-block-start: 32px; }
   .job-fields { grid-template-columns: minmax(0, 1fr); }
   .job-chart { height: 224px; }
   .job-page .job-search, .job-header .job-action { width: 100%; }
   .job-page .figure .value { overflow-wrap: anywhere; }
+  .job-ledger-table { display: none; }
+  .job-ledger-cards { display: block; }
+  .job-ledger-cards h3 { margin: 0 0 12px; }
+  .job-ledger-cards .job-estimate { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 }

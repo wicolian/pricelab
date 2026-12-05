@@ -53,7 +53,7 @@ export default function See({ path, flags }: { path: string; flags: FlagsRespons
 
   return <>
     <JobTabs label="See" path={path === '/see/ledger' && !showLedger ? '/' : path} tabs={tabs} />
-    {path === '/see/ledger' && showLedger ? <Suspense fallback={<div className="page"><Skeleton /></div>}><Ledger /></Suspense>
+    {path === '/see/ledger' && showLedger ? <Suspense fallback={<div className="page"><Skeleton /></div>}><Ledger showInvoiceChecks={flagOn(flags, 'money_levers')} /></Suspense>
       : path === '/see/customers' ? <Margin />
       : <Overview path={path} showLevers={flagOn(flags, 'money_levers')} />}
   </>

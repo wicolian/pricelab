@@ -33,6 +33,7 @@ export default function Ontology() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState(false)
+  const [confirmRebuild, setConfirmRebuild] = useState(false)
   const baseline = current.data?.status === 'approved' ? current.data.ontology : null
   const shown = draft ?? current.data
 
@@ -42,6 +43,7 @@ export default function Ontology() {
     setBusy(true)
     try {
       setDraft(await api<OntologyOut>('/v1/ontology/drafts', { method: 'POST' }))
+      setConfirmRebuild(false)
     } catch (error) {
       setError((error as Error).message)
     } finally {
@@ -81,7 +83,17 @@ export default function Ontology() {
       {error && <ErrorBox error={error} />}
       {state.synced_at ? shown && <>
         <Review doc={shown.ontology} baseline={shown.status === 'approved' ? null : baseline} status={shown.status} />
-        {current.data?.draft_pending && !draft && <p className="note-bar">A draft is awaiting review. Open the draft from the session that created it.</p>}
+        {current.data?.draft_pending && !draft && !state.demo && <section className="card pad job-section">
+          <h2>A draft is awaiting review</h2>
+          <p>{confirmRebuild ? 'This replaces the pending draft with the latest Stripe snapshot. The approved version stays in use.'
+            : 'Rebuild the pending draft from the last Stripe read to review its changes here.'}</p>
+          <div className="job-controls">
+            <button className="btn primary" disabled={busy} onClick={() => confirmRebuild ? void draftFromStripe() : setConfirmRebuild(true)}>
+              {busy ? <Spin /> : confirmRebuild ? 'Replace draft' : 'Rebuild draft'}
+            </button>
+            {confirmRebuild && <button className="btn" disabled={busy} onClick={() => setConfirmRebuild(false)}>Cancel</button>}
+          </div>
+        </section>}
         {shown.status === 'draft' && !mayApprove.loading && !mayApprove.data && <p className="note-bar">A workspace owner or admin can approve this draft.</p>}
         {confirm && <section className="card pad job-section" aria-label="Confirm business map approval">
           <h2>Approve this business map?</h2>

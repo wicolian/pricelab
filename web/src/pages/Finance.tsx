@@ -42,7 +42,11 @@ export default function Finance() {
     const e = q.get('slack_error') ?? (q.get('slack') === 'not_set_up' ? 'Slack sign-in is not set up on this server.' : null)
     if (e) setErr(e)
     if (q.get('connected')) toast('Slack connected. Pick the channels to read.')
-    if (q.toString()) history.replaceState(null, '', '/finance')
+    if (q.has('slack_error') || q.has('slack') || q.has('connected')) {
+      for (const param of ['slack_error', 'slack', 'connected']) q.delete(param)
+      const search = q.toString()
+      history.replaceState(null, '', location.pathname + (search ? '?' + search : '') + location.hash)
+    }
   }, [toast])
 
   const run = async (what: string, fn: () => Promise<void>) => {
