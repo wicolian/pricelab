@@ -5,7 +5,7 @@
 //! - every query on tenant data runs inside [`Pg::tenant`]: a transaction that first runs
 //!   `set_config('app.tenant_id', $1, true)`. there is no other way to get a transaction,
 //!   so a background job without a tenant cannot read or write tenant rows (T4)
-//! - migrations (`server/migrations/postgres`) run as the owner, from ci or by hand
+//! - migrations (`server/app/src/platform/migrations`, built into the binary) run as the owner, from ci or by hand
 //!   (`pricelab migrate`), never from the serving app
 
 use super::envelope::{Envelope, WrappedDek};
@@ -18,7 +18,7 @@ use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{Postgres, Row as _, Transaction};
 use std::str::FromStr;
 
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../migrations/postgres");
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("src/platform/migrations");
 
 /// the role the server acts as
 pub const APP_ROLE: &str = "pricelab_app";
