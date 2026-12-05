@@ -88,7 +88,8 @@ impl Pg {
 
     /// the app role reaches the schema the migrations make. a clear error when they have not run
     pub async fn check_schema(&self) -> Result<()> {
-        sqlx::query("select 1 from pricelab.kv limit 0")
+        // the newest migration's view: a database that missed it is refused here, not at the first read
+        sqlx::query("select 1 from pricelab.kv, pricelab.audr_operations limit 0")
             .execute(&self.pool)
             .await
             .map(|_| ())

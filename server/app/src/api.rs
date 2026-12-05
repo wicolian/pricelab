@@ -2327,8 +2327,8 @@ fn install_restored(app: &App, id: &str, acct: &str, ws: Arc<Ws>) -> Option<Arc<
 async fn restore_sealed(app: &App, id: &str) -> Option<Arc<Ws>> {
     app.gov.pg()?;
     app.gov.envelope.as_ref()?;
-    // a closed id never comes back, from any server
-    if is_closed(app, id) {
+    // a closed id never comes back, from any server (a failed read counts as closed)
+    if is_closed(app, id).unwrap_or(true) {
         return None;
     }
     let json = app.gov.get_secret(id, CONNECT_SECRET).await.map_err(|e| tracing::warn!("sealed workspace keys did not open: {e:#}")).ok()??;
@@ -2338,9 +2338,11 @@ async fn restore_sealed(app: &App, id: &str) -> Option<Arc<Ws>> {
     let ws = Arc::new(make_ws(id, cfg, ws_db(app, id).ok()?, true).await.map_err(|e| tracing::warn!("sealed workspace did not restore: {e:#}")).ok()?);
     let mut map = app.workspaces.write().unwrap();
     // a disconnect that landed while it was rebuilt wins
-    if is_closed(app, id) {
+    if is_closed(app, id).unwrap_or(true) {
         drop(map);
         tracing::info!("sealed restore dropped: the workspace was closed while it was restored");
+        // the rebuild may have written rows after disconnect removed them
+        remove_ws_store(app, id);
         return None;
     }
     map.insert(id.to_string(), ws.clone());
@@ -3804,6 +3806,7 @@ mod spend_tests {
             workspaces: Arc::new(RwLock::new(HashMap::from([(id.clone(), Arc::new(ws))]))),
             billing: None,
             keys: Arc::new(crate::keys::Keyring::open(accounts.clone(), None).unwrap()),
+            gov: crate::platform::Gov::sqlite(accounts.clone()).unwrap(),
             accounts,
             vault: None,
             oauth: oauth::Setup::from_env(),

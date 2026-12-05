@@ -188,35 +188,48 @@ impl Db {
     }
 
     pub fn spend_policy(&self) -> Result<SpendPolicy> {
+        let mut policy = SpendPolicy::default();
+        let mut take = |key: &str, value: &str| -> Result<()> {
+            match key {
+                "active_cost_collectors" => policy.collectors = serde_json::from_str(value)?,
+                "imported_cost_collectors" => policy.imported_collectors = serde_json::from_str(value)?,
+                "imported_cost_windows" => policy.imported_windows = serde_json::from_str(value)?,
+                _ => policy.audr = serde_json::from_str(value)?,
+            }
+            Ok(())
+        };
+        if let Some(p) = &self.1 {
+            for (key, value) in p.get_many_raw(&["active_cost_collectors", "imported_cost_collectors", "imported_cost_windows", "audr_spend_sources"])? {
+                take(&key, &value)?;
+            }
+            return Ok(policy);
+        }
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare("select key, value from kv where key in ('active_cost_collectors', 'imported_cost_collectors', 'imported_cost_windows', 'audr_spend_sources')")?;
         let mut rows = stmt.query([])?;
-        let mut policy = SpendPolicy::default();
         while let Some(row) = rows.next()? {
-            let value = row.get::<_, String>(1)?;
-            match row.get::<_, String>(0)?.as_str() {
-                "active_cost_collectors" => policy.collectors = serde_json::from_str(&value)?,
-                "imported_cost_collectors" => policy.imported_collectors = serde_json::from_str(&value)?,
-                "imported_cost_windows" => policy.imported_windows = serde_json::from_str(&value)?,
-                _ => policy.audr = serde_json::from_str(&value)?,
-            }
+            take(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?)?;
         }
         Ok(policy)
     }
 
     /// Include stored and configured sources even when they have no current AUDR rows.
     pub fn cost_sources(&self, policy: &SpendPolicy) -> Result<BTreeMap<String, SpendFeed>> {
-        let conn = self.0.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "select distinct billing_source from audr_operations
-             union
-             select substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1)
-               from cost_events where id glob 'src:*'",
-        )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let names = if let Some(p) = &self.1 {
+            p.cost_source_names()?
+        } else {
+            let conn = self.0.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "select distinct billing_source from audr_operations
+                 union
+                 select substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1)
+                   from cost_events where id glob 'src:*'",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
         let mut sources = BTreeMap::new();
-        for source in rows {
-            let source = source?;
+        for source in names {
             if !source.is_empty() {
                 sources.insert(source, SpendFeed::Audr);
             }
@@ -234,8 +247,11 @@ impl Db {
     }
 
     pub fn costs_with_policy(&self, from: i64, to: i64, policy: &SpendPolicy) -> Result<Vec<CostRow>> {
-        let conn = self.0.lock().unwrap();
         let collectors = serde_json::to_string(&policy.collector_spans())?;
+        if let Some(p) = &self.1 {
+            return p.costs_with_policy(from, to, &collectors);
+        }
+        let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare(
             "with collectors as (
                select json_extract(value, '$[0]') as id, json_extract(value, '$[1]') as from_ts,
@@ -531,6 +547,9 @@ impl Db {
     }
 
     pub fn put_margin(&self, snap: &crate::sync::Snapshot, analysis: &crate::margin::Analysis) -> Result<()> {
+        if let Some(p) = &self.1 {
+            return p.write_many_raw(&[("snapshot", serde_json::to_string(snap)?), ("analysis", serde_json::to_string(analysis)?)], &[]);
+        }
         Self::write_margin(&self.0.lock().unwrap(), snap, analysis)
     }
 
@@ -551,6 +570,22 @@ impl Db {
         let imported_collectors = serde_json::to_string(&policy.imported_collectors)?;
         let imported_windows = serde_json::to_string(&policy.imported_windows)?;
         let audr = serde_json::to_string(&policy.audr)?;
+        if let Some(p) = &self.1 {
+            let mut puts = vec![
+                ("active_cost_collectors", collectors),
+                ("imported_cost_collectors", imported_collectors),
+                ("imported_cost_windows", imported_windows),
+                ("audr_spend_sources", audr),
+            ];
+            let dels: &[&str] = if let Some((snapshot, analysis)) = margin {
+                puts.push(("snapshot", serde_json::to_string(snapshot)?));
+                puts.push(("analysis", serde_json::to_string(analysis)?));
+                &[]
+            } else {
+                &["snapshot", "analysis"]
+            };
+            return p.write_many_raw(&puts, dels);
+        }
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
@@ -715,6 +750,9 @@ impl CostStore for Db {
 /// customer, feature, model and utc day: the unbilled usage and cheaper model levers
 impl pricelab_core::levers::RunStore for Db {
     fn runs_between(&self, from: i64, to: i64) -> Result<Vec<pricelab_core::levers::RunRow>> {
+        if let Some(p) = &self.1 {
+            return p.runs_between(from, to);
+        }
         let conn = self.0.lock().map_err(|_| anyhow::anyhow!("the database lock is poisoned"))?;
         let mut stmt = conn.prepare(
             "select customer, feature, model, ts / 86400 * 86400 as day, count(*), sum(cost_micros)
@@ -741,6 +779,9 @@ impl Db {
     /// cost rows in [from, to) that a provider total was split onto customers by usage
     /// (ids `src:...` in cost_events): margin built on them is an estimate
     pub fn split_cost_count(&self, from: i64, to: i64) -> Result<i64> {
+        if let Some(p) = &self.1 {
+            return p.split_cost_count(from, to);
+        }
         let conn = self.0.lock().map_err(|_| anyhow::anyhow!("the database lock is poisoned"))?;
         Ok(conn.query_row(
             "select count(*) from cost_events where substr(id, 1, 4) = 'src:' and ts >= ?1 and ts < ?2",
