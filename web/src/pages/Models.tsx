@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
-import { api, ApiError, type AiSource, type AnalysisResponse, type Claim, type Component, type PricingModel, type Proposals } from '../api'
+import { api, ApiError, type AiSource, type AnalysisResponse, type Claim, type Component, type PricingModel, type Proposals, type TargetMargin } from '../api'
 import { useApp } from '../App'
-import { ArrowRight, Coins, Globe2, RefreshCw, Tags, Target, TriangleAlert, Users, type LucideIcon } from 'lucide-react'
+import { ArrowRight, Coins, Globe2, Lock, RefreshCw, Tags, Target, TriangleAlert, Users, type LucideIcon } from 'lucide-react'
 import { ago, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, n, Skeleton, Spin, SubNav, unitPrice, usd, useLoad } from '../ui'
 import { aborted, AiClaims, AiFoot, revealAll, streamPost, Thinking, useReplay, Workings, type AiStatus } from '../ai'
 import PricingContextPanel from './PricingContext'
@@ -140,6 +140,58 @@ function partialTexts(v: any): { recommended: string; recommendation: string; mo
   }
 }
 
+const MARGINS = [50, 60, 67, 75, 80]
+
+/** how many times the ai cost a unit is priced at: 3x, 2.5x, 5x (same rounding as the server) */
+function markup(pct: number) {
+  const x = Math.round(10 / ((100 - pct) / 100)) / 10
+  return `${x}x`
+}
+
+/** the margin the drafts aim for. it changes the next draft, never the models already on screen */
+function MarginControl({ m, busy, onPick, onRedraft, redrafting, hasModels }: { m: TargetMargin; busy: boolean; onPick: (pct: number) => void; onRedraft: () => void; redrafting: boolean; hasModels: boolean }) {
+  const options = MARGINS.includes(m.target_margin_pct) ? MARGINS : [...MARGINS, m.target_margin_pct].sort((a, b) => a - b)
+  return (
+    <div className="card pad margin-card">
+      <div className="margin-copy">
+        <h3 id="margin-label">Target margin on AI usage</h3>
+        <p className="sub">
+          Prices are drafted at about <b className="num">{markup(m.target_margin_pct)}</b> what AI costs you.
+        </p>
+      </div>
+      <div className="seg margin-seg" role="radiogroup" aria-labelledby="margin-label">
+        {options.map((v) => (
+          <button
+            key={v}
+            role="radio"
+            aria-checked={v === m.target_margin_pct}
+            className={v === m.target_margin_pct ? 'on' : ''}
+            disabled={m.demo || busy}
+            onClick={() => v !== m.target_margin_pct && onPick(v)}
+          >
+            <span className="num">{v}%</span>
+          </button>
+        ))}
+      </div>
+      {m.demo ? (
+        <p className="margin-foot sub">
+          <Lock size={13} strokeWidth={1.7} aria-hidden />
+          <span>View only on the demo. Connect your own sandbox to set your margin.</span>
+        </p>
+      ) : m.stale && hasModels && m.drafted_at_pct != null ? (
+        <p className="margin-foot sub">
+          <span>
+            The models below were drafted at <span className="num">{m.drafted_at_pct}%</span>.
+          </span>
+          <button className="btn" onClick={onRedraft} disabled={redrafting}>
+            {redrafting ? 'Drafting' : `Redraft at ${m.target_margin_pct}%`}
+          </button>
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
 export default function Models() {
   const { go, refresh, state, connect, toast } = useApp()
   const { data, setData, error, loading, reload } = useLoad(async () => {
@@ -155,6 +207,24 @@ export default function Models() {
   const [run, setRun] = useState<Run | null>(null)
   const [stale, setStale] = useState(false)
   const [local, setLocal] = useState(false)
+  const margin = useLoad(() => api<TargetMargin>('/api/target-margin').catch(() => null), [state?.account?.id])
+  const [savingMargin, setSavingMargin] = useState(false)
+  const pickMargin = async (pct: number) => {
+    const before = margin.data
+    if (!before) return
+    // registered at once: the line and the chosen option move before the server answers
+    margin.setData({ ...before, target_margin_pct: pct, stale: before.drafted_at_pct != null && before.drafted_at_pct !== pct })
+    setSavingMargin(true)
+    try {
+      margin.setData(await api<TargetMargin>('/api/target-margin', { method: 'POST', body: { target_margin_pct: pct } }))
+      refresh()
+    } catch (e) {
+      margin.setData(before)
+      toast((e as Error).message)
+    } finally {
+      setSavingMargin(false)
+    }
+  }
   const ctrl = useRef<AbortController | null>(null)
   const meters: Record<string, string> = Object.fromEntries((data?.a?.meters ?? []).map((m) => [m.event_name, m.display_name]))
   const demo = !!state?.demo
@@ -181,6 +251,7 @@ export default function Models() {
           if (ev === 'done') {
             finished = true
             setData({ p: d, a: data?.a ?? null })
+            margin.reload()
             setRun(null)
             setStale(false)
             refresh()
@@ -222,6 +293,9 @@ export default function Models() {
     </SubNav>
   )
   const context = <PricingContextPanel demo={demo} onConnect={connect} onChanged={() => setStale(true)} />
+  const marginControl = margin.data && (
+    <MarginControl m={margin.data} busy={savingMargin} onPick={pickMargin} onRedraft={generate} redrafting={!!live} hasModels={!!p} />
+  )
 
   if (loading)
     return (
@@ -306,6 +380,7 @@ export default function Models() {
           >
             Seat plus overage, unified credits and pay per output. Drafted from your unit costs, tuned and explained by AI against your pricing page. Nothing changes in Stripe.
           </Empty>
+          {marginControl}
           {context}
         </div>
       </>
@@ -345,6 +420,7 @@ export default function Models() {
             <ModelCard key={t.id} m={p?.models.find((m) => m.id === t.id)} text={t} rec={t.id === rec} meters={meters} i={i} sources={sources} status={status} writing={writing === t.id} />
           ))}
         </div>
+        {marginControl}
         {p && !run && (
           <Workings facts={p.facts ?? []} sources={sources} dropped={p.dropped} model={p.source.includes(' via ') ? p.source : undefined} />
         )}
@@ -357,7 +433,7 @@ export default function Models() {
           <PricingContextPanel demo={demo} onConnect={connect} onChanged={() => setStale(true)} bare />
         </Fold>
         <p className="sub" style={{ marginTop: 32 }}>
-          Drafted at about 3x your cost per unit, then tuned by AI inside guard rails. Why credits and outputs beat token passthrough:{' '}
+          Drafted at about {markup(p?.target_margin_pct ?? 67)} your cost per unit, then tuned by AI inside guard rails. Why credits and outputs beat token passthrough:{' '}
           <a href="https://stripe.com/blog/where-pricing-is-headed" target="_blank" rel="noreferrer">
             Stripe, where pricing is headed
           </a>

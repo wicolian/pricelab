@@ -299,3 +299,8 @@ export function MenuItem({ icon: Icon, children, onClick, disabled }: { icon?: L
     </button>
   )
 }
+
+/** the gross margin the workspace aims for, set on the pricing page (67 until someone changes it) */
+export function targetMargin(state: { target_margin_pct?: number } | null | undefined) {
+  return state?.target_margin_pct ?? 67
+}

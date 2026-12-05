@@ -164,6 +164,8 @@ pub fn call(d: &Data, name: &str, args: &Value) -> Option<Value> {
             Some(p) => json!({
                 "recommended": p.models.iter().find(|m| m.id == p.recommended).map(|m| m.name.clone()),
                 "why": p.recommendation,
+                "target_margin_pct": p.target_margin_pct,
+                "usage_priced_at": format!("about {} the AI cost of a unit", crate::pricing::markup_label(p.target_margin_pct)),
                 "models": p.models.iter().map(|m| json!({
                     "id": m.id, "name": m.name, "headline": m.headline, "reasoning": m.reasoning, "risks": m.risks,
                     "tiers": m.tiers.iter().map(|t| json!({

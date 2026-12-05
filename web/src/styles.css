@@ -1381,3 +1381,18 @@ body:has(.cinv) { background: var(--canvas); }
 .why-lock { margin: 14px 0 14px; font-size: 13px; color: var(--ink-3); }
 @media (max-width: 760px) { .why-dl { grid-template-columns: 1fr; gap: 2px; } .why-dl dd { margin-bottom: 8px; } }
 @media (max-width: 760px) { .meta .where { display: block; margin-left: 0; } .meta .where::before { content: none; } }
+
+/* target margin on the pricing page: what the drafts aim for */
+.margin-card { margin-top: 24px; display: grid; grid-template-columns: 1fr auto; gap: 12px 24px; align-items: center; }
+.margin-card h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+.margin-card .sub b { color: var(--ink); font-weight: 600; }
+.margin-copy p { margin: 0; }
+.margin-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; padding-top: 12px; border-top: 1px solid var(--hairline); }
+.margin-foot .btn { height: 30px; padding: 0 12px; font-size: 13px; }
+.margin-seg button:disabled { cursor: default; }
+.margin-seg button:disabled:not(.on) { opacity: 0.55; }
+@media (max-width: 760px) {
+  .margin-card { grid-template-columns: 1fr; }
+  .seg.margin-seg { grid-template-columns: repeat(5, 1fr); }
+  .seg.margin-seg button { padding: 6px 4px; display: flex; align-items: center; justify-content: center; }
+}

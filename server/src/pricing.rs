@@ -77,6 +77,9 @@ pub struct Proposals {
     /// the pricing page or competitors were part of the facts
     #[serde(default)]
     pub with_context: bool,
+    /// the gross margin on ai usage these models were drafted for
+    #[serde(default = "default_margin")]
+    pub target_margin_pct: f64,
 }
 
 impl PricingModel {
@@ -193,9 +196,32 @@ pub fn unit_costs(a: &Analysis) -> BTreeMap<String, f64> {
     a.by_feature.iter().map(|f| (f.event.clone(), f.unit_cost_cents)).collect()
 }
 
-const TARGET_COST_SHARE: f64 = 0.33; // aim for roughly 67% gross margin on usage
+/// the gross margin on ai usage the drafts aim for, unless the workspace set its own
+pub const DEFAULT_TARGET_MARGIN_PCT: f64 = 67.0;
+pub const MIN_TARGET_MARGIN_PCT: f64 = 40.0;
+pub const MAX_TARGET_MARGIN_PCT: f64 = 90.0;
+/// the cost share at the default margin: today's drafts divide by this
+const DEFAULT_COST_SHARE: f64 = 0.33;
 
-pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
+fn default_margin() -> f64 {
+    DEFAULT_TARGET_MARGIN_PCT
+}
+
+/// what share of the price the ai cost may be, for a target gross margin in percent.
+/// 67 gives exactly 0.33, so the default keeps the drafts it always made.
+pub fn cost_share(margin_pct: f64) -> f64 {
+    let m = if margin_pct.is_finite() { margin_pct.clamp(MIN_TARGET_MARGIN_PCT, MAX_TARGET_MARGIN_PCT) } else { DEFAULT_TARGET_MARGIN_PCT };
+    (100.0 - m) / 100.0
+}
+
+/// how many times the ai cost a unit is priced at, rounded for people: 3, 2.5, 5
+pub fn markup_label(margin_pct: f64) -> String {
+    let x = (10.0 / cost_share(margin_pct)).round() / 10.0;
+    if x.fract() == 0.0 { format!("{x:.0}x") } else { format!("{x:.1}x") }
+}
+
+pub fn draft(snap: &Snapshot, a: &Analysis, margin_pct: f64) -> Vec<PricingModel> {
+    let share = cost_share(margin_pct);
     let stats = plan_stats(snap);
     let uc = unit_costs(a);
     // features that cost money, most expensive first
@@ -253,7 +279,7 @@ pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
                         unit_label: short(ev),
                         amount_cents: 0,
                         included: nice_units((med + p75) / 2.0),
-                        unit_cents: nice_cents(uc.get(ev).copied().unwrap_or(1.0) / TARGET_COST_SHARE),
+                        unit_cents: nice_cents(uc.get(ev).copied().unwrap_or(1.0) / share),
                     });
                 }
                 Tier { plan: p.plan.clone(), name: format!("{} + usage", p.plan_name), components: comps }
@@ -266,7 +292,7 @@ pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
     let mut rates = BTreeMap::new();
     for (ev, _) in &costly {
         let c = uc.get(ev).copied().unwrap_or(0.0);
-        rates.insert(ev.clone(), (c / TARGET_COST_SHARE / credit_cents).ceil().max(1.0));
+        rates.insert(ev.clone(), (c / share / credit_cents).ceil().max(1.0));
     }
     let credits_used = |p: &PlanStats, q: usize| -> f64 {
         rates
@@ -351,7 +377,8 @@ pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
                         unit_label: short(ev),
                         amount_cents: 0,
                         included: nice_units(med * 0.8),
-                        unit_cents: nice_cents(cost_per / 0.4),
+                        // 60% margin at the default target, moved by the same factor as the others
+                        unit_cents: nice_cents(cost_per / 0.4 * (DEFAULT_COST_SHARE / share)),
                     });
                 }
                 Tier { plan: p.plan.clone(), name: format!("{} outcomes", p.plan_name), components: comps }
@@ -361,7 +388,8 @@ pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
     vec![seat, credits, outcome]
 }
 
-fn fallback_text(models: &mut [PricingModel], a: &Analysis) {
+fn fallback_text(models: &mut [PricingModel], a: &Analysis, margin_pct: f64) {
+    let markup = markup_label(margin_pct);
     let loss = a.totals.loss_customers;
     let top = a.by_feature.first().map(|f| f.name.to_lowercase()).unwrap_or_default();
     for m in models.iter_mut() {
@@ -371,7 +399,7 @@ fn fallback_text(models: &mut [PricingModel], a: &Analysis) {
                 vec![
                     format!("{loss} customers cost more than they pay today, almost all of it is {top}."),
                     "A normal month stays inside the allowance, so most customers see no change.".into(),
-                    "Only usage above the allowance is billed, priced at about 3x what it costs you.".into(),
+                    format!("Only usage above the allowance is billed, priced at about {markup} what it costs you."),
                 ],
                 vec!["Two prices on the invoice. Heavy users will notice and some will push back.".into()],
             ),
@@ -435,11 +463,12 @@ pub async fn generate(
     snap: &Snapshot,
     a: &Analysis,
     ctx: Option<&Context>,
+    margin_pct: f64,
     on_partial: &mut (dyn FnMut(&Value) + Send),
 ) -> Result<Proposals> {
     let ctx = ctx.filter(|c| !c.is_empty());
     let stats = plan_stats(snap);
-    let mut models = draft(snap, a);
+    let mut models = draft(snap, a, margin_pct);
     let mut source = "pricelab heuristic (no LLM key set)".to_string();
     let mut recommended = "credits".to_string();
     let mut recommendation = String::new();
@@ -503,7 +532,7 @@ pub async fn generate(
             m.reasoning = m.explain.iter().map(|c| c.text.clone()).collect();
         }
     }
-    fallback_text(&mut models, a);
+    fallback_text(&mut models, a, margin_pct);
     if recommendation.is_empty() {
         recommendation = "Unified credits fix the loss-making accounts without a price hike for normal ones, and keep model costs off the invoice.".into();
     }
@@ -519,6 +548,7 @@ pub async fn generate(
         facts: facts.lines,
         dropped,
         with_context: ctx.is_some(),
+        target_margin_pct: margin_pct,
     })
 }
 
@@ -670,6 +700,77 @@ async fn ask_llm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// one plan, two customers, two costly meters and one free output meter
+    fn margin_fixture() -> (Snapshot, Analysis) {
+        let month = serde_json::json!({"billed_cents": 4000, "paid_cents": 4000, "failed": false, "invoices": [],
+            "usage": {"pipwick_reviews": 300.0, "pipwick_tokens": 40000.0, "pipwick_prs": 120.0},
+            "cost_micros": 0, "cost_by_feature": {}, "cost_by_model": {}, "tokens": 0});
+        let customer = |id: &str| serde_json::json!({"id": id, "name": id, "email": "", "country": "US", "plan": "team",
+            "plan_name": "Team", "price_id": "price_team", "seats": 1, "quantity": 1, "mrr_cents": 4000, "currency": "usd",
+            "subscription_id": null, "subscription_item_id": null, "sub_status": "active", "period_end": 0,
+            "test_clock": null, "discount_coupon": null, "schedule_id": null, "months": [month.clone(), month.clone()]});
+        let snap: Snapshot = serde_json::from_value(serde_json::json!({"account_id": "acct", "account_name": "a", "as_of": 0,
+            "windows": [], "customers": [customer("c1"), customer("c2")], "synced_at": 0, "stripe_calls": 0, "took_ms": 0,
+            "meters": [
+                {"id": "m1", "event_name": "pipwick_reviews", "display_name": "Reviews"},
+                {"id": "m2", "event_name": "pipwick_tokens", "display_name": "Tokens"},
+                {"id": "m3", "event_name": "pipwick_prs", "display_name": "Pull requests"}]}))
+        .unwrap();
+        let feature = |ev: &str, units: f64, cost: i64, share: f64, unit: f64| serde_json::json!({"event": ev, "name": ev,
+            "units": units, "cost_cents": cost, "cost_share": share, "unit_cost_cents": unit, "cost_on_loss_cents": 0});
+        let a: Analysis = serde_json::from_value(serde_json::json!({"as_of": 0, "windows": [], "customers": [],
+            "totals": {"customers": 2, "mrr_cents": 8000, "billed_cents": 16000, "paid_cents": 16000, "cost_cents": 3335,
+                "margin_pct": 79.0, "loss_customers": 0, "failed_payments": 0, "tokens": 0},
+            "by_feature": [feature("pipwick_reviews", 1200.0, 2844, 85.0, 2.37), feature("pipwick_tokens", 160000.0, 491, 15.0, 0.0123),
+                feature("pipwick_prs", 480.0, 0, 0.0, 0.0)],
+            "by_plan": [], "by_model": [], "cost_by_window": [], "billed_by_window": [],
+            "alarm": {"level": "ok", "headline": "", "detail": "", "week_start": 0, "week_end": 0, "flagged": [],
+                "leak_per_month_cents": 0, "checked_at": 0}}))
+        .unwrap();
+        (snap, a)
+    }
+
+    fn usage_prices(models: &[PricingModel]) -> Vec<(String, f64)> {
+        let mut out = vec![];
+        for m in models {
+            for t in &m.tiers {
+                for c in t.components.iter().filter(|c| c.kind == Kind::Usage && c.source.as_deref() != Some("credits")) {
+                    out.push((format!("{}/{}", m.id, c.key), c.unit_cents));
+                }
+            }
+            for (ev, r) in &m.credit_rates {
+                out.push((format!("{}/rate/{ev}", m.id), *r));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn higher_target_margin_drafts_higher_usage_prices_and_default_keeps_todays() {
+        let (snap, a) = margin_fixture();
+        let today = usage_prices(&draft(&snap, &a, DEFAULT_TARGET_MARGIN_PCT));
+        let price = |k: &str| today.iter().find(|(n, _)| n == k).map(|(_, v)| *v).unwrap();
+        // the default is today's fixed 0.33 cost share: 2.37c / 0.33, 0.0123c / 0.33, credits ceil(2.37 / 0.33)
+        assert_eq!(price("seat_overage/reviews"), 7.0);
+        assert_eq!(price("seat_overage/tokens"), 0.04);
+        assert_eq!(price("credits/rate/pipwick_reviews"), 8.0);
+        assert_eq!(price("credits/rate/pipwick_tokens"), 1.0);
+
+        let higher = usage_prices(&draft(&snap, &a, 80.0));
+        assert_eq!(higher.len(), today.len());
+        for ((k, lo), (k2, hi)) in today.iter().zip(&higher) {
+            assert_eq!(k, k2);
+            assert!(hi >= lo, "{k} fell from {lo} to {hi} at a higher margin");
+        }
+        let sum = |v: &[(String, f64)]| v.iter().map(|(_, x)| x).sum::<f64>();
+        assert!(sum(&higher) > sum(&today));
+        let h = |k: &str| higher.iter().find(|(n, _)| n == k).map(|(_, v)| *v).unwrap();
+        assert_eq!(h("seat_overage/reviews"), 12.0);
+        assert!(h("outcome/reviews") > price("outcome/reviews"));
+        assert_eq!(markup_label(DEFAULT_TARGET_MARGIN_PCT), "3x");
+        assert_eq!(markup_label(80.0), "5x");
+    }
 
     #[test]
     fn credits_quantity_is_usage_times_each_rate() {
