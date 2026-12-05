@@ -77,3 +77,12 @@ async fn with_an_ingest_token_set_only_its_holder_changes_the_servers_own_worksp
     // the visitor is untouched
     assert_eq!(fx.get("/api/flags", None, Some(fx.cookie())).await.1["flags"]["embed"], json!(false));
 }
+
+#[tokio::test]
+async fn with_an_ingest_token_set_members_and_audit_of_the_servers_own_workspace_need_it() {
+    let fx = Fx::start(Opts { legacy: true, ..Default::default() }).await;
+    for path in ["/api/members", "/api/audit"] {
+        assert_eq!(fx.get(path, None, None).await.0, Http::UNAUTHORIZED, "{path} without the token");
+        assert_eq!(fx.get(path, Some(LEGACY), None).await.0, Http::OK, "{path} with the token");
+    }
+}

@@ -224,7 +224,7 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
     if !keys.enabled() {
         tracing::info!("workspace api keys are off: set {} (32 or more random characters) to turn them on", keys::PEPPER_ENV);
     }
-    let gov = platform::Gov::sqlite(accounts.clone())?;
+    let gov = platform::Gov::sqlite(accounts.clone())?.with_limits(platform::limits::LimitConfig::from_env());
     // read as before: any value, even empty, is the token
     let ingest_token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
     if ingest_token.is_some() {
