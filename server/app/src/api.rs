@@ -551,6 +551,10 @@ async fn check_key_access(app: &App, headers: &HeaderMap, key: &str, scope: crat
 }
 
 pub fn router(app: App) -> Router {
+    router_with_embed(app, v1::embed::Signing::from_env())
+}
+
+fn router_with_embed(app: App, signing: Option<Arc<v1::embed::Signing>>) -> Router {
     let mut workspaces = app.workspaces.write().unwrap();
     workspaces.retain(|_, ws| match v1::act::recover(&ws.db) {
         Ok(()) => true,
@@ -563,9 +567,12 @@ pub fn router(app: App) -> Router {
     table()
         .router
         // inside the gate: an Idempotency-Key is kept per workspace, after the caller is known
-        .route_layer(axum::middleware::from_fn_with_state(app.clone(), v1::idem::layer))
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), v1::embed::versioned_layer))
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), gate::gate))
         .layer(axum::middleware::from_fn(workspace_routes::count))
+        .layer(axum::middleware::from_fn_with_state(
+            (app.clone(), signing), v1::embed::boundary,
+        ))
         // outside everything: every /v1 refusal leaves in the /v1 error shape
         .layer(axum::middleware::from_fn(v1::error::normalize))
         .with_state(app)

@@ -1,0 +1,30 @@
+{
+  "name": "@pricelab/embed",
+  "version": "0.1.0",
+  "description": "Scoped pricing and billing views for your application",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "files": ["dist", "LICENSE", "README.md"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./elements": { "types": "./dist/elements.d.ts", "import": "./dist/elements.js" }
+  },
+  "sideEffects": ["./dist/elements.js"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs",
+    "demo": "vite --config demo/vite.config.mjs",
+    "build:demo": "vite build --config demo/vite.config.mjs",
+    "prepack": "pnpm build"
+  },
+  "peerDependencies": { "react": "^18.3.0 || ^19.0.0" },
+  "peerDependenciesMeta": { "react": { "optional": true } },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0"
+  },
+  "publishConfig": { "access": "public" }
+}
