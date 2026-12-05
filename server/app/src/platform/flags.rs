@@ -26,10 +26,34 @@ pub enum Flag {
     WhatIf,
     /// the harness rule blocks or caps calls instead of only logging them
     HarnessEnforce,
+    /// signed outgoing webhooks: customer.went_negative, price_switch.done and the rest
+    WebhooksOut,
+    /// the new read-only MCP tools beyond the six that exist (see mcp.rs)
+    McpToolsV2,
+    /// MCP write tools (draft, replay, propose and confirm a switch), with a scoped api key only
+    McpWrite,
+    /// a price switch through the api is a request first: propose, then an owner or admin confirms
+    Approvals,
+    /// the weekly margin digest and alerts, to test destinations only in this stack
+    DigestDecision,
+    /// HTTP 402 price quotes and paid requests for agents, test mode only
+    AgentQuote,
 }
 
 impl Flag {
-    pub const ALL: [Flag; 5] = [Flag::Embed, Flag::LedgerCheck, Flag::OntologyApprove, Flag::WhatIf, Flag::HarnessEnforce];
+    pub const ALL: [Flag; 11] = [
+        Flag::Embed,
+        Flag::LedgerCheck,
+        Flag::OntologyApprove,
+        Flag::WhatIf,
+        Flag::HarnessEnforce,
+        Flag::WebhooksOut,
+        Flag::McpToolsV2,
+        Flag::McpWrite,
+        Flag::Approvals,
+        Flag::DigestDecision,
+        Flag::AgentQuote,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -38,6 +62,12 @@ impl Flag {
             Flag::OntologyApprove => "ontology_approve",
             Flag::WhatIf => "what_if",
             Flag::HarnessEnforce => "harness_enforce",
+            Flag::WebhooksOut => "webhooks_out",
+            Flag::McpToolsV2 => "mcp_tools_v2",
+            Flag::McpWrite => "mcp_write",
+            Flag::Approvals => "approvals",
+            Flag::DigestDecision => "digest_decision",
+            Flag::AgentQuote => "agent_quote",
         }
     }
 
@@ -58,6 +88,12 @@ impl Flag {
             Flag::OntologyApprove => "Approve the pricing ontology from the app",
             Flag::WhatIf => "Try a price on past customers before a switch",
             Flag::HarnessEnforce => "The harness rule blocks or caps calls, not only logs them",
+            Flag::WebhooksOut => "Signed webhooks for margin and switch events",
+            Flag::McpToolsV2 => "The new read-only MCP tools",
+            Flag::McpWrite => "MCP tools that draft, replay and switch, with a scoped api key",
+            Flag::Approvals => "A price switch through the api is proposed, then confirmed by an owner or admin",
+            Flag::DigestDecision => "The weekly margin digest in Slack and email (test destinations only)",
+            Flag::AgentQuote => "HTTP 402 price quotes for agents, test mode only",
         }
     }
 }
