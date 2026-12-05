@@ -493,6 +493,59 @@ async fn a_visitor_source_run_gets_the_default_mapping_not_the_owners() {
     assert!(own_file(&fx.b, Some(owner.clone())).and_then(|f| f.pricing).is_none(), "nor the owner's pricing addresses");
 }
 
+/// T12: the legacy ingest token compares byte for byte as before workspace keys existed. a token
+/// with a leading space (a self-hoster's PRICELAB_INGEST_TOKEN is read untrimmed) still works, on
+/// ingest, on a browser route and for key management; the trimmed form is not that token
+#[tokio::test]
+async fn a_legacy_token_with_a_leading_space_still_works() {
+    let fx = Fx::start(Opts { keys_off: true, ..Default::default() }).await;
+    let token = " spaced-legacy-token";
+    let base = fixture::serve(App { ingest_token: Some(token.into()), ..fx.app.clone() }).await;
+    let auth = format!("Bearer {token}");
+    let (status, body) = send(fx.http.post(format!("{base}/api/audr")).header("authorization", &auth).body(record())).await;
+    assert_eq!(status, Http::OK, "{body}");
+    let cap = json!(crate::harness::Rule { action: crate::harness::Action::Cap, ..Default::default() });
+    let (status, body) = send(fx.http.post(format!("{base}/api/harness/rule")).header("authorization", &auth).json(&cap)).await;
+    assert_eq!(status, Http::OK, "{body}");
+    let (status, body) = send(fx.http.get(format!("{base}/api/harness/check?customer=cus_fixture&model=m")).header("authorization", &auth)).await;
+    assert_eq!(status, Http::OK, "{body}");
+    let (status, body) = send(fx.http.post(format!("{base}/api/audr")).header("authorization", "Bearer spaced-legacy-token").body(record())).await;
+    assert_eq!(status, Http::UNAUTHORIZED, "the trimmed token is another token: {body}");
+    assert_eq!(stored(&fx.a), 1);
+}
+
+/// T3: an Authorization header the server cannot read with certainty (two fields, or bytes that
+/// are not text) is refused with 400 before any workspace is picked: never read as "no
+/// credential" and sent on to the cookie session or the server's own workspace
+#[tokio::test]
+async fn an_unreadable_authorization_header_is_refused_before_any_workspace() {
+    let fx = Fx::start(Opts { legacy: true, ..Default::default() }).await;
+    let key = fixture::mint(&fx, Some(fx.cookie()), None).await;
+    let two = |r: reqwest::RequestBuilder, first: &str, second: &str| r.header("authorization", first).header(reqwest::header::AUTHORIZATION, second);
+    let unreadable = reqwest::header::HeaderValue::from_bytes(b"Bearer \xffnot-text").unwrap();
+    let cap = json!(crate::harness::Rule { action: crate::harness::Action::Cap, ..Default::default() });
+    let post = |path: &str| fx.req(reqwest::Method::POST, path, None).header("cookie", fx.cookie());
+    let cases = [
+        ("two bearers, scoped route, cookie", two(post("/api/audr").body(record()), "Bearer something", "Bearer else")),
+        ("legacy token then a key", two(post("/api/audr").body(record()), &format!("Bearer {LEGACY}"), &format!("Bearer {key}"))),
+        ("a key then the legacy token", two(post("/api/audr").body(record()), &format!("Bearer {key}"), &format!("Bearer {LEGACY}"))),
+        ("two bearers, browser route", two(post("/api/harness/rule").json(&cap), "Bearer something", "Bearer else")),
+        ("not text, scoped route", post("/api/audr").header(reqwest::header::AUTHORIZATION, unreadable.clone()).body(record())),
+        ("not text, browser route", post("/api/harness/rule").header(reqwest::header::AUTHORIZATION, unreadable.clone()).json(&cap)),
+        ("not text, state", fx.req(reqwest::Method::GET, "/api/state", None).header("cookie", fx.cookie()).header(reqwest::header::AUTHORIZATION, unreadable.clone())),
+        ("two bearers, state, no cookie", two(fx.req(reqwest::Method::GET, "/api/state", None), "Bearer something", "Bearer else")),
+    ];
+    for (what, r) in cases {
+        let (status, body) = send(r).await;
+        assert_eq!(status, Http::BAD_REQUEST, "{what}: {body}");
+    }
+    assert_eq!((stored(&fx.a), stored(&fx.b)), (0, 0), "nothing landed anywhere");
+    assert!(fx.b.db.get::<crate::harness::Rule>("harness_rule").unwrap().is_none(), "no rule was written");
+    // no Authorization header at all is still no credential: the cookie session as before
+    assert_eq!(send(post("/api/harness/rule").json(&cap)).await.0, Http::OK);
+    assert!(fx.b.db.get::<crate::harness::Rule>("harness_rule").unwrap().is_some());
+}
+
 /// one process-wide log sink at every level. a per-thread subscriber misses events while
 /// other tests run, so the capture is global; each test looks only for its own keys
 fn log_capture() -> Arc<Mutex<Vec<u8>>> {

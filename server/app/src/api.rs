@@ -271,20 +271,47 @@ fn refusal(code: StatusCode, err: &str, msg: impl Into<String>) -> Response {
     (code, Json(json!({"error": msg.into(), "code": err}))).into_response()
 }
 
-/// the token of an `Authorization: Bearer` header. the scheme is matched in any letter case
+/// the Authorization header as a request sent it: none, exactly one field the server can read,
+/// or something it cannot read with certainty (two or more fields, or bytes that are not text)
+enum AuthHeader<'a> {
+    Absent,
+    One(&'a str),
+    Unreadable,
+}
+
+fn auth_header(headers: &HeaderMap) -> AuthHeader<'_> {
+    let mut all = headers.get_all(header::AUTHORIZATION).iter();
+    let Some(first) = all.next() else { return AuthHeader::Absent };
+    if all.next().is_some() {
+        return AuthHeader::Unreadable;
+    }
+    first.to_str().map_or(AuthHeader::Unreadable, AuthHeader::One)
+}
+
+/// the token of an `Authorization: Bearer` field. the scheme is matched in any letter case
 /// (rfc 9110) and the space around the token is dropped; any other scheme is no bearer
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+fn bearer_token(v: &str) -> Option<&str> {
+    let v = v.trim();
     let (scheme, token) = v.split_once(|c: char| c.is_ascii_whitespace()).unwrap_or((v, ""));
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+/// the legacy ingest token, compared as before workspace keys existed: `Bearer <token>` with the
+/// token byte for byte (no trimming), so a token that worked then works now. only the scheme's
+/// letter case is free
+fn is_legacy_field(token: &str, v: &str) -> bool {
+    let (v, t) = (v.as_bytes(), token.as_bytes());
+    v.len() == t.len() + 7 && v[..6].eq_ignore_ascii_case(b"bearer") && v[6] == b' ' && same_secret(&v[7..], t)
 }
 
 /// what a request's credential is. the one classifier for scoped auth, key management and the
 /// browser routes, so a credential is never read one way on one route and another way on the next
 enum Cred<'a> {
-    /// no bearer
+    /// no Authorization header, or a scheme other than bearer
     None,
-    /// the legacy PRICELAB_INGEST_TOKEN (checked first, so a token that starts with pl_ stays legacy)
+    /// an Authorization header the server cannot read with certainty: refused before any workspace is picked
+    Malformed,
+    /// the legacy PRICELAB_INGEST_TOKEN (checked first and verbatim, so a token that starts with pl_ stays legacy)
     Legacy,
     /// a bearer shaped like a workspace api key (pl_live_ / pl_test_, any case): always read as a key
     Key(&'a str),
@@ -293,25 +320,39 @@ enum Cred<'a> {
 }
 
 fn credential<'a>(app: &App, headers: &'a HeaderMap) -> Cred<'a> {
-    let Some(token) = bearer(headers) else { return Cred::None };
-    if app.ingest_token.as_deref().is_some_and(|t| same_secret(t, token)) {
+    let v = match auth_header(headers) {
+        AuthHeader::Absent => return Cred::None,
+        AuthHeader::Unreadable => return Cred::Malformed,
+        AuthHeader::One(v) => v,
+    };
+    if app.ingest_token.as_deref().is_some_and(|t| is_legacy_field(t, v)) {
         return Cred::Legacy;
     }
+    let Some(token) = bearer_token(v) else { return Cred::None };
     if crate::keys::looks_like_key(token) {
         return Cred::Key(token);
     }
     Cred::Other
 }
 
+fn malformed_auth() -> ApiError {
+    bad(StatusCode::BAD_REQUEST, "The Authorization header could not be read. Send exactly one, as text: Authorization: Bearer <token>")
+}
+
 /// equal strings, compared in time that does not depend on where they differ
-fn same_secret(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// the browser routes (session cookie or the server's own workspace) take no api key: a key
 /// opens only the routes its scopes name. the legacy token and other bearers pass, as before
 fn no_api_key(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
-    if let Cred::Key(key) = credential(app, headers) {
+    let cred = credential(app, headers);
+    if let Cred::Malformed = cred {
+        tracing::info!(target: "pricelab::keys", "unreadable Authorization header refused");
+        return Err(malformed_auth());
+    }
+    if let Cred::Key(key) = cred {
         tracing::info!(target: "pricelab::keys", key = %crate::keys::shown_prefix(key), "api key refused on a browser route");
         return Err(bad(StatusCode::FORBIDDEN, "An api key cannot be used on this route. It works on the routes its scopes name (ingest, harness, ontology and reads); this one needs the pricelab app"));
     }
@@ -345,6 +386,10 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
         // the legacy token is checked first, so a self-hoster whose token happens to start
         // with pl_ keeps working
         let cred = credential(app, &parts.headers);
+        if let Cred::Malformed = cred {
+            tracing::info!(target: "pricelab::keys", "unreadable Authorization header refused");
+            return Err(malformed_auth().into_response());
+        }
         if let Cred::Legacy = cred {
             if named_ws(&parts.headers).is_some_and(|n| n != DEFAULT_WS) {
                 return Err(refusal(StatusCode::NOT_FOUND, "not_found", "No such workspace"));
@@ -2099,7 +2144,7 @@ fn audr_ingest_allowed(demo: bool, token: Option<&str>, headers: &HeaderMap) -> 
 }
 
 fn check_ingest_token(token: &str, headers: &HeaderMap) -> Result<(), ApiError> {
-    if !bearer(headers).is_some_and(|got| same_secret(token, got)) {
+    if !matches!(auth_header(headers), AuthHeader::One(v) if is_legacy_field(token, v)) {
         return Err(bad(StatusCode::UNAUTHORIZED, "Bad ingest token"));
     }
     Ok(())
