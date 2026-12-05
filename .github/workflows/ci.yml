@@ -112,3 +112,21 @@ jobs:
             echo "::error file=openapi/v1.json::openapi/v1.json is not what the server generates. Run: cd server && cargo run -q -p pricelab -- openapi > ../openapi/v1.json"
             exit 1
           fi
+  docs:
+    # builds the developer docs (fails on a broken link, an em dash or a key-shaped string), then runs the
+    # offline samples (both block). the samples that call the live demo run in their own step, retried once,
+    # and do not block: a demo restart is not a reason to fail a pull request.
+    # the local-stack samples need a Stripe sandbox key: docs/site/scripts/local-stack.sh runs them.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: build the docs
+        run: node docs/site/build.mjs
+      - name: run the offline samples
+        run: node docs/site/run-samples.mjs --offline
+      - name: run the live demo samples (does not block)
+        continue-on-error: true
+        run: node docs/site/run-samples.mjs --demo || node docs/site/run-samples.mjs --demo
