@@ -542,6 +542,11 @@ impl Db {
         self.0.lock().unwrap().execute("delete from kv where key=?1", params![key])?;
         Ok(())
     }
+
+    /// the connection, for stores that keep their own tables in this file (api keys)
+    pub fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.0.lock().unwrap()
+    }
 }
 
 /// the database is where cost events live, so pricelab-core's math can read them
