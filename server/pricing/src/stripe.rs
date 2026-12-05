@@ -13,10 +13,11 @@ use crate::unit::{OverTime, Source, TenantAggregation, UnitRounding};
 use serde::{Deserialize, Serialize};
 
 /// who works out the amount in a replay
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PricedBy {
     /// stripe's invoice preview
+    #[default]
     Stripe,
     /// pricelab's engine; the stripe objects named in the mapping bill it
     #[serde(rename = "pricelab")]

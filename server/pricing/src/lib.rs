@@ -29,7 +29,7 @@ pub use contract::{
     Tenant, Timing, Window,
 };
 pub use error::Error;
-pub use explain::{contract_words, explain, statement_words};
+pub use explain::{contract_words, explain, plan_words, price_words, statement_words, unit_words};
 pub use money::{Cents, Qty, Rate, Rounding};
 pub use price::{Allowance, AllowancePer, Charge, Plan, Price, Tier, TierMode};
 pub use stripe::{Mapping, PricedBy, map, map_charge, priced_by};
