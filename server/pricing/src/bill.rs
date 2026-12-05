@@ -20,6 +20,11 @@
 //!    discount comes off the exact amount, not the rate.
 //! 8. with fixed fees in advance, the last period's usage is billed on the day it ends, also
 //!    when the contract runs on past `to` (when it bills something).
+//! 9. a gauge bills one count per period at one price, across the period's parts: a `last`
+//!    gauge bills its final count at the price in effect at the period end; a `max` gauge bills
+//!    its max at the price of the part where the max was reached (the earliest part if tied).
+//!    the allowance and prepaid credits come off that count first, so a falling gauge never
+//!    bills a line below zero.
 
 use crate::contract::{Billing, Contract, Counts, Timing};
 use crate::error::Error;
@@ -29,7 +34,7 @@ use crate::money::{
     to_cents_kept,
 };
 use crate::price::{AllowancePer, Charge, Plan, Price};
-use crate::unit::{Ledger, Source, Usage};
+use crate::unit::{Ledger, OverTime, Source, Usage};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -655,7 +660,7 @@ fn fixed_lines(
             };
             let select = select_qty(c, ledger, &price, None, p)?;
             let used = days(*a, *b);
-            let amount = share_kept(quote.base.fixed(q, select)?, used, full, quote.keep, r)?;
+            let amount = share_kept(quote.base.fixed(q, select)?, used, full, &quote.keep, r)?;
             let what = if unit.is_some() {
                 format!(
                     "{} {}s at {}",
@@ -742,6 +747,27 @@ fn usage_lines(
             qs.push(Qty(cum.0.checked_sub(before.0).ok_or(Error::Overflow)?));
             before = cum;
         }
+        // rule 9: a gauge bills one count per period at one price. `last` bills the period's final
+        // count at the price in effect at the period end; `max` bills the period's max at the
+        // price of the part where it was reached (the earliest part when tied). the allowance and
+        // prepaid credits below then come off that one count, so a falling gauge never bills below zero
+        if qs.len() > 1 && matches!(unit.over_time, OverTime::Last | OverTime::Max) {
+            let count = sum(qs.iter().map(|q| q.0))?;
+            let mut at = qs.len() - 1;
+            if unit.over_time == OverTime::Max {
+                let mut running = 0_i64;
+                for (i, q) in qs.iter().enumerate() {
+                    running = add(running, q.0)?;
+                    if running == count {
+                        at = i;
+                        break;
+                    }
+                }
+            }
+            for (i, q) in qs.iter_mut().enumerate() {
+                q.0 = if i == at { count } else { 0 };
+            }
+        }
         let allowance = match &ch.included {
             None => Qty(0),
             Some(a) => match a.times.as_deref().and_then(|t| con.list.unit(t)) {
@@ -811,7 +837,7 @@ fn usage_lines(
             } else {
                 quote.base.slice(sofar, over, total, select, last)?
             };
-            let amount = to_cents_kept(ex, quote.keep, rnd)?;
+            let amount = to_cents_kept(ex, &quote.keep, rnd)?;
             sofar.0 = add(sofar.0, over.0)?;
             if q.is_zero() && amount == 0 && !(last && lines.is_empty() && group.is_none()) {
                 continue;

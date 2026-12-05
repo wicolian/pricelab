@@ -64,10 +64,11 @@ pub(crate) fn div_round(n: i128, d: i128, r: Rounding) -> i128 {
             }
         }
         Rounding::HalfUp | Rounding::HalfEven => {
-            let twice = rem * 2;
-            if twice > d {
+            // the remainder against what is left of the divisor, never doubled: no overflow
+            let other = d - rem;
+            if rem > other {
                 q + 1
-            } else if twice < d {
+            } else if rem < other {
                 q
             } else if r == Rounding::HalfUp {
                 if negative { q } else { q + 1 }
@@ -86,42 +87,170 @@ pub(crate) fn div_round(n: i128, d: i128, r: Rounding) -> i128 {
 /// [`Error::Overflow`] when the amount does not fit in an `i64` of cents
 #[cfg(test)]
 pub(crate) fn to_cents(exact: i128, r: Rounding) -> Result<Cents, Error> {
-    to_cents_kept(exact, Keep::ALL, r)
+    to_cents_kept(exact, &Keep::ALL, r)
 }
 
-/// what is left of an amount after discounts: `num / den`, exact. discounts multiply, and the
-/// factor is applied to the exact line amount, so a line is still rounded once
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// what is left of an amount after discounts: a product of fractions `num / den`, each one
+/// discount, each reduced. discounts multiply, and the factor is applied to the exact line
+/// amount, so a line is still rounded once. any number of discounts stays exact
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Keep {
-    num: i128,
-    den: i128,
+    parts: Vec<(u64, u64)>,
 }
 
 impl Keep {
     /// no discount
-    pub(crate) const ALL: Keep = Keep { num: 1, den: 1 };
+    pub(crate) const ALL: Keep = Keep { parts: Vec::new() };
 
     /// this factor with `bps` basis points more off (1000 = 10%)
-    ///
-    /// # Errors
-    /// [`Error::Overflow`] when too many discounts stack up to keep the factor exact
-    pub(crate) fn less_bps(self, bps: u32) -> Result<Keep, Error> {
-        let kept = 10_000_i128 - i128::from(bps.min(10_000));
-        let num = self.num.checked_mul(kept).ok_or(Error::Overflow)?;
-        let den = self.den.checked_mul(10_000).ok_or(Error::Overflow)?;
-        let g = gcd(num, den);
-        Ok(Keep {
-            num: num / g,
-            den: den / g,
-        })
+    pub(crate) fn less_bps(mut self, bps: u32) -> Keep {
+        let kept = 10_000 - u64::from(bps.min(10_000));
+        let g = gcd(kept, 10_000);
+        self.parts.push((kept / g, 10_000 / g));
+        self
     }
 }
 
-fn gcd(mut a: i128, mut b: i128) -> i128 {
+fn gcd(mut a: u64, mut b: u64) -> u64 {
     while b != 0 {
         (a, b) = (b, a % b);
     }
-    a.abs().max(1)
+    a.max(1)
+}
+
+/// a whole number of any size, for the one exact step where discounts stack: base 2^64 digits,
+/// lowest first
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Big(Vec<u64>);
+
+impl Big {
+    fn new(v: u128) -> Big {
+        let mut b = Big(vec![low(v), low(v >> 64)]);
+        b.trim();
+        b
+    }
+
+    fn trim(&mut self) {
+        while self.0.last() == Some(&0) {
+            self.0.pop();
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn mul(&mut self, m: u64) {
+        let mut carry = 0_u128;
+        for d in &mut self.0 {
+            let v = u128::from(*d) * u128::from(m) + carry;
+            *d = low(v);
+            carry = v >> 64;
+        }
+        if carry > 0 {
+            self.0.push(low(carry));
+        }
+        self.trim();
+    }
+
+    /// divide in place, rounding down; `d` is above zero
+    fn div(&mut self, d: u64) {
+        let mut rem = 0_u128;
+        for x in self.0.iter_mut().rev() {
+            let v = (rem << 64) | u128::from(*x);
+            *x = low(v / u128::from(d));
+            rem = v % u128::from(d);
+        }
+        self.trim();
+    }
+
+    /// `self - o`, for `o` at or below `self`
+    fn sub(&mut self, o: &Big) {
+        let mut borrow = false;
+        for (i, x) in self.0.iter_mut().enumerate() {
+            let (v, b1) = x.overflowing_sub(o.0.get(i).copied().unwrap_or(0));
+            let (v, b2) = v.overflowing_sub(u64::from(borrow));
+            *x = v;
+            borrow = b1 || b2;
+        }
+        self.trim();
+    }
+
+    fn cmp(&self, o: &Big) -> std::cmp::Ordering {
+        self.0
+            .len()
+            .cmp(&o.0.len())
+            .then_with(|| self.0.iter().rev().cmp(o.0.iter().rev()))
+    }
+
+    fn to_u64(&self) -> Option<u64> {
+        match self.0.as_slice() {
+            [] => Some(0),
+            [x] => Some(*x),
+            _ => None,
+        }
+    }
+}
+
+/// the low 64 bits
+fn low(v: u128) -> u64 {
+    u64::try_from(v & u128::from(u64::MAX)).unwrap_or(0)
+}
+
+/// `exact * num * keep / (EXACT * den)` in cents, rounded once by `r` on the exact value.
+/// [`Error::Overflow`] only when the rounded result does not fit in an `i64` of cents
+fn kept_cents(exact: i128, num: i64, den: i64, keep: &Keep, r: Rounding) -> Result<Cents, Error> {
+    let negative = (exact < 0) != (num < 0);
+    let mut n = Big::new(exact.unsigned_abs());
+    n.mul(num.unsigned_abs());
+    for (kn, _) in &keep.parts {
+        n.mul(*kn);
+    }
+    // the divisor as small factors: EXACT, the period's days, each discount's denominator
+    let parts: Vec<u64> = [
+        MICRO.unsigned_abs(),
+        MICRO.unsigned_abs(),
+        den.unsigned_abs(),
+    ]
+    .into_iter()
+    .chain(keep.parts.iter().map(|(_, kd)| *kd))
+    .collect();
+    let mut d = Big::new(1);
+    // the quotient by one small factor at a time (rounding down each time is the same as
+    // rounding down once), then the remainder from it
+    let mut q = n.clone();
+    for m in &parts {
+        d.mul(*m);
+        q.div(*m);
+    }
+    let mut back = q.clone();
+    for m in &parts {
+        back.mul(*m);
+    }
+    let mut rem = n;
+    rem.sub(&back);
+    let whole = q.to_u64().ok_or(Error::Overflow)?;
+    // the size rounded by `r`; the sign goes on after, so a half is away from zero
+    let up = if rem.is_zero() {
+        false
+    } else {
+        match r {
+            Rounding::Down => false,
+            Rounding::Up => true,
+            Rounding::HalfUp | Rounding::HalfEven => {
+                // the remainder against what is left of the divisor, never doubled
+                let mut other = d;
+                other.sub(&rem);
+                match rem.cmp(&other) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Less => false,
+                    std::cmp::Ordering::Equal => r == Rounding::HalfUp || whole % 2 == 1,
+                }
+            }
+        }
+    };
+    let size = i128::from(whole) + i128::from(up);
+    i64::try_from(if negative { -size } else { size }).map_err(|_| Error::Overflow)
 }
 
 /// `a + b`, or [`Error::Overflow`]
@@ -157,10 +286,8 @@ pub(crate) mod num {
 ///
 /// # Errors
 /// [`Error::Overflow`] when the amount does not fit
-pub(crate) fn to_cents_kept(exact: i128, keep: Keep, r: Rounding) -> Result<Cents, Error> {
-    let n = exact.checked_mul(keep.num).ok_or(Error::Overflow)?;
-    let d = EXACT.checked_mul(keep.den).ok_or(Error::Overflow)?;
-    i64::try_from(div_round(n, d, r)).map_err(|_| Error::Overflow)
+pub(crate) fn to_cents_kept(exact: i128, keep: &Keep, r: Rounding) -> Result<Cents, Error> {
+    kept_cents(exact, 1, 1, keep, r)
 }
 
 /// a price per unit, in millionths of a cent. written and read as dollars: `"0.81"`
@@ -258,7 +385,7 @@ pub(crate) fn exact_cents(c: Cents) -> i128 {
 
 /// a fraction of an exact amount, rounded to the cent: `amount * num / den`
 pub(crate) fn share(exact_amount: i128, num: i64, den: i64, r: Rounding) -> Result<Cents, Error> {
-    share_kept(exact_amount, num, den, Keep::ALL, r)
+    share_kept(exact_amount, num, den, &Keep::ALL, r)
 }
 
 /// a fraction of an exact amount less a discount factor, rounded to the cent once
@@ -266,21 +393,13 @@ pub(crate) fn share_kept(
     exact_amount: i128,
     num: i64,
     den: i64,
-    keep: Keep,
+    keep: &Keep,
     r: Rounding,
 ) -> Result<Cents, Error> {
     if den <= 0 {
         return Err(Error::Invalid("a period with no days".into()));
     }
-    let n = exact_amount
-        .checked_mul(i128::from(num))
-        .and_then(|x| x.checked_mul(keep.num))
-        .ok_or(Error::Overflow)?;
-    let d = EXACT
-        .checked_mul(i128::from(den))
-        .and_then(|x| x.checked_mul(keep.den))
-        .ok_or(Error::Overflow)?;
-    i64::try_from(div_round(n, d, r)).map_err(|_| Error::Overflow)
+    kept_cents(exact_amount, num, den, keep, r)
 }
 
 fn parse_fixed(s: &str, scale: u32) -> Result<i64, Error> {

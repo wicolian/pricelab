@@ -173,3 +173,56 @@ proptest! {
         }
     }
 }
+
+/// the exact reference for a discounted line, in decimal digits (most significant first), a
+/// different method from the engine's: `q` units x `rate` millionths of a cent x each
+/// `(10000 - bps)`, then the cent sits `12 + 4 x discounts` digits from the right, rounded half up
+fn reference_cents(q: i64, rate: i64, bps: &[u32]) -> i128 {
+    let mut digits: Vec<u8> = vec![0];
+    let times = |digits: &mut Vec<u8>, m: u64| {
+        let mut carry: u128 = 0;
+        for d in digits.iter_mut().rev() {
+            let v = u128::from(*d) * u128::from(m) + carry;
+            *d = u8::try_from(v % 10).unwrap();
+            carry = v / 10;
+        }
+        while carry > 0 {
+            digits.insert(0, u8::try_from(carry % 10).unwrap());
+            carry /= 10;
+        }
+    };
+    digits[0] = 1;
+    times(&mut digits, u64::try_from(q).unwrap());
+    times(&mut digits, 1_000_000);
+    times(&mut digits, u64::try_from(rate).unwrap());
+    for b in bps {
+        times(&mut digits, u64::from(10_000 - b));
+    }
+    let cut = 12 + 4 * bps.len();
+    while digits.len() <= cut {
+        digits.insert(0, 0);
+    }
+    let (whole, frac) = digits.split_at(digits.len() - cut);
+    let cents = whole.iter().fold(0_i128, |a, d| a * 10 + i128::from(*d));
+    cents + i128::from(frac[0] >= 5)
+}
+
+proptest! {
+    // review E4, E6, E16: any stack of up to 10 discounts on any line up to $10M is the exact line
+    // amount times every discount, rounded once half up: never an overflow error, a panic or a wrapped number
+    #[test]
+    fn any_stack_of_discounts_on_a_line_up_to_ten_million_dollars_rounds_once_exactly(
+        q in 0_i64..=1_000_000,
+        rate in 1_i64..=1_000_000_000,
+        bps in prop::collection::vec(1_u32..=10_000, 0..=10),
+    ) {
+        let mut c = discounted(rate, 0);
+        c.overrides = bps.iter().map(|b| pricelab_pricing::Override::Discount {
+            charge: None,
+            bps: *b,
+            window: pricelab_pricing::Window::default(),
+        }).collect();
+        let s = pricelab_pricing::statement(&c, &[usage(day(2026, 1, 10), "calls", "", q)], day(2026, 2, 1)).unwrap();
+        prop_assert_eq!(i128::from(s.total), reference_cents(q, rate, &bps));
+    }
+}

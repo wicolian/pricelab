@@ -412,6 +412,71 @@ pub fn ramped_commit() -> Contract {
     c
 }
 
+/// fixture 6: two gauges on one meter of running agents, with a price change mid-month. the
+/// final count (`last`, 5 included a month) is billed at the price at the month's end; the
+/// peak (`max`) at the price of the part where the peak was reached
+#[must_use]
+pub fn gauges() -> Contract {
+    let agents = || Source::Meter {
+        meter: "agents".into(),
+    };
+    let list = Plan {
+        id: "agents".into(),
+        name: "Agents".into(),
+        currency: "usd".into(),
+        units: vec![
+            unit("agent", "agent", agents(), OverTime::Last),
+            unit("peak", "peak agent", agents(), OverTime::Max),
+        ],
+        charges: vec![
+            Charge {
+                included: Some(Allowance {
+                    units: Qty::units(5),
+                    per: AllowancePer::Period,
+                    times: None,
+                }),
+                ..charge(
+                    "running",
+                    "Agents running at month end",
+                    Some("agent"),
+                    Price::PerUnit {
+                        rate: dollars("2.00"),
+                    },
+                )
+            },
+            charge(
+                "peak",
+                "Peak agents",
+                Some("peak"),
+                Price::PerUnit {
+                    rate: dollars("2.00"),
+                },
+            ),
+        ],
+    };
+    let mut c = contract(
+        "fixture-6-gauges",
+        "Orrin Fieldworks",
+        list,
+        day(2026, 1, 1),
+        Timing::Arrears,
+    );
+    // $3.00 an agent from 16 january until 16 february, list $2.00 before and after
+    let window = Window {
+        from: Some(day(2026, 1, 16)),
+        until: Some(day(2026, 2, 16)),
+    };
+    c.overrides = ["running", "peak"]
+        .into_iter()
+        .map(|ch| Override::Rate {
+            charge: ch.into(),
+            rate: dollars("3.00"),
+            window: window.clone(),
+        })
+        .collect();
+    c
+}
+
 /// every fixture, for the docs and the golden files
 #[must_use]
 pub fn all() -> Vec<Contract> {
@@ -422,6 +487,7 @@ pub fn all() -> Vec<Contract> {
         volume_tiers(),
         prepaid_credits(),
         ramped_commit(),
+        gauges(),
     ]
 }
 
@@ -503,6 +569,18 @@ pub fn commit_usage() -> Vec<Usage> {
     u
 }
 
+/// fixture 6 usage: the gauge rises in january (4 agents on the 5th, 9 on the 25th) and falls
+/// in february (12 on the 3rd, 6 on the 20th)
+#[must_use]
+pub fn gauges_usage() -> Vec<Usage> {
+    vec![
+        usage(day(2026, 1, 5), "agents", "", 4),
+        usage(day(2026, 1, 25), "agents", "", 9),
+        usage(day(2026, 2, 3), "agents", "", 12),
+        usage(day(2026, 2, 20), "agents", "", 6),
+    ]
+}
+
 /// every fixture with its usage and the day it is billed through: what the golden files hold
 #[must_use]
 pub fn cases() -> Vec<(Contract, Vec<Usage>, NaiveDate)> {
@@ -519,5 +597,6 @@ pub fn cases() -> Vec<(Contract, Vec<Usage>, NaiveDate)> {
         (volume_tiers(), volume_usage(), day(2026, 5, 1)),
         (credits, credits_usage(), day(2026, 7, 1)),
         (ramped_commit(), commit_usage(), day(2028, 7, 1)),
+        (gauges(), gauges_usage(), day(2026, 3, 1)),
     ]
 }

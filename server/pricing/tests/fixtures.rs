@@ -483,3 +483,95 @@ fn negative_rates_amounts_caps_and_usage_are_refused() {
         Err(pricelab_pricing::Error::Invalid(_))
     ));
 }
+
+#[test]
+fn stacked_one_basis_point_discounts_on_a_one_cent_line_round_once_to_one_cent() {
+    let stack = |bps: &[u32]| {
+        let mut c = fixtures::volume_tiers();
+        c.list.charges[0].price = pricelab_pricing::Price::PerUnit {
+            rate: Rate::cents(1),
+        };
+        c.overrides = bps
+            .iter()
+            .map(|b| Override::Discount {
+                charge: None,
+                bps: *b,
+                window: Window::default(),
+            })
+            .collect();
+        c
+    };
+    let u = [usage(day(2026, 1, 10), "calls", "", 1)];
+    // review E4: one cent x 0.9999^7 = 0.9993 cents, rounds to 1 cent (not an overflow error)
+    let s = statement(&stack(&[1; 7]), &u, day(2026, 2, 1)).unwrap();
+    assert_eq!(s.total, 1);
+    // review E16: one cent x 0.9999^6 x 0.99 = 0.9894 cents, rounds to 1 cent (not a panic or 0)
+    let s = statement(&stack(&[1, 1, 1, 1, 1, 1, 100]), &u, day(2026, 2, 1)).unwrap();
+    assert_eq!(s.total, 1);
+}
+
+#[test]
+fn a_gauge_that_falls_across_a_split_takes_the_allowance_off_its_final_count() {
+    let mut c = fixtures::volume_tiers();
+    c.list.units[0].over_time = pricelab_pricing::OverTime::Last;
+    c.list.charges[0].price = pricelab_pricing::Price::PerUnit {
+        rate: Rate::cents(1),
+    };
+    c.list.charges[0].included = Some(pricelab_pricing::Allowance {
+        units: Qty::units(10),
+        per: pricelab_pricing::AllowancePer::Period,
+        times: None,
+    });
+    // the same rate until 16 january: only there to split january in two parts
+    c.overrides = vec![Override::Rate {
+        charge: "api".into(),
+        rate: Rate::cents(1),
+        window: Window {
+            from: None,
+            until: Some(day(2026, 1, 16)),
+        },
+    }];
+    // the gauge reads 10 on the 10th and 5 on the 20th: january ends at 5, all inside the 10 included
+    let u = [
+        usage(day(2026, 1, 10), "calls", "", 10),
+        usage(day(2026, 1, 20), "calls", "", 5),
+    ];
+    let s = statement(&c, &u, day(2026, 2, 1)).unwrap();
+    // review E8: no line below zero, and $0.00 for january
+    let jan = on(&s, 2026, 2, 1);
+    assert!(jan.lines.iter().all(|l| l.amount >= 0), "{:#?}", jan.lines);
+    assert_eq!(jan.total, 0);
+}
+
+#[test]
+fn fixture_6_a_gauge_bills_one_count_at_one_price_when_the_price_changes_mid_month() {
+    let s = statement(
+        &fixtures::gauges(),
+        &fixtures::gauges_usage(),
+        day(2026, 3, 1),
+    )
+    .unwrap();
+    let amounts = |i: &Invoice| {
+        i.lines
+            .iter()
+            .map(|l| (l.charge.clone(), l.amount))
+            .collect::<Vec<_>>()
+    };
+    // january rises 4 -> 9, $2.00 until the 16th, $3.00 after.
+    // last: 9 at month end, less 5 included = 4 at the month-end price $3.00 = $12.00
+    // max: 9, reached on the 25th, in the $3.00 part = $27.00
+    let jan = on(&s, 2026, 2, 1);
+    assert_eq!(
+        amounts(jan),
+        vec![("running".into(), 1_200), ("peak".into(), 2_700)]
+    );
+    // february falls 12 -> 6, $3.00 until the 16th, $2.00 after.
+    // last: 6 at month end, less 5 included = 1 at the month-end price $2.00 = $2.00
+    // max: 12, reached on the 3rd, in the $3.00 part = $36.00
+    let feb = on(&s, 2026, 3, 1);
+    assert_eq!(
+        amounts(feb),
+        vec![("running".into(), 200), ("peak".into(), 3_600)]
+    );
+    assert_eq!(totals(&s), vec![3_900, 3_800]);
+}
