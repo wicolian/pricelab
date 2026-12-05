@@ -1,103 +1,22 @@
-//! reads the connected stripe account into one snapshot: customers, their
-//! subscription, invoices and meter usage for the last 3 months, plus the ai
-//! cost events the app reported. everything later works off this snapshot.
+//! stripe as a billing source: reads the connected account into one snapshot
+//! (customers, their subscription, invoices and meter usage for the last 3
+//! months). the server puts the ai cost on it afterwards.
 
-use crate::{
-    config::Config,
-    db::{Db, SpendPolicy},
-    stripe::{i, s, Form, Stripe},
-};
+use crate::stripe::{i, s, Form, Stripe};
 use anyhow::Result;
 use futures::{stream, StreamExt, TryStreamExt};
-use serde::{Deserialize, Serialize};
+use pricelab_core::connector::{BillingSource, BoxFuture};
+use pricelab_core::snapshot::{Customer, Meter, Month, Scope, Snapshot, Window, DAY, WINDOW};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
-
-pub const DAY: i64 = 86_400;
-pub const WINDOW: i64 = 30 * DAY;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Meter {
-    pub id: String,
-    pub event_name: String,
-    pub display_name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Window {
-    pub start: i64,
-    pub end: i64,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct Month {
-    /// what stripe invoiced in this window (invoice totals)
-    pub billed_cents: i64,
-    /// what actually got paid
-    pub paid_cents: i64,
-    pub failed: bool,
-    pub invoices: Vec<String>,
-    /// meter event_name -> units
-    pub usage: BTreeMap<String, f64>,
-    pub cost_micros: i64,
-    pub cost_by_feature: BTreeMap<String, i64>,
-    pub cost_by_model: BTreeMap<String, i64>,
-    pub tokens: i64,
-    /// true when no cost events came in and the cost is usage x your unit cost
-    #[serde(default)]
-    pub cost_estimated: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Customer {
-    pub id: String,
-    pub name: String,
-    pub email: String,
-    pub country: String,
-    pub plan: String,
-    pub plan_name: String,
-    pub price_id: String,
-    pub seats: i64,
-    /// quantity on the current subscription item
-    pub quantity: i64,
-    /// items on the live subscription; the switch only moves single-item ones
-    #[serde(default)]
-    pub items: usize,
-    pub mrr_cents: i64,
-    pub currency: String,
-    pub subscription_id: Option<String>,
-    pub subscription_item_id: Option<String>,
-    pub sub_status: String,
-    pub period_end: i64,
-    pub test_clock: Option<String>,
-    pub discount_coupon: Option<String>,
-    pub schedule_id: Option<String>,
-    pub months: Vec<Month>,
-    /// the customer's stripe metadata, used to map ai cost to them
-    #[serde(default)]
-    pub metadata: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Snapshot {
-    pub account_id: String,
-    pub account_name: String,
-    pub as_of: i64,
-    pub windows: Vec<Window>,
-    pub meters: Vec<Meter>,
-    pub customers: Vec<Customer>,
-    pub synced_at: i64,
-    pub stripe_calls: u32,
-    pub took_ms: u128,
-}
 
 fn label(t: i64) -> String {
     chrono::DateTime::from_timestamp(t, 0).map(|d| d.format("%b %-d").to_string()).unwrap_or_default()
 }
 
-pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
+/// read the account once. costs are not attached: every month starts at zero cost
+pub async fn read(st: &Stripe, scope: &Scope) -> Result<Snapshot> {
     let st = &st.why("Margin check: read the account, meters, customers and test clocks");
     let t0 = std::time::Instant::now();
     let calls = AtomicU32::new(0);
@@ -109,7 +28,7 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
     let acct = st.get("/v1/account", &Form::new()).await.unwrap_or(Value::Null);
     count(1);
     // a scoped workspace looks at one business inside the account: name it after that business
-    let account_name = match &cfg.scope {
+    let account_name = match &scope.0 {
         Some((_, v)) => v.clone(),
         None => acct["settings"]["dashboard"]["display_name"]
             .as_str()
@@ -122,7 +41,7 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
         .list_all("/v1/billing/meters", &Form::new().set("status", "active"))
         .await?
         .into_iter()
-        .filter(|m| cfg.meter_in_scope(m["event_name"].as_str().unwrap_or("")))
+        .filter(|m| scope.meter_in_scope(m["event_name"].as_str().unwrap_or("")))
         .map(|m| Meter { id: s(&m["id"]), event_name: s(&m["event_name"]), display_name: s(&m["display_name"]) })
         .collect();
     count(1);
@@ -148,7 +67,7 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
         raw.extend(list);
     }
     let mut seen = std::collections::HashSet::new();
-    raw.retain(|c| seen.insert(s(&c["id"])) && cfg.customer_in_scope(c) && !c["deleted"].as_bool().unwrap_or(false));
+    raw.retain(|c| seen.insert(s(&c["id"])) && scope.customer_in_scope(c) && !c["deleted"].as_bool().unwrap_or(false));
 
     // "now" is the latest clock time among these customers, or the real now
     let real_now = chrono::Utc::now().timestamp();
@@ -171,7 +90,7 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
         .list_all("/v1/products", &Form::new())
         .await?
         .into_iter()
-        .filter(|p| cfg.product_in_scope(p))
+        .filter(|p| scope.product_in_scope(p))
         .map(|p| (s(&p["id"]), p))
         .collect();
     count(1);
@@ -192,7 +111,6 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
         })
         .collect();
 
-    attach_costs(&mut customers, &windows, db)?;
     customers.sort_by(|a, b| a.name.cmp(&b.name));
 
     let snap = Snapshot {
@@ -206,60 +124,24 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
         stripe_calls: calls.load(Ordering::Relaxed),
         took_ms: t0.elapsed().as_millis(),
     };
-    db.put("snapshot", &snap)?;
     Ok(snap)
 }
 
-/// puts the ai cost on each customer month: reported cost events first, then
-/// usage times the unit costs set on the workspace page for months without any
-pub fn attach_costs(customers: &mut [Customer], windows: &[Window], db: &Db) -> Result<()> {
-    attach_costs_with_policy(customers, windows, db, &db.spend_policy()?)
+/// a stripe account, scoped to one business, as a [`BillingSource`]
+#[derive(Clone)]
+pub struct StripeBilling {
+    pub stripe: Stripe,
+    pub scope: Scope,
 }
 
-pub fn attach_costs_with_policy(customers: &mut [Customer], windows: &[Window], db: &Db, policy: &SpendPolicy) -> Result<()> {
-    for c in customers.iter_mut() {
-        for m in c.months.iter_mut() {
-            m.cost_micros = 0;
-            m.tokens = 0;
-            m.cost_by_feature.clear();
-            m.cost_by_model.clear();
-            m.cost_estimated = false;
-        }
+impl BillingSource for StripeBilling {
+    fn id(&self) -> &str {
+        "stripe"
     }
-    // ai cost per window
-    for (wi, w) in windows.iter().enumerate() {
-        let rows = db.costs_with_policy(w.start, w.end, policy)?;
-        for row in rows {
-            if let Some(c) = customers.iter_mut().find(|c| c.id == row.customer) {
-                let m = &mut c.months[wi];
-                m.cost_micros += row.cost_micros;
-                m.tokens += row.tokens;
-                *m.cost_by_feature.entry(row.feature.clone()).or_default() += row.cost_micros;
-                *m.cost_by_model.entry(row.model.clone()).or_default() += row.cost_micros;
-            }
-        }
+
+    fn read(&self) -> BoxFuture<'_, Result<Snapshot>> {
+        Box::pin(read(&self.stripe, &self.scope))
     }
-    // no cost events for a month: estimate from usage and the unit costs set on the workspace page
-    let unit_costs: BTreeMap<String, f64> = db.get("unit_costs")?.unwrap_or_default();
-    if !unit_costs.is_empty() {
-        for c in customers.iter_mut() {
-            for m in c.months.iter_mut() {
-                if m.cost_micros > 0 {
-                    continue;
-                }
-                for (ev, units) in m.usage.clone() {
-                    if let Some(cents) = unit_costs.get(&ev) {
-                        let micros = (units * cents * 10_000.0).round() as i64;
-                        m.cost_micros += micros;
-                        *m.cost_by_feature.entry(ev.clone()).or_default() += micros;
-                        *m.cost_by_model.entry("estimated".into()).or_default() += micros;
-                        m.cost_estimated = true;
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 async fn load_customer(
