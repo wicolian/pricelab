@@ -1,0 +1,195 @@
+//! postgres boundary tests. they run when PRICELAB_TEST_PG_URL is set (ci's postgres job,
+//! or a Neon branch made for the run) and skip with a message otherwise, so
+//! `cargo test` with no database still passes. the url's role must own the schema:
+//! the tests run the migrations with it, then act as pricelab_app.
+
+use super::audit::{Actor, Event};
+use super::pg::{Pg, TenantId};
+use super::{Gov, flags::Flag, flags::Scope, roles::Role};
+use sqlx::Row;
+
+pub fn url() -> Option<String> {
+    let u = std::env::var("PRICELAB_TEST_PG_URL").ok().filter(|u| !u.trim().is_empty());
+    if u.is_none() {
+        eprintln!("postgres test skipped: PRICELAB_TEST_PG_URL is not set (ci runs these in its postgres job)");
+    }
+    u
+}
+
+static MIGRATED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+/// migrations (once per test process) and a pool acting as the app role
+pub async fn app_pool() -> Option<Pg> {
+    let url = url()?;
+    MIGRATED.get_or_init(|| async { Pg::migrate(&url).await.expect("migrations run") }).await;
+    Some(Pg::connect(&url, 4).await.expect("connect as the app role"))
+}
+
+/// the owner, for the checks the app role cannot make
+async fn owner_pool() -> Option<sqlx::PgPool> {
+    let url = url()?;
+    Some(sqlx::PgPool::connect(&url).await.expect("connect as owner"))
+}
+
+pub fn tenant() -> String {
+    format!("t_{}", uuid::Uuid::new_v4().simple())
+}
+
+const TENANT_TABLES: [&str; 8] = ["audit_log", "feature_flags", "members", "tenant_keys", "tenant_secrets", "kv", "cost_events", "audr_records"];
+/// routing tables: a hash or a time to a tenant id, no tenant data
+const ROUTING_TABLES: [&str; 2] = ["member_tokens", "deletion_queue"];
+
+async fn put_kv(pg: &Pg, tenant: &str, key: &str) {
+    let mut tx = pg.tenant(&TenantId::new(tenant).unwrap()).await.unwrap();
+    sqlx::query("insert into pricelab.kv(tenant_id, key, value, updated) values ($1, $2, '\"v\"', 1)")
+        .bind(tenant)
+        .bind(key)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// T1: every table in the app schema is a tenant table with forced row level security and a
+/// policy, or one of the listed routing tables. a new table without a policy fails here
+#[tokio::test(flavor = "multi_thread")]
+async fn t1_every_table_has_forced_row_level_security_and_a_policy() {
+    let Some(_) = app_pool().await else { return };
+    let owner = owner_pool().await.unwrap();
+    let rows = sqlx::query(
+        "select c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                (select count(*) from pg_policy p where p.polrelid = c.oid) as policies
+         from pg_class c join pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = 'pricelab' and c.relkind in ('r', 'p') order by 1",
+    )
+    .fetch_all(&owner)
+    .await
+    .unwrap();
+    let mut tenant_tables = vec![];
+    for r in &rows {
+        let name: String = r.get(0);
+        if ROUTING_TABLES.contains(&name.as_str()) {
+            continue;
+        }
+        let (rls, forced, policies): (bool, bool, i64) = (r.get(1), r.get(2), r.get(3));
+        assert!(rls && forced && policies > 0, "{name}: rls {rls}, forced {forced}, policies {policies}");
+        tenant_tables.push(name);
+    }
+    let mut want: Vec<String> = TENANT_TABLES.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    assert_eq!(tenant_tables, want);
+    // the app role cannot bypass it
+    let bypass: bool = sqlx::query_scalar("select rolbypassrls from pg_roles where rolname = 'pricelab_app'").fetch_one(&owner).await.unwrap();
+    assert!(!bypass);
+}
+
+/// T2: the app role with no tenant set reads 0 rows from every tenant table, even with rows in them
+#[tokio::test(flavor = "multi_thread")]
+async fn t2_no_tenant_set_reads_zero_rows() {
+    let Some(pg) = app_pool().await else { return };
+    let a = tenant();
+    put_kv(&pg, &a, "k").await;
+    let gov = Gov::postgres(pg.clone());
+    gov.record(Event { tenant: a.clone(), actor: Actor::operator(), action: "test.done".into(), target_type: "t".into(), target_id: "1".into(), detail: serde_json::json!({}) })
+        .await
+        .unwrap();
+    let mut conn = pg.pool().acquire().await.unwrap();
+    let who: String = sqlx::query_scalar("select current_user::text").fetch_one(&mut *conn).await.unwrap();
+    assert_eq!(who, "pricelab_app");
+    for t in TENANT_TABLES {
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select count(*) from pricelab.{t} where tenant_id <> '*'"))).fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(n, 0, "{t} leaked {n} rows with no tenant set");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tenant_cannot_read_or_write_another_tenants_rows() {
+    let Some(pg) = app_pool().await else { return };
+    let (a, b) = (tenant(), tenant());
+    put_kv(&pg, &a, "secret").await;
+    let mut tx = pg.tenant(&TenantId::new(&b).unwrap()).await.unwrap();
+    let seen: i64 = sqlx::query_scalar("select count(*) from pricelab.kv where tenant_id = $1").bind(&a).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(seen, 0, "b reads a's row");
+    let changed = sqlx::query("update pricelab.kv set value = '\"x\"' where tenant_id = $1").bind(&a).execute(&mut *tx).await.unwrap().rows_affected();
+    assert_eq!(changed, 0, "b changes a's row");
+    let gone = sqlx::query("delete from pricelab.kv where tenant_id = $1").bind(&a).execute(&mut *tx).await.unwrap().rows_affected();
+    assert_eq!(gone, 0, "b deletes a's row");
+    tx.commit().await.unwrap();
+    // writing a row in a's name from b's transaction is refused by the policy
+    let mut tx = pg.tenant(&TenantId::new(&b).unwrap()).await.unwrap();
+    let err = sqlx::query("insert into pricelab.kv(tenant_id, key, value, updated) values ($1, 'planted', '1', 1)").bind(&a).execute(&mut *tx).await.unwrap_err();
+    assert!(err.to_string().contains("row-level security"), "{err}");
+    drop(tx);
+    // a still has exactly its own row, unchanged
+    let mut tx = pg.tenant(&TenantId::new(&a).unwrap()).await.unwrap();
+    let v: Vec<(String, String)> = sqlx::query_as("select key, value from pricelab.kv").fetch_all(&mut *tx).await.unwrap();
+    assert_eq!(v, vec![("secret".to_string(), "\"v\"".to_string())]);
+}
+
+/// T12: the app role cannot change or remove an audit row; the owner is stopped by the trigger
+#[tokio::test(flavor = "multi_thread")]
+async fn t12_an_audit_row_cannot_be_updated_or_deleted() {
+    let Some(pg) = app_pool().await else { return };
+    let a = tenant();
+    let gov = Gov::postgres(pg.clone());
+    for n in 0..3 {
+        gov.record(Event { tenant: a.clone(), actor: Actor::operator(), action: "test.done".into(), target_type: "t".into(), target_id: n.to_string(), detail: serde_json::json!({"n": n}) })
+            .await
+            .unwrap();
+    }
+    let mut tx = pg.tenant(&TenantId::new(&a).unwrap()).await.unwrap();
+    let err = sqlx::query("update pricelab.audit_log set detail = '{}' where seq = 2").execute(&mut *tx).await.unwrap_err();
+    assert!(err.to_string().contains("permission denied"), "{err}");
+    drop(tx);
+    let mut tx = pg.tenant(&TenantId::new(&a).unwrap()).await.unwrap();
+    let err = sqlx::query("delete from pricelab.audit_log where seq = 2").execute(&mut *tx).await.unwrap_err();
+    assert!(err.to_string().contains("permission denied"), "{err}");
+    drop(tx);
+    let owner = owner_pool().await.unwrap();
+    let err = sqlx::query("update pricelab.audit_log set detail = '{}' where tenant_id = $1").bind(&a).execute(&owner).await.unwrap_err();
+    assert!(err.to_string().contains("append only"), "{err}");
+    let rows = gov.audit(&a).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(super::audit::verify(&rows).is_ok());
+}
+
+/// T5: the app role cannot change the schema
+#[tokio::test(flavor = "multi_thread")]
+async fn t5_the_app_role_cannot_alter_or_drop() {
+    let Some(pg) = app_pool().await else { return };
+    for ddl in ["drop table pricelab.kv", "alter table pricelab.kv disable row level security", "create table pricelab.sneaky(x int)", "alter table pricelab.kv no force row level security"] {
+        let err = sqlx::query(ddl).execute(pg.pool()).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("must be owner") || msg.contains("permission denied"), "{ddl}: {msg}");
+    }
+}
+
+/// T4: a transaction needs a tenant id, and an empty one is refused before any query
+#[tokio::test(flavor = "multi_thread")]
+async fn t4_no_transaction_without_a_tenant() {
+    assert!(TenantId::new("").is_err());
+    assert!(TenantId::new("   ").is_err());
+}
+
+/// the same governed behaviour as SQLite: flags, members, audit chain, isolated per tenant
+#[tokio::test(flavor = "multi_thread")]
+async fn flags_members_and_audit_work_the_same_on_postgres() {
+    let Some(pg) = app_pool().await else { return };
+    let gov = Gov::postgres(pg);
+    let (a, b) = (tenant(), tenant());
+    assert!(!gov.flag_on(Flag::WhatIf, &a).await);
+    gov.set_flag(Flag::WhatIf, Scope::Workspace(a.clone()), true, Actor::new("session", &a, "owner")).await.unwrap();
+    assert!(gov.flag_on(Flag::WhatIf, &a).await);
+    assert!(!gov.flag_on(Flag::WhatIf, &b).await, "another workspace is untouched");
+    assert_eq!(gov.session_role(&a).await.unwrap(), Role::Owner);
+    let (token, m) = gov.add_member(&a, Role::Viewer, "v", Actor::new("session", &a, "owner")).await.unwrap();
+    assert_eq!(gov.find_member(&token).await.unwrap().map(|x| (x.id, x.workspace, x.role)), Some((m.id.clone(), a.clone(), Role::Viewer)));
+    assert!(gov.members(&b).await.unwrap().is_empty());
+    assert!(!gov.revoke_member(&b, &m.id, Actor::operator()).await.unwrap(), "b cannot revoke a's member");
+    assert!(gov.revoke_member(&a, &m.id, Actor::operator()).await.unwrap());
+    assert!(gov.find_member(&token).await.unwrap().is_none());
+    let rows = gov.audit(&a).await.unwrap();
+    assert_eq!(rows.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(), vec!["flag.changed", "member.invited", "member.revoked"]);
+    assert!(super::audit::verify(&rows).is_ok());
+    assert!(gov.audit(&b).await.unwrap().is_empty());
+}

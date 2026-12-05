@@ -181,3 +181,28 @@ async fn a_key_over_its_rate_gets_429_with_retry_after_and_other_keys_carry_on()
     assert_eq!(r.json::<Value>().await.unwrap()["code"], json!("rate_limited"));
     assert_eq!(fx.get("/api/harness/rule", Some(&b), None).await.0, Http::OK, "another key is not slowed");
 }
+
+/// the http role rules hold with the governed tables on postgres (skips without PRICELAB_TEST_PG_URL)
+#[tokio::test(flavor = "multi_thread")]
+async fn on_postgres_the_owner_writes_a_viewer_cannot_and_members_stay_in_their_workspace() {
+    let Some(pg) = crate::platform::pg_tests::app_pool().await else { return };
+    let mut fx = Fx::start(Opts::default()).await;
+    fx.app.gov = crate::platform::Gov::postgres(pg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fx.base = format!("http://{}", listener.local_addr().unwrap());
+    let served = fx.app.clone();
+    tokio::spawn(async move { axum::serve(listener, router(served)).await.unwrap() });
+
+    let (status, body) = call(&fx, reqwest::Method::PUT, "/api/flags/ledger_check", None, Some(fx.cookie()), json!({"on": true})).await;
+    assert_eq!(status, Http::OK, "{body}");
+    let (viewer, _) = invite(&fx, "viewer").await;
+    let (status, body) = call(&fx, reqwest::Method::PUT, "/api/flags/ledger_check", Some(&viewer), None, json!({"on": false})).await;
+    assert_eq!((status, body["code"].clone()), (Http::FORBIDDEN, json!("forbidden_role")));
+    let (_, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), Some("pl_ws=00000000-0000-0000-0000-000000000000".into()), json!({})).await;
+    assert_eq!((flags["workspace"].clone(), flags["flags"]["ledger_check"].clone()), (json!(fx.b.id), json!(true)));
+    let (_, own) = call(&fx, reqwest::Method::GET, "/api/flags", None, None, json!({})).await;
+    assert_eq!(own["flags"]["ledger_check"], json!(false), "the server's own workspace is untouched");
+    let rows = fx.app.gov.audit(&fx.b.id).await.unwrap();
+    assert!(crate::platform::audit::verify(&rows).is_ok());
+    assert_eq!(rows.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(), vec!["flag.changed", "member.invited"]);
+}
