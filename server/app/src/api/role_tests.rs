@@ -329,3 +329,32 @@ async fn the_workspace_webhook_finds_its_workspace_by_handle_or_old_id() {
     let (status, body) = send(post("wsh_000000000000000000000000")).await;
     assert_eq!((status, body["error"].clone()), (Http::NOT_FOUND, json!("No such workspace")));
 }
+
+/// a self-hoster with a read-only default workspace and an ingest token still sends cost events
+/// with that token, as on the base: the token's own check decides, not the demo viewer role
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_legacy_ingest_token_sends_cost_events_on_a_read_only_default_workspace() {
+    let fx = Fx::start(Opts { legacy: true, demo: true, ..Default::default() }).await;
+    let token = fx.app.ingest_token.clone().unwrap();
+    let events = json!([{"id": "legacy-1", "customer": "cus_fixture", "feature": "chat", "model": "m", "cost_micros": 5,
+                         "ts": chrono::Utc::now().timestamp() - 60}]);
+    let (status, body) = call(&fx, reqwest::Method::POST, "/api/cost-events", Some(&token), None, events).await;
+    assert_eq!(status, Http::OK, "{body}");
+    assert_eq!(body["stored"], 1);
+    assert_eq!(fx.a.db.cost_count().unwrap(), 1, "the rows landed in the server's own workspace");
+    // with no token, the demo still refuses the write
+    let none = json!([{"id": "legacy-2", "customer": "cus_fixture", "feature": "chat", "model": "m", "cost_micros": 5, "ts": 1}]);
+    assert_ne!(call(&fx, reqwest::Method::POST, "/api/cost-events", None, None, none).await.0, Http::OK);
+}
+
+/// "Connect Slack" is a browser navigation: on the demo it answers with the base's redirect back
+/// to the finance page, never a json refusal
+#[tokio::test]
+async fn connect_slack_on_the_demo_redirects_to_the_finance_page() {
+    let fx = Fx::start(Opts { demo: true, ..Default::default() }).await;
+    let browser = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let res = browser.get(format!("{}/auth/slack/start", fx.base)).send().await.unwrap();
+    assert_eq!(res.status(), Http::SEE_OTHER);
+    let to = res.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert!(to.starts_with("/finance?slack="), "{to}");
+}

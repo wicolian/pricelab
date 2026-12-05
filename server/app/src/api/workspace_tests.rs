@@ -1,6 +1,6 @@
 //! export (T13) and delete (T14) over real http, plus the health check and metrics.
 
-use super::key_tests::{Fx, Opts};
+use super::key_tests::{send, Fx, Opts};
 use super::role_tests::{call, invite};
 use super::*;
 use reqwest::Method as M;
@@ -153,4 +153,51 @@ async fn on_postgres_a_closed_workspace_loses_its_sealed_keys_even_when_not_in_m
     fx.app.gov.put_secret(&id, CONNECT_SECRET, "{}").await.unwrap();
     assert!(restore_sealed(&fx.app, &id).await.is_none());
     assert!(fx.app.get(&id).is_none());
+}
+
+/// an export never carries a credential: the Stripe webhook signing secret, public invoice link
+/// tokens and the MCP token hash stay out, the workspace's data stays in
+#[tokio::test]
+async fn an_export_holds_no_credential_rows() {
+    let fx = Fx::start(Opts::default()).await;
+    let signing = format!("{}_{}", "whsec", uuid::Uuid::new_v4().simple());
+    let link = uuid::Uuid::new_v4().simple().to_string();
+    let hash = uuid::Uuid::new_v4().simple().to_string();
+    fx.b.db.put("share_webhook_secret", &signing).unwrap();
+    fx.b.db.put("inv_link_for:cus_b", &link).unwrap();
+    fx.b.db.put("mcp_token_hash", &hash).unwrap();
+    fx.b.db.put("pricing_context", &json!({"note": "visitor b"})).unwrap();
+    let (finance, _) = invite(&fx, "finance").await;
+    for (bearer, cookie) in [(None, Some(fx.cookie())), (Some(finance.as_str()), None)] {
+        let (status, body) = call(&fx, M::GET, "/api/workspace/export", bearer, cookie, json!({})).await;
+        assert_eq!(status, Http::OK, "{body}");
+        let text = body.to_string();
+        assert!(!text.contains(&signing) && !text.contains("whsec_"), "no webhook signing secret");
+        assert!(!text.contains(&link) && !text.contains(&hash), "no link token, no token hash");
+        assert!(text.contains("visitor b"), "the data is still there");
+    }
+}
+
+/// with several servers on postgres, a workspace disconnected on one server is never served
+/// again by another that still holds it in memory: the shared closed record is read first
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_postgres_a_workspace_closed_on_one_server_is_not_served_by_another() {
+    let Some(pg) = crate::platform::pg_tests::app_pool().await else { return };
+    let mut fx = Fx::start(Opts::default()).await;
+    fx.app.accounts = crate::db::Db::pg(pg, crate::platform::SERVER_TENANT).unwrap();
+    serve_again(&mut fx).await;
+    // a second server that loaded the same workspace
+    let map = fx.app.workspaces.read().unwrap().clone();
+    let other = App { workspaces: Arc::new(RwLock::new(map)), ..fx.app.clone() };
+    let other_base = super::key_tests::fixture::serve(other.clone()).await;
+    let get = |base: String| {
+        let cookie = fx.cookie();
+        async move { send(reqwest::Client::new().get(format!("{base}/api/context")).header("cookie", cookie)).await }
+    };
+    assert_eq!(get(other_base.clone()).await.0, Http::OK, "served before the disconnect");
+
+    drop_ws(&fx.app, &fx.b.id).unwrap();
+    let (status, body) = get(other_base).await;
+    assert_eq!(status, Http::PRECONDITION_REQUIRED, "{body}");
+    assert!(other.get(&fx.b.id).is_none(), "the other server dropped it from memory");
 }

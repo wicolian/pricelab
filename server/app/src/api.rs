@@ -103,11 +103,13 @@ impl App {
     fn get(&self, id: &str) -> Option<Arc<Ws>> {
         self.workspaces.read().unwrap().get(id).cloned()
     }
-    /// a workspace named by its id (links and Stripe objects made before handles) or its handle
+    /// a workspace named by its id (links and Stripe objects made before handles) or its handle.
+    /// a workspace another server closed is not found (a failed check too: Stripe sends again)
     pub fn ws_by_ref(&self, r: &str) -> Option<Arc<Ws>> {
-        self.get(r).or_else(|| {
+        let found = self.get(r).or_else(|| {
             r.starts_with("wsh_").then(|| self.workspaces.read().unwrap().values().find(|w| crate::platform::handle(&w.id) == r).cloned()).flatten()
-        })
+        });
+        found.and_then(|w| served(self, &w.id).ok().flatten())
     }
 
     fn billing_for(&self, ws: &Ws) -> (Stripe, Db) {
@@ -214,6 +216,54 @@ fn is_ws_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id)
 }
 
+/// a workspace from this server's memory, unless it was closed (a disconnect or a purge), maybe
+/// by another server. on postgres every server shares the closed record, so it is read before
+/// each use: a workspace closed on one server is never served by another. a read that fails
+/// answers 503 and removes nothing
+fn served(app: &App, id: &str) -> Result<Option<Arc<Ws>>, ApiError> {
+    let Some(ws) = app.get(id) else { return Ok(None) };
+    if id == DEFAULT_WS || app.accounts.postgres().is_none() {
+        // one server: the closing server removed it from this same memory
+        return Ok(Some(ws));
+    }
+    match is_closed(app, id) {
+        Ok(false) => Ok(Some(ws)),
+        Ok(true) => {
+            forget_closed(app, id);
+            Ok(None)
+        }
+        Err(e) => {
+            tracing::error!(workspace = %crate::platform::handle(id), "closed record read failed: {e:#}");
+            Err(bad(StatusCode::SERVICE_UNAVAILABLE, "Could not check this workspace. Try again"))
+        }
+    }
+}
+
+/// drop a workspace that another server closed from this server's memory, and remove the rows
+/// this server may have written for it since
+fn forget_closed(app: &App, id: &str) {
+    if app.workspaces.write().unwrap().remove(id).is_some() {
+        tracing::info!(workspace = %crate::platform::handle(id), "workspace closed on another server: dropped here");
+        remove_ws_store(app, id);
+    }
+}
+
+/// every server, on postgres: drop the loaded workspaces another server closed, so no job of
+/// this server writes for them again (the purge loop runs it)
+pub fn drop_closed(app: &App) {
+    if app.accounts.postgres().is_none() {
+        return;
+    }
+    let ids: Vec<String> = app.workspaces.read().unwrap().keys().filter(|id| id.as_str() != DEFAULT_WS).cloned().collect();
+    for id in ids {
+        match is_closed(app, &id) {
+            Ok(true) => forget_closed(app, &id),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(workspace = %crate::platform::handle(&id), "closed record read failed: {e:#}"),
+        }
+    }
+}
+
 /// the workspace for this request
 pub struct W(pub Arc<Ws>);
 
@@ -223,7 +273,7 @@ impl FromRequestParts<App> for W {
         no_api_key(app, &parts.headers)?;
         // an invited member acts in the workspace of its member record, never one the request names
         if let Some(id) = parts.extensions.get::<gate::Caller>().filter(|c| c.member).and_then(|c| c.workspace.clone()) {
-            let ws = match app.get(&id) {
+            let ws = match served(app, &id)? {
                 Some(ws) => Some(ws),
                 None if id != DEFAULT_WS => restore_session(app, &id).await,
                 None => None,
@@ -231,7 +281,7 @@ impl FromRequestParts<App> for W {
             return ws.map(W).ok_or_else(|| bad(StatusCode::PRECONDITION_REQUIRED, "This workspace is not connected right now. Ask its owner to sign in again"));
         }
         if let Some(id) = cookie_ws(&parts.headers) {
-            let ws = match app.get(&id) {
+            let ws = match served(app, &id)? {
                 Some(ws) => Some(ws),
                 None => restore_session(app, &id).await,
             };
@@ -461,7 +511,7 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
     let named = named_ws(headers);
     let found = lookup()?;
     let id = identify(found.as_ref(), named.as_deref()).map_err(refuse)?.workspace.clone();
-    let ws = match app.get(id.as_str()) {
+    let ws = match served(app, id.as_str()).map_err(IntoResponse::into_response)? {
         Some(ws) => Some(ws),
         None if id.as_str() != DEFAULT_WS => restore_session(app, id.as_str()).await,
         None => None,
@@ -581,7 +631,7 @@ pub fn table() -> gate::Routes {
         .post("/api/finance/read", finance_read, Roles(EDITORS))
         .post("/api/finance/example", finance_example, Roles(EVERYONE))
         .put("/api/finance/notes", finance_save, Roles(EDITORS))
-        .get("/auth/slack/start", slack_start, Roles(ADMINS))
+        .get("/auth/slack/start", slack_start, RolesAndDemo(ADMINS))
         .get("/auth/slack/callback", slack_callback, Public("sign-in flow, state checked"))
         .get("/api/metronome", metronome_ledger, Roles(EVERYONE))
         .get("/api/activity", activity, Roles(EVERYONE))

@@ -181,6 +181,12 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
         tracing::info!(target: "pricelab::roles", key = %crate::keys::shown_prefix(key), path = matched.as_str(), "api key refused on a browser route");
         return refusal(StatusCode::FORBIDDEN, "key_not_allowed", "An api key cannot be used on this route. It works on the routes its scopes name (ingest, harness, ontology and reads); this one needs the pricelab app");
     }
+    // the legacy ingest token on a route that takes keys: the handler checks it with the base
+    // rules (Access, then the ingest token check), also on a read-only default workspace. these
+    // routes write no audit row (cost ingest and harness checks)
+    if matches!(credential, Credential::Legacy) && matches!(rule, Rule::Scoped(_)) {
+        return next.run(req).await;
+    }
     // a browser session (or the server's own workspace)
     let id = cookie_ws(headers).unwrap_or_else(|| DEFAULT_WS.to_string());
     let demo = id == DEFAULT_WS && app.base.default_readonly;

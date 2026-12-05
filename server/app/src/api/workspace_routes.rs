@@ -10,7 +10,7 @@ use axum::Extension;
 pub async fn export(State(app): State<App>, W(ws): W, caller: Option<Extension<gate::Caller>>, headers: HeaderMap) -> R<Value> {
     let actor = super::roles::require(&app, &ws, &headers, caller.as_ref().map(|c| &c.0))?;
     let (kv, costs, audr) = ws.db.export_rows()?;
-    let kv: Vec<Value> = kv.into_iter().map(|(k, v)| json!({"key": k, "value": serde_json::from_str::<Value>(&v).unwrap_or(Value::String(v))})).collect();
+    let kv: Vec<Value> = kv.into_iter().filter(|(k, _)| !credential_row(k)).map(|(k, v)| json!({"key": k, "value": serde_json::from_str::<Value>(&v).unwrap_or(Value::String(v))})).collect();
     let keys: Vec<Value> = app
         .keys
         .list(&crate::keys::WorkspaceId::new(ws.id.clone()))?
@@ -44,8 +44,17 @@ pub async fn export(State(app): State<App>, W(ws): W, caller: Option<Extension<g
         "members": members,
         "flags": flags.flags,
         "audit_log": {"intact": intact, "entries": audit},
-        "not_exported": ["sealed secrets (Stripe, Metronome and llm keys): connect them again after an import"],
+        "not_exported": [
+            "sealed secrets (Stripe, Metronome and llm keys): connect them again after an import",
+            "credentials kept with the workspace data (the Stripe webhook signing secret, public invoice link tokens, the MCP token hash): they are made again when used",
+        ],
     })))
+}
+
+/// kv rows that are credentials: whoever holds one can act for the workspace (sign Stripe events
+/// for its webhook, open its public invoice links, check its MCP token), so an export leaves them out
+fn credential_row(key: &str) -> bool {
+    key == "share_webhook_secret" || key == "mcp_token_hash" || key.starts_with("inv_link_for:")
 }
 
 fn not_the_servers_own(ws: &Ws) -> Result<(), ApiError> {
