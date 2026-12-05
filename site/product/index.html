@@ -28,7 +28,7 @@
           <div class="copy">
             <ul class="list">
               <li><strong>Stripe:</strong> paste a sandbox or test key, or continue with Stripe. pricelab reads customers, subscriptions, invoices and meters.</li>
-              <li><strong>AI cost:</strong> read from OpenAI, Anthropic, OpenRouter, the Vercel AI Gateway, LiteLLM or Metronome, or sent per call from your app with the SDK.</li>
+              <li><strong>AI cost:</strong> read from OpenAI, Anthropic, OpenRouter, the Vercel AI Gateway, LiteLLM or Metronome, or sent per call from your server to <code>/api/cost-events</code>. The SDK that does it in two lines is <span class="soon">coming</span></li>
               <li><strong>How sure it is:</strong> on the demo, {{coverage.exact}} of AI cost is matched to a customer exactly and {{coverage.name}} by name; the rest is split by usage, and labelled so.</li>
             </ul>
             <p class="small muted">Self-serve sign-in for live Stripe accounts is <span class="soon">coming</span> Today live data needs a licence key.</p>
@@ -59,7 +59,7 @@
               {{worst.margin_pct}}, most of it on {{worst.feature}}. In all, {{demo.losing}} of {{demo.customers}} customers
               leak {{demo.leak}} a month.
             </p>
-            <x-shot name="margin" alt="The Margin screen on the demo with the leak headline, billed, AI cost and gross margin, and the last three months of billed against AI cost."></x-shot>
+            <x-shot name="margin" alt="The top of the Margin screen on the demo: 7 customers cost more in AI than they pay, $2,217 a month leaks out, billed $58.2k and AI cost $30.5k in 90 days, gross margin 47.5% against a 67% target."></x-shot>
           </div>
         </div>
       </section>
@@ -86,7 +86,7 @@
                 </tbody>
               </table>
             </div>
-            <x-shot name="models" alt="The Pricing screen on the demo with three drafted pricing models side by side."></x-shot>
+            <x-shot name="models" alt="The Pricing screen on the demo: the recommendation, start with seat plus overage, with the reason in plain words, and the seat plus overage model card with its sources."></x-shot>
             <p class="small muted">Today a draft can use flat fees, seats, metered usage with included units, a credit pool, and one price set per plan. Volume tiers, commits, ramps, contracts and a what-if slider are <span class="soon">coming</span></p>
           </div>
         </div>
@@ -106,7 +106,7 @@
               <li><strong>Crash test:</strong> simulated customers on Stripe test clocks, every invoice checked against the plan, before real customers move.</li>
               <li><strong>Invoices:</strong> answer a customer's question about a line with a credit, before the invoice is final.</li>
             </ul>
-            <x-shot name="switch" alt="The Switch screen on the demo: the locked rules and the server refusing a customer with an unpaid invoice."></x-shot>
+            <x-shot name="switch" alt="Why the server refused Birchwood Dev, on the demo Switch screen: an unpaid invoice, $120 is still owed, so the customer is never moved."></x-shot>
             <p class="small muted">Per-customer rehearsal, approval by a second person and a receipt after 30 days are <span class="soon">coming</span></p>
           </div>
         </div>
