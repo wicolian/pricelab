@@ -1447,3 +1447,18 @@ button.mm-row:active { transform: scale(0.99); }
 .num-cap { display: block; font-size: 12px; font-weight: 400; color: var(--ink-3); white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 @media (max-width: 760px) { .num-cap { display: none; } }
+
+/* target margin on the pricing page: what the drafts aim for */
+.margin-card { margin-top: 24px; display: grid; grid-template-columns: 1fr auto; gap: 12px 24px; align-items: center; }
+.margin-card h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+.margin-card .sub b { color: var(--ink); font-weight: 600; }
+.margin-copy p { margin: 0; }
+.margin-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; padding-top: 12px; border-top: 1px solid var(--hairline); }
+.margin-foot .btn { height: 30px; padding: 0 12px; font-size: 13px; }
+.margin-seg button:disabled { cursor: default; }
+.margin-seg button:disabled:not(.on) { opacity: 0.55; }
+@media (max-width: 760px) {
+  .margin-card { grid-template-columns: 1fr; }
+  .seg.margin-seg { grid-template-columns: repeat(5, 1fr); }
+  .seg.margin-seg button { padding: 6px 4px; display: flex; align-items: center; justify-content: center; }
+}

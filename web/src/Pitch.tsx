@@ -82,50 +82,75 @@ function CopyLine({ text }: { text: string }) {
   )
 }
 
-const STEPS = [
+type Shot = { src: string; w: number; h: number; alt: string; url: string }
+
+const STEPS: { title: string; body: string; stripe: string; shot: Shot }[] = [
   {
     title: 'Find the leak',
-    body: 'pricelab reads your Stripe customers, invoices and Billing meters, adds what each customer cost you in AI, and shows who costs more than they pay.',
-    stripe: 'Billing meters, Metronome',
+    body: 'pricelab reads your Stripe customers and invoices, adds what each one cost you in AI, and sorts the biggest loss to the top.',
+    stripe: 'Customers, invoices, Billing meters',
+    shot: { src: '/pitch/leak.webp', w: 1600, h: 1013, alt: 'The customer table in pricelab. The heaviest customer paid $5,700 and used $11,203 of AI, a margin of minus 96.6%.', url: 'pricelab / margin' },
   },
   {
-    title: 'Prove the new price on real invoices',
-    body: 'Pick a fairer price. pricelab replays it on your last 90 days of real invoices with Stripe invoice previews, so you see every bill before anyone does.',
-    stripe: 'Invoice preview, tiered prices, credit grants, test clocks',
+    title: 'Prove the price on real invoices',
+    body: 'pricelab replays a fairer price on your last 90 days with 405 Stripe invoice previews. You see every new bill before a customer does.',
+    stripe: 'Invoice previews, tiered prices, credit grants',
+    shot: { src: '/pitch/replay.webp', w: 1600, h: 997, alt: 'The replay in pricelab: margin goes from 47.5% to 76.9%, and customers losing money go from 7 to 0.', url: 'pricelab / replay' },
   },
   {
     title: 'Switch safely',
-    body: 'Customers move at their next renewal with notice first. No price goes up more than 50% in one step, and the founder approves every switch.',
+    body: 'Customers move at renewal, with 30 days notice and at most 50% more per step. The server refuses a customer with an open dispute or an unpaid invoice.',
     stripe: 'Subscription Schedules, webhooks',
+    shot: { src: '/pitch/switch.webp', w: 1600, h: 984, alt: 'The switch in pricelab, with the card that lists what the server refuses to do.', url: 'pricelab / switch' },
+  },
+  {
+    title: 'Get paid',
+    body: 'pricelab charges 1% of the revenue you bill through Stripe, metered by Stripe itself. Checkout starts the plan.',
+    stripe: 'Checkout, meters, tiered prices',
+    shot: { src: '/pitch/bill.webp', w: 1600, h: 1013, alt: 'Your bill in pricelab: 1% of your Stripe revenue, never less than $9 and never more than $499 a month.', url: 'pricelab / your bill' },
   },
 ]
 
+const HERO: Shot = {
+  src: '/pitch/margin.webp',
+  w: 1920,
+  h: 1200,
+  alt: 'pricelab on the pipwick demo: 7 customers cost more in AI than they pay, gross margin 47.5%.',
+  url: 'pricelab.kelashik.workers.dev',
+}
+
 const ANSWERS = [
-  {
-    q: 'Who it is for',
-    a: 'Founders of AI apps on Stripe who sell flat plans. Their best customers can cost them the most, and nobody sees it until the bill from the AI provider lands.',
-  },
-  {
-    q: 'Why now',
-    a: 'Every app now pays per token, but still sells per seat. Cloudflare emailed its customers about new observability pricing; pricelab is that flow, without the spreadsheet.',
-  },
-  {
-    q: 'How Stripe powers it',
-    a: 'Continue with Stripe to connect. Meters and tiered prices define the plan, 405 invoice previews prove it, Subscription Schedules apply it, Checkout and webhooks collect pricelab’s own fee.',
-  },
-  {
-    q: 'What is original',
-    a: 'Pricing is usually a guess. pricelab replays a new price on your real past invoices first, so the margin number you approve is the one you get.',
-  },
-  {
-    q: 'Cross-border',
-    a: 'pipwick bills customers in 18 countries in USD, and its Stripe account settles in INR. pricelab shows margin per country and per currency.',
-  },
-  {
-    q: 'Is it fair',
-    a: 'At most 50% more per step, notice before any change, and 25 of 45 bills do not change at all. The server refuses to switch a customer with an open dispute or an unpaid invoice.',
-  },
+  { q: 'Who it is for', a: 'AI products that sell a flat plan but pay per token.' },
+  { q: 'How Stripe powers it', a: 'Meters and tiered prices set the plan, invoice previews prove it, Subscription Schedules apply it.' },
+  { q: 'What is new', a: 'The margin you approve is measured on your real past invoices, not guessed.' },
+  { q: 'Cross-border', a: 'pipwick bills 18 countries in USD and settles in INR. Margin shows per country.' },
+  { q: 'Is it fair', a: '25 of 45 bills do not change. Nobody pays more than 50% extra in one step.' },
+  { q: 'Is it safe', a: 'The server checks every switch against Stripe first and refuses what breaks a rule.' },
 ]
+
+function Frame({ shot, eager, className }: { shot: Shot; eager?: boolean; className?: string }) {
+  return (
+    <figure className={'pt-frame' + (className ? ' ' + className : '')}>
+      <div className="pt-frame-bar" aria-hidden>
+        <span className="pt-dots">
+          <i />
+          <i />
+          <i />
+        </span>
+        <span className="pt-url">{shot.url}</span>
+      </div>
+      <img
+        src={shot.src}
+        width={shot.w}
+        height={shot.h}
+        alt={shot.alt}
+        loading={eager ? 'eager' : 'lazy'}
+        decoding="async"
+        {...(eager ? { fetchPriority: 'high' as const } : {})}
+      />
+    </figure>
+  )
+}
 
 const SOURCES: [string, string][] = [
   ['stripe', 'Stripe'],
@@ -167,27 +192,60 @@ export default function Pitch({ onDemo, onSignUp, onSignIn }: { onDemo: () => vo
 
       <main>
         <section className="pt-hero">
-          <h1>Stop losing money on your heaviest AI users.</h1>
-          <p className="pt-lede">
-            pricelab reads your Stripe account, finds the customers who cost more in AI than they pay, proves a fairer price on your real invoices, and moves them over safely.
-          </p>
-          <div className="pt-ctas">
-            <button className="btn primary big" onClick={onDemo}>
-              Try the live demo
-            </button>
-            <button className="btn big" onClick={onSignUp}>
-              Sign up
-            </button>
+          <div className="pt-hero-copy">
+            <h1>Find the AI customers who cost you money.</h1>
+            <p className="pt-lede">
+              pricelab reads your Stripe account, shows who costs more in AI than they pay, and proves a fairer price on your real invoices before anyone is charged.
+            </p>
+            <div className="pt-ctas">
+              <button className="btn primary big" onClick={onDemo}>
+                Try the live demo
+              </button>
+              <button className="btn big" onClick={onSignUp}>
+                Sign up
+              </button>
+            </div>
+            <p className="pt-built">
+              <Logo kind="stripe" sm /> Built on Stripe. The demo is a sandbox, nothing is charged.
+            </p>
           </div>
-          <p className="pt-built">
-            <Logo kind="stripe" sm /> Built on Stripe. The demo is a sandbox, nothing is charged.
-          </p>
+          <div className="pt-hero-shot">
+            <Frame shot={HERO} eager />
+            <p className="pt-callout" aria-hidden>
+              <span className="pt-callout-from">47.5%</span>
+              <span className="pt-callout-arrow" />
+              <span className="pt-callout-to">79.0%</span>
+              <span className="pt-callout-l">gross margin after the replay</span>
+            </p>
+          </div>
+        </section>
+
+        <section className="pt-section" id="how" aria-labelledby="pt-how-h">
+          <div className="pt-head">
+            <h2 id="pt-how-h">From leak to paid, in four screens</h2>
+            <p>Each step runs on your Stripe account. You can stop after any of them.</p>
+          </div>
+          <ol className="pt-story">
+            {STEPS.map((s, i) => (
+              <li key={s.title} className="pt-chapter">
+                <div className="pt-chapter-t">
+                  <span className="pt-num" aria-hidden>{i + 1}</span>
+                  <h3>{s.title}</h3>
+                  <p>{s.body}</p>
+                  <p className="pt-uses">
+                    <Logo kind="stripe" sm /> {s.stripe}
+                  </p>
+                </div>
+                <Frame shot={s.shot} />
+              </li>
+            ))}
+          </ol>
         </section>
 
         <section className="pt-section pt-problem" aria-labelledby="pt-problem-h">
           <div className="pt-head">
-            <h2 id="pt-problem-h">A flat plan is an all‑you‑can‑eat buffet.</h2>
-            <p>Most customers take one plate. A few take ten. On a flat price, you pay for every plate they take.</p>
+            <h2 id="pt-problem-h">A flat plan is an all-you-can-eat buffet.</h2>
+            <p>Most customers take one plate. A few take ten. On a flat price, you pay for every plate.</p>
           </div>
 
           <div className="pt-compare">
@@ -214,48 +272,13 @@ export default function Pitch({ onDemo, onSignUp, onSignIn }: { onDemo: () => vo
                 <br />
                 <span className="pt-plate same" aria-hidden /> 25 bills stay the same
                 <span className="pt-gap" />
-                <span className="pt-plate new" aria-hidden /> 21 get a new price
+                <span className="pt-plate new" aria-hidden /> 20 get a new price
               </p>
             </figure>
           </div>
-
-          <div className="pt-worst">
-            <p className="pt-worst-t">The heaviest customer paid $5,700 and used $11,203 of AI.</p>
-            <div className="pt-bars" aria-hidden>
-              <span className="pt-bar-row">
-                <span className="pt-bar-l">Paid</span>
-                <span className="pt-bar-track"><span className="pt-bar-fill paid" style={{ width: '50.8%' }} /></span>
-                <span className="pt-bar-v">$5,700</span>
-              </span>
-              <span className="pt-bar-row">
-                <span className="pt-bar-l">AI cost</span>
-                <span className="pt-bar-track"><span className="pt-bar-fill cost" style={{ width: '100%' }} /></span>
-                <span className="pt-bar-v">$11,203</span>
-              </span>
-            </div>
-          </div>
           <p className="pt-note">
-            pipwick, a made-up AI coding assistant, over 90 days in a Stripe sandbox: $58,152 billed, $30,507 of AI cost, 45 customers.
+            pipwick, a made-up AI coding assistant, over 90 days in a Stripe sandbox. The heaviest customer paid $5,700 and used $11,203 of AI.
           </p>
-        </section>
-
-        <section className="pt-section" id="how" aria-labelledby="pt-how-h">
-          <div className="pt-head">
-            <h2 id="pt-how-h">How it works</h2>
-            <p>Three steps, each one on Stripe. You can stop after any of them.</p>
-          </div>
-          <ol className="pt-steps">
-            {STEPS.map((s, i) => (
-              <li key={s.title} className="pt-step">
-                <span className="pt-num" aria-hidden>{i + 1}</span>
-                <h3>{s.title}</h3>
-                <p>{s.body}</p>
-                <p className="pt-uses">
-                  <Logo kind="stripe" sm /> {s.stripe}
-                </p>
-              </li>
-            ))}
-          </ol>
         </section>
 
         <section className="pt-section" aria-labelledby="pt-qa-h">
@@ -275,7 +298,7 @@ export default function Pitch({ onDemo, onSignUp, onSignIn }: { onDemo: () => vo
         <section className="pt-section" aria-labelledby="pt-plug-h">
           <div className="pt-head">
             <h2 id="pt-plug-h">Plug in what you already use</h2>
-            <p>Continue with Stripe, or paste a test key. AI cost comes from your provider&rsquo;s cost API, your gateway, or one POST per call.</p>
+            <p>Continue with Stripe, or paste a test key. AI cost comes from your provider, your gateway, or one POST per call.</p>
           </div>
           <ul className="pt-logos">
             {SOURCES.map(([id, name]) => (

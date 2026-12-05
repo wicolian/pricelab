@@ -4,7 +4,7 @@ import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
 import AlertSheet from '../Alert'
 import McpSheet from '../Mcp'
-import { ago, Count, DemoLock, Empty, ErrorBox, flag, Fold, Logo, MarginBar, MenuItem, More, pct, plural, Skeleton, Spin, SubNav, unitPrice, usd, usdK, useLoad } from '../ui'
+import { ago, Count, DemoLock, Empty, ErrorBox, flag, Fold, Logo, MarginBar, MenuItem, More, pct, plural, Skeleton, Spin, SubNav, targetMargin, unitPrice, usd, usdK, useLoad } from '../ui'
 import { MonthBars } from '../charts'
 
 /** lower-case the first word for use mid-sentence, but keep acronyms like AI */
@@ -15,6 +15,7 @@ type Ledger = { enabled: boolean; by_model?: { model: string; cost_cents: number
 
 export default function Margin() {
   const { go, refresh, toast, state, connect } = useApp()
+  const target = targetMargin(state)
   const { data, setData, error, loading, reload } = useLoad(async () => {
     try {
       return await api<AnalysisResponse & { cost_estimated?: boolean }>('/api/analysis')
@@ -207,10 +208,16 @@ export default function Margin() {
           </div>
           <div className="card figure">
             <div className="label"><Percent size={14} strokeWidth={1.7} /> Gross margin</div>
-            <div className={'value' + (t.margin_pct < 60 ? ' loss' : '')}>
+            <div className={'value' + (t.margin_pct < target ? ' loss' : '')}>
               <Count value={t.margin_pct} format={(v) => pct(v)} />
             </div>
-            <div className="note">Software usually runs 70 to 80%</div>
+            <div className="note">
+              Your target is{' '}
+              <a className="link" href="/models" onClick={(e) => { e.preventDefault(); go('/models') }}>
+                {target}%
+              </a>
+              . Software usually runs 70 to 80%.
+            </div>
           </div>
         </div>
 
@@ -282,7 +289,7 @@ export default function Margin() {
                       <td className="hide-sm">
                         <MarginBar paid={c.billed_cents} cost={c.cost_cents} scale={Math.max(1, c.billed_cents, c.cost_cents)} />
                       </td>
-                      <td className={'r num ' + (c.loss ? 'loss-t' : c.margin_pct > 60 ? 'gain-t' : '')}>{c.billed_cents === 0 ? 'Free' : pct(c.margin_pct)}</td>
+                      <td className={'r num ' + (c.loss ? 'loss-t' : c.margin_pct >= target ? 'gain-t' : '')}>{c.billed_cents === 0 ? 'Free' : pct(c.margin_pct)}</td>
                       <td className="hide-sm">
                         <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>{tags}</div>
                       </td>
@@ -330,7 +337,7 @@ export default function Margin() {
                       <tr key={p.plan}>
                         <td className="name">{p.plan_name || p.plan}</td>
                         <td className="r num">{p.customers}</td>
-                        <td className={'r num ' + (p.margin_pct < 40 ? 'loss-t' : '')}>{pct(p.margin_pct)}</td>
+                        <td className={'r num ' + (p.margin_pct < target ? 'loss-t' : 'gain-t')}>{pct(p.margin_pct)}</td>
                         <td className={'r num ' + (p.loss_customers ? 'loss-t' : 'muted')}>{p.loss_customers}</td>
                       </tr>
                     ))}

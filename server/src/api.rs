@@ -220,6 +220,7 @@ pub fn router(app: App) -> Router {
         .route("/api/disconnect", post(disconnect))
         .route("/api/workspace", get(workspace))
         .route("/api/unit-costs", post(set_unit_costs))
+        .route("/api/target-margin", get(get_target_margin).post(set_target_margin))
         .route("/api/seed", get(seed_status).post(start_seed))
         .route("/api/sync", post(sync_now))
         .route("/api/analysis", get(analysis))
@@ -334,6 +335,8 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
         "customers": snap.as_ref().map(|s| s.customers.len()),
         "cost_events": ws.db.cost_count().unwrap_or(0),
         "has_proposals": proposals.is_some(),
+        "target_margin_pct": target_margin(&ws),
+        "markup": pricing::markup_label(target_margin(&ws)),
         "has_sources": ws.db.get::<Value>("sources_report")?.is_some(),
         "replay_status": saved_replay.unwrap_or_default(),
         "switch_status": saved_switch.unwrap_or_default(),
@@ -492,6 +495,7 @@ async fn workspace(State(app): State<App>, W(ws): W) -> R<Value> {
         "catalogue": catalogue,
         "meters": meters,
         "unit_costs": unit_costs,
+        "target_margin_pct": target_margin(&ws),
         "cost_events": ws.db.cost_count().unwrap_or(0),
         "customers": snap.as_ref().map(|s| s.customers.len()),
         "synced_at": snap.as_ref().map(|s| s.synced_at),
@@ -507,6 +511,55 @@ async fn set_unit_costs(State(app): State<App>, W(ws): W, Json(costs): Json<BTre
     let clean: BTreeMap<String, f64> = costs.into_iter().filter(|(_, v)| v.is_finite() && *v > 0.0 && *v < 100_000.0).collect();
     ws.db.put("unit_costs", &clean)?;
     Ok(Json(json!({"ok": true, "unit_costs": clean})))
+}
+
+/// the gross margin on ai usage this workspace drafts prices for
+fn target_margin(ws: &Ws) -> f64 {
+    ws.db
+        .get::<f64>("target_margin_pct")
+        .ok()
+        .flatten()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(pricing::MIN_TARGET_MARGIN_PCT, pricing::MAX_TARGET_MARGIN_PCT))
+        .unwrap_or(pricing::DEFAULT_TARGET_MARGIN_PCT)
+}
+
+fn margin_view(app: &App, ws: &Ws) -> Result<Value, ApiError> {
+    let pct = target_margin(ws);
+    let drafted = ws.db.get::<Proposals>("proposals")?.map(|p| p.target_margin_pct);
+    Ok(json!({
+        "target_margin_pct": pct,
+        "markup": pricing::markup_label(pct),
+        "min": pricing::MIN_TARGET_MARGIN_PCT,
+        "max": pricing::MAX_TARGET_MARGIN_PCT,
+        "default": pricing::DEFAULT_TARGET_MARGIN_PCT,
+        // the models on screen were drafted at another margin: ask the ai again to use this one
+        "drafted_at_pct": drafted,
+        "stale": drafted.is_some_and(|d| d != pct),
+        "demo": is_demo(app, ws),
+    }))
+}
+
+async fn get_target_margin(State(app): State<App>, W(ws): W) -> R<Value> {
+    Ok(Json(margin_view(&app, &ws)?))
+}
+
+#[derive(Deserialize)]
+struct MarginIn {
+    target_margin_pct: f64,
+}
+
+async fn set_target_margin(State(app): State<App>, W(ws): W, Json(body): Json<MarginIn>) -> R<Value> {
+    writable(&app, &ws, "change the target margin")?;
+    let v = body.target_margin_pct;
+    if !v.is_finite() || !(pricing::MIN_TARGET_MARGIN_PCT..=pricing::MAX_TARGET_MARGIN_PCT).contains(&v) {
+        return Err(bad(
+            StatusCode::BAD_REQUEST,
+            format!("Pick a target margin from {} to {} percent", pricing::MIN_TARGET_MARGIN_PCT, pricing::MAX_TARGET_MARGIN_PCT),
+        ));
+    }
+    ws.db.put("target_margin_pct", &v.round())?;
+    Ok(Json(margin_view(&app, &ws)?))
 }
 
 async fn seed_status(W(ws): W) -> Json<SeedState> {
@@ -620,7 +673,7 @@ async fn make_proposals(State(app): State<App>, W(ws): W) -> R<Proposals> {
         return Err(bad(StatusCode::CONFLICT, "pricelab needs AI cost to price against. Set a cost per unit on the workspace page, or send cost events"));
     }
     let ctx = with_finance(&ws, ws.db.get("pricing_context")?)?;
-    let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), &mut |_| {}).await?;
+    let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), target_margin(&ws), &mut |_| {}).await?;
     ws.db.put("proposals", &p)?;
     Ok(Json(p))
 }
@@ -1888,7 +1941,7 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
                 }
             }
             let ctx = with_finance(&ws, Some(ctx))?.unwrap_or_default();
-            let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, Some(&ctx), &mut |_| {}).await?;
+            let p = pricing::generate(&ws.id, &ws.cfg, &snap, &a, Some(&ctx), target_margin(&ws), &mut |_| {}).await?;
             ws.db.put("proposals", &p)?;
             p
         }
@@ -2217,7 +2270,8 @@ async fn stream_proposals(State(app): State<App>, W(ws): W) -> Result<Response, 
         let label = if ws.cfg.llm_key.is_some() { "Reading your numbers and pricing page" } else { "Drafting from your numbers" };
         let _ = tx.send(ev("stage", json!({"label": label}))).await;
         let t = tx.clone();
-        let res = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), &mut move |p| {
+        let margin = target_margin(&ws);
+        let res = pricing::generate(&ws.id, &ws.cfg, &snap, &a, ctx.as_ref(), margin, &mut move |p| {
             let _ = t.try_send(ev("partial", p.clone()));
         })
         .await;

@@ -127,6 +127,19 @@ export type Proposals = {
   facts?: Fact[]
   dropped?: number
   with_context?: boolean
+  /** the gross margin on ai usage these models were drafted for */
+  target_margin_pct?: number
+}
+
+export type TargetMargin = {
+  target_margin_pct: number
+  markup: string
+  min: number
+  max: number
+  default: number
+  drafted_at_pct: number | null
+  stale: boolean
+  demo: boolean
 }
 
 export type PagePlan = {
@@ -363,6 +376,9 @@ export type AppState = {
   demo?: boolean
   /** the demo's start-up step, empty when ready */
   warming?: string
+  /** the gross margin on ai usage the pricing drafts aim for, and the markup it means */
+  target_margin_pct?: number
+  markup?: string
 }
 
 export type ActivityItem = {
