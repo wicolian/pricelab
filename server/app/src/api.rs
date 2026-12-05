@@ -786,9 +786,11 @@ fn closed_key(id: &str) -> String {
     format!("closed:{id}")
 }
 
-/// a workspace id that was closed for good. a record that cannot be read counts as closed
-fn is_closed(app: &App, id: &str) -> bool {
-    app.accounts.get::<i64>(&closed_key(id)).map_or(true, |v| v.is_some())
+/// a workspace id that was closed for good. a record that cannot be read is an error, never an
+/// answer: each caller chooses. a check that only decides whether to reuse or restore treats it as
+/// closed (no reuse, no restore); a step that would then delete files or hand out a new id stops
+fn is_closed(app: &App, id: &str) -> anyhow::Result<bool> {
+    Ok(app.accounts.get::<i64>(&closed_key(id))?.is_some())
 }
 
 async fn disconnect(State(app): State<App>, headers: HeaderMap) -> Response {
@@ -2057,20 +2059,20 @@ fn oauth_cfg(app: &App, access: String, kind: oauth::AppKind, live: Option<(Stri
 /// in memory or with its session on disk
 fn signed_in_ws(app: &App, previous: Option<&oauth::Account>, account: &str, livemode: bool, current: Option<String>) -> Option<String> {
     let open = |id: &String| {
-        !is_closed(app, id) && (app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id)).ok().flatten().as_deref() == Some(account))
+        !is_closed(app, id).unwrap_or(true) && (app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id)).ok().flatten().as_deref() == Some(account))
     };
     previous
         .filter(|a| a.livemode == livemode)
         .map(|a| a.ws.clone())
         .filter(open)
-        .or(current.filter(|c| !is_closed(app, c) && app.get(c).is_some_and(|w| w.st.is_live() == livemode && w.link.as_ref().is_some_and(|l| l.0 == account))))
+        .or(current.filter(|c| !is_closed(app, c).unwrap_or(true) && app.get(c).is_some_and(|w| w.st.is_live() == livemode && w.link.as_ref().is_some_and(|l| l.0 == account))))
 }
 
 /// the Stripe account whose session may rebuild this workspace: its session record, and only
 /// while that account's sign-in still points at this workspace (a sign-in in the other mode
 /// moves it to that mode's workspace)
 fn restorable_account(app: &App, id: &str) -> Option<String> {
-    if is_closed(app, id) {
+    if is_closed(app, id).unwrap_or(true) {
         return None;
     }
     let acct: String = app.accounts.get(&oauth::session_key(id)).ok()??;
@@ -2135,7 +2137,8 @@ async fn connect_oauth(
 /// is stored); otherwise the sign-in is stored and the workspace goes in memory
 fn commit_sign_in(app: &App, vault: &Vault, tok: &oauth::TokenResponse, kind: oauth::AppKind, ws: Ws) -> anyhow::Result<Option<Ws>> {
     let _records = oauth::records_lock();
-    if is_closed(app, &ws.id) {
+    // a failed read fails the sign-in: the workspace may be open, so nothing is removed or replaced
+    if is_closed(app, &ws.id)? {
         return Ok(Some(ws));
     }
     let email = ws.account["email"].as_str().unwrap_or("").to_string();
