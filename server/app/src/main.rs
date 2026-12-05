@@ -1,6 +1,4 @@
-mod activity;
 mod alert;
-mod audr;
 mod api;
 mod config;
 mod crash;
@@ -8,20 +6,14 @@ mod context;
 mod db;
 mod demopay;
 mod emails;
-mod explain;
-mod fetch;
 mod init;
 mod invoice;
-mod licence;
 mod llm;
-mod local;
 mod margin;
 mod mcp;
-mod metronome;
 mod playground;
 mod pricing;
 mod replay;
-mod rng;
 mod reset;
 mod seed;
 mod enterprise;
@@ -34,9 +26,13 @@ mod outcome;
 mod vault;
 mod webhook;
 mod sources;
-mod stripe;
 mod switch;
 mod sync;
+
+// the pure parts live in pricelab-core, the outside systems in pricelab-connect.
+// the server keeps the same module names, so every crate:: path still reads the same.
+use pricelab_connect::{activity, fetch, licence, metronome, stripe};
+use pricelab_core::{audr, explain, local, rng};
 
 use anyhow::Result;
 use std::time::Duration;

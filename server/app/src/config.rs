@@ -64,36 +64,19 @@ impl Config {
         })
     }
 
-    /// meter event names that belong to the business being analysed
-    pub fn meter_in_scope(&self, event_name: &str) -> bool {
-        if event_name.starts_with("pricelab_") {
-            return false;
-        }
-        match &self.scope {
-            Some((_, v)) => event_name.starts_with(&format!("{v}_")),
-            None => true,
-        }
+    /// the part of the billing account this workspace looks at
+    pub fn scope(&self) -> pricelab_core::snapshot::Scope {
+        pricelab_core::snapshot::Scope(self.scope.clone())
     }
 
-    pub fn customer_in_scope(&self, c: &serde_json::Value) -> bool {
-        if c["metadata"]["pricelab_role"].is_string() {
-            return false;
-        }
-        match &self.scope {
-            Some((k, v)) => c["metadata"][k].as_str() == Some(v.as_str()),
-            None => true,
-        }
+    /// meter event names that belong to the business being analysed
+    pub fn meter_in_scope(&self, event_name: &str) -> bool {
+        self.scope().meter_in_scope(event_name)
     }
 
     /// products that belong to the business being analysed (pricelab's own billing products never do)
     pub fn product_in_scope(&self, p: &serde_json::Value) -> bool {
-        if p["metadata"]["pricelab_role"].is_string() {
-            return false;
-        }
-        match &self.scope {
-            Some((k, v)) => p["metadata"][k].as_str() == Some(v.as_str()),
-            None => true,
-        }
+        self.scope().product_in_scope(p)
     }
 
     /// metadata every object pricelab creates for the business carries

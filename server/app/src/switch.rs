@@ -327,24 +327,7 @@ pub async fn run(
     Ok(())
 }
 
-/// first-bill guard rail: the first bill on new pricing is at most RAMP x the
-/// old one, but never below what the customer costs you plus COST_FLOOR.
-pub const RAMP: f64 = 1.5;
-pub const COST_FLOOR: f64 = 1.15;
-
-/// (old monthly bill, projected new monthly from stripe preview, cap)
-pub fn ramp_for(replay: Option<&Replay>, model: &str, c: &crate::sync::Customer) -> Option<(i64, i64, i64)> {
-    let row = replay?.rows.iter().find(|r| r.customer == c.id)?;
-    let projected = *row.models.get(model)?.last()?;
-    let old = *row.actual_cents.last()?;
-    let cost = *row.cost_cents.last()?;
-    let cap = ((old as f64 * RAMP).max(cost as f64 * COST_FLOOR)).round() as i64;
-    if projected > cap && old > 0 {
-        Some((old, projected, cap))
-    } else {
-        None
-    }
-}
+pub use pricelab_core::guard::{ramp_for, COST_FLOOR, RAMP};
 
 async fn ramp_grant(st: &Stripe, customer: &str, cents: i64, prices: &[String], effective_at: Option<i64>, idem: &str) -> Result<String> {
     let mut f = Form::new()
