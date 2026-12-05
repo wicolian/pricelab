@@ -6,7 +6,7 @@ use super::*;
 use crate::platform::roles::{Role, Rule};
 use reqwest::StatusCode as Http;
 
-async fn call(fx: &Fx, method: reqwest::Method, path: &str, bearer: Option<&str>, cookie: Option<String>, body: Value) -> (Http, Value) {
+pub(super) async fn call(fx: &Fx, method: reqwest::Method, path: &str, bearer: Option<&str>, cookie: Option<String>, body: Value) -> (Http, Value) {
     let mut r = fx.req(method, path, bearer).json(&body);
     if let Some(c) = cookie {
         r = r.header("cookie", c);
@@ -15,7 +15,7 @@ async fn call(fx: &Fx, method: reqwest::Method, path: &str, bearer: Option<&str>
 }
 
 /// a member of the visitor workspace, invited over http by its owner session
-async fn invite(fx: &Fx, role: &str) -> (String, String) {
+pub(super) async fn invite(fx: &Fx, role: &str) -> (String, String) {
     let (status, body) = call(fx, reqwest::Method::POST, "/api/members", None, Some(fx.cookie()), json!({"role": role, "name": role})).await;
     assert_eq!(status, Http::OK, "{body}");
     (body["token"].as_str().unwrap().to_string(), body["id"].as_str().unwrap().to_string())
@@ -221,4 +221,12 @@ async fn an_api_key_is_refused_on_browser_routes_instead_of_acting_as_the_sessio
     }
     assert!(!fx.app.gov.flag_on(crate::platform::flags::Flag::Embed, &fx.b.id).await);
     assert!(!fx.app.gov.flag_on(crate::platform::flags::Flag::Embed, DEFAULT_WS).await);
+}
+
+/// a known path with a method it does not take is 405, not a server error
+#[tokio::test]
+async fn a_wrong_method_on_a_known_path_is_405() {
+    let fx = Fx::start(Opts::default()).await;
+    assert_eq!(call(&fx, reqwest::Method::GET, "/api/audr", None, Some(fx.cookie()), json!({})).await.0, Http::METHOD_NOT_ALLOWED);
+    assert_eq!(call(&fx, reqwest::Method::PATCH, "/api/flags", None, Some(fx.cookie()), json!({})).await.0, Http::METHOD_NOT_ALLOWED);
 }

@@ -487,6 +487,7 @@ pub fn router(app: App) -> Router {
     table()
         .router
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), gate::gate))
+        .layer(axum::middleware::from_fn(workspace_routes::count))
         .with_state(app)
 }
 
@@ -496,6 +497,12 @@ pub fn table() -> gate::Routes {
     use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, KEY_ADMINS, MONEY, OWNER, Rule::*};
     gate::Routes::new()
         .get("/api/state", state, Public("what the app shows before a workspace exists"))
+        .get("/healthz", workspace_routes::healthz, Public("health check for the load balancer"))
+        .get("/metrics", workspace_routes::metrics_text, Public("process counters, no workspace data"))
+        .get("/api/workspace/export", workspace_routes::export, Roles(MONEY))
+        .get("/api/workspace/delete", workspace_routes::delete_status, Roles(ADMINS))
+        .post("/api/workspace/delete", workspace_routes::delete_request, Roles(OWNER))
+        .delete("/api/workspace/delete", workspace_routes::delete_cancel, Roles(OWNER))
         .get("/api/local-prices", local_prices, Roles(EVERYONE))
         .get("/api/owner/demo", owner_demo, Public("server owner token"))
         .post("/api/owner/demo/reset", owner_reset, Public("server owner token"))
@@ -690,16 +697,8 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
     if !(key.starts_with("sk_test_") || key.starts_with("rk_test_") || key.starts_with("rkcs_test_")) {
         return Err(bad(StatusCode::BAD_REQUEST, "Paste a Stripe sandbox secret key. It starts with sk_test_ or rk_test_"));
     }
-    let mut cfg = app.base.clone();
-    cfg.stripe_key = Some(key);
-    cfg.stripe_account = None;
-    cfg.metronome_key = nonempty(&req.metronome_key);
-    let own_llm = nonempty(&req.llm_key);
-    cfg.llm_key = own_llm.clone().or_else(|| if app.base.shared_llm { app.base.llm_key.clone() } else { None });
-    if let Some(m) = nonempty(&req.llm_model) {
-        cfg.llm_model = m;
-    }
-    cfg.scope = if req.demo_scope.unwrap_or(false) { Some(("app".into(), seed::APP.into())) } else { None };
+    let _ = key;
+    let cfg = connect_cfg(&app, &req);
     drop_idle(&app);
     // this browser's old workspace is replaced below, so it does not count
     let old = cookie_ws(&headers);
@@ -709,14 +708,11 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
     }
     // check the key with stripe before touching this browser's current workspace
     let id = uuid::Uuid::new_v4().to_string();
-    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
-    let db = Db::open(&path)?;
+    let db = ws_db(&app, &id)?;
     let ws = match make_ws(&id, cfg, db, true).await {
         Ok(ws) => ws,
         Err(e) => {
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{path}{suffix}"));
-            }
+            remove_ws_store(&app, &id);
             return Err(bad(StatusCode::BAD_REQUEST, format!("Stripe did not accept that key: {e:#}")));
         }
     };
@@ -724,10 +720,21 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
         && let Err(e) = drop_ws(&app, &old)
     {
         tracing::error!("connect could not close the browser's earlier workspace: {e:#}");
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{path}{suffix}"));
-        }
+        remove_ws_store(&app, &id);
         return Err(bad(StatusCode::INTERNAL_SERVER_ERROR, "pricelab could not close your earlier workspace. Nothing was changed. Try again"));
+    }
+    // on postgres with a master key, another server can rebuild this workspace: the keys are
+    // sealed under the workspace's own data key, never stored in the clear
+    if app.gov.pg().is_some() && app.gov.envelope.is_some() {
+        let sealed = SealedConnect { stripe_key: req.stripe_key.trim().to_string(), metronome_key: req.metronome_key.clone(), llm_key: req.llm_key.clone(), llm_model: req.llm_model.clone(), demo_scope: req.demo_scope };
+        match serde_json::to_string(&sealed) {
+            Ok(json) => {
+                if let Err(e) = app.gov.put_secret(&id, CONNECT_SECRET, &json).await {
+                    tracing::warn!("could not seal the workspace keys, it lives on this server only: {e:#}");
+                }
+            }
+            Err(e) => tracing::warn!("could not seal the workspace keys: {e:#}"),
+        }
     }
     let name = account_name(&ws.account);
     app.workspaces.write().unwrap().insert(id.clone(), Arc::new(ws));
@@ -736,6 +743,58 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
     let cookie = format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400{secure}");
     res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
     Ok(res)
+}
+
+/// a workspace's own store: its rows on postgres (one tenant), or its SQLite file
+pub fn ws_db(app: &App, id: &str) -> anyhow::Result<Db> {
+    if let Some(pg) = app.gov.pg() {
+        return Db::pg(pg.clone(), id);
+    }
+    // the id becomes a file path: only a workspace id as the server makes them
+    if !is_ws_id(id) {
+        anyhow::bail!("not a workspace id");
+    }
+    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    Db::open(&path)
+}
+
+/// remove a workspace's own store: its rows on postgres, or its SQLite file
+fn remove_ws_store(app: &App, id: &str) {
+    if app.gov.pg().is_some() {
+        if let Err(e) = ws_db(app, id).and_then(|db| db.purge()) {
+            tracing::warn!("could not remove the rows of a closed workspace: {e:#}");
+        }
+        return;
+    }
+    remove_ws_files(app, id);
+}
+
+/// what a pasted-key workspace is rebuilt from on another server (sealed under the workspace's data key)
+#[derive(Serialize, Deserialize)]
+struct SealedConnect {
+    stripe_key: String,
+    metronome_key: Option<String>,
+    llm_key: Option<String>,
+    llm_model: Option<String>,
+    demo_scope: Option<bool>,
+}
+const CONNECT_SECRET: &str = "connect";
+
+fn connect_cfg(app: &App, req: &ConnectReq) -> Config {
+    let mut cfg = app.base.clone();
+    cfg.stripe_key = Some(req.stripe_key.trim().to_string());
+    cfg.stripe_account = None;
+    cfg.metronome_key = nonempty(&req.metronome_key);
+    let own_llm = nonempty(&req.llm_key);
+    cfg.llm_key = own_llm.or_else(|| if app.base.shared_llm { app.base.llm_key.clone() } else { None });
+    if let Some(m) = nonempty(&req.llm_model) {
+        cfg.llm_model = m;
+    }
+    cfg.scope = if req.demo_scope.unwrap_or(false) { Some(("app".into(), seed::APP.into())) } else { None };
+    cfg
 }
 
 fn data_dir(cfg: &Config) -> String {
@@ -793,11 +852,20 @@ fn drop_ws(app: &App, id: &str) -> anyhow::Result<()> {
     if id == DEFAULT_WS || !is_ws_id(id) {
         return Ok(());
     }
-    let known = app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id))?.is_some();
+    let known = app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id))?.is_some() || sealed_here(app, id)?;
     if known {
         close_ws(app, id)?;
     }
     Ok(())
+}
+
+/// on postgres with a master key, a pasted-key workspace made on another server is known by its
+/// sealed keys. a read that fails is an error, so nothing is closed half way
+fn sealed_here(app: &App, id: &str) -> anyhow::Result<bool> {
+    if app.gov.pg().is_none() || app.gov.envelope.is_none() {
+        return Ok(false);
+    }
+    Ok(crate::db_pg::block(app.gov.get_secret(id, CONNECT_SECRET))?.is_some())
 }
 
 /// the closing itself, for a workspace the caller knows is real. the id is retired and its session
@@ -815,7 +883,18 @@ fn close_ws(app: &App, id: &str) -> anyhow::Result<()> {
     if let Err(e) = app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id)) {
         tracing::warn!("could not remove the api keys of a closed workspace: {e:#}");
     }
-    remove_ws_files(app, id);
+    // on postgres a pasted-key workspace's keys are sealed so another server can restore it: they
+    // go too (a signed-in workspace has none, and forgetting nothing is fine)
+    if app.gov.pg().is_some() {
+        let gov = app.gov.clone();
+        let id = id.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = gov.forget_secret(&id, CONNECT_SECRET).await {
+                tracing::warn!("could not remove the sealed keys of a closed workspace: {e:#}");
+            }
+        });
+    }
+    remove_ws_store(app, id);
     Ok(())
 }
 
@@ -2153,13 +2232,9 @@ async fn connect_oauth(
     // is never closed, so the second pass commits
     for _ in 0..2 {
         let cfg = oauth_cfg(app, tok.access_token.clone(), kind, live.clone());
-        let path = format!("{}/ws/{id}.db", data_dir(&app.base));
-        if let Some(dir) = std::path::Path::new(&path).parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let db = match app.get(&id) {
             Some(w) => w.db.clone(),
-            None => Db::open(&path)?,
+            None => ws_db(app, &id)?,
         };
         if app.get(&id).is_none() {
             // a connected workspace collects only from its own adapters, never the server's env keys
@@ -2173,8 +2248,8 @@ async fn connect_oauth(
             Some(closed) => {
                 drop(closed);
                 tracing::info!("the workspace a sign-in chose was closed while Stripe answered; it gets a new one");
-                // the sign-in opened (and so made) the database file again after disconnect removed it
-                remove_ws_files(app, &id);
+                // the sign-in opened (and so made) the database again after disconnect removed it
+                remove_ws_store(app, &id);
                 id = uuid::Uuid::new_v4().to_string();
             }
         }
@@ -2200,16 +2275,18 @@ fn commit_sign_in(app: &App, vault: &Vault, tok: &oauth::TokenResponse, kind: oa
 
 /// after a restart a signed-in browser gets its workspace back from the sealed refresh token
 async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
+    if app.gov.deletion(id).await.ok().flatten().is_some_and(|d| d.purged_at.is_some()) {
+        return None;
+    }
+    if let Some(ws) = restore_sealed(app, id).await {
+        return Some(ws);
+    }
     let vault = app.vault.clone()?;
     let acct = restorable_account(app, id)?;
     let (a, access) = oauth::refresh(&app.accounts, &vault, &app.oauth, &acct, id, None).await.map_err(|e| tracing::warn!("session restore failed: {e:#}")).ok()?;
     let live = if a.livemode { Some((a.account.clone(), crate::licence::allow_live(&a.account).ok()?)) } else { None };
     let cfg = oauth_cfg(app, access, a.app, live);
-    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        std::fs::create_dir_all(dir).ok()?;
-    }
-    let db = Db::open(&path).ok()?;
+    let db = ws_db(app, id).ok()?;
     let mut policy = db.spend_policy().ok()?;
     policy.collectors = crate::sources::workspace_sources(id, &cfg).ids();
     crate::sources::update_spend_policy(&db, &policy).map_err(|err| tracing::warn!(workspace = id, "could not update saved spend policy: {err:#}")).ok()?;
@@ -2228,8 +2305,32 @@ fn install_restored(app: &App, id: &str, acct: &str, ws: Arc<Ws>) -> Option<Arc<
         tracing::info!("session restore dropped: the workspace was closed or moved while it was restored");
         if app.accounts.get::<i64>(&closed_key(id)).ok().flatten().is_some() {
             // the restore opened (and so made) the database file again after disconnect removed it
-            remove_ws_files(app, id);
+            remove_ws_store(app, id);
         }
+        return None;
+    }
+    map.insert(id.to_string(), ws.clone());
+    Some(ws)
+}
+
+/// a pasted-key workspace made on another server (postgres with a master key only)
+async fn restore_sealed(app: &App, id: &str) -> Option<Arc<Ws>> {
+    app.gov.pg()?;
+    app.gov.envelope.as_ref()?;
+    // a closed id never comes back, from any server
+    if is_closed(app, id) {
+        return None;
+    }
+    let json = app.gov.get_secret(id, CONNECT_SECRET).await.map_err(|e| tracing::warn!("sealed workspace keys did not open: {e:#}")).ok()??;
+    let req: SealedConnect = serde_json::from_str(&json).ok()?;
+    let req = ConnectReq { stripe_key: req.stripe_key, metronome_key: req.metronome_key, llm_key: req.llm_key, llm_model: req.llm_model, demo_scope: req.demo_scope };
+    let cfg = connect_cfg(app, &req);
+    let ws = Arc::new(make_ws(id, cfg, ws_db(app, id).ok()?, true).await.map_err(|e| tracing::warn!("sealed workspace did not restore: {e:#}")).ok()?);
+    let mut map = app.workspaces.write().unwrap();
+    // a disconnect that landed while it was rebuilt wins
+    if is_closed(app, id) {
+        drop(map);
+        tracing::info!("sealed restore dropped: the workspace was closed while it was restored");
         return None;
     }
     map.insert(id.to_string(), ws.clone());
@@ -3572,6 +3673,7 @@ async fn demo_page(Path(slug): Path<String>) -> Response {
 
 mod gate;
 mod platform_routes;
+pub mod workspace_routes;
 mod roles;
 
 #[cfg(test)]
@@ -3580,6 +3682,8 @@ mod key_tests;
 mod flag_tests;
 #[cfg(test)]
 mod role_tests;
+#[cfg(test)]
+mod workspace_tests;
 
 #[cfg(test)]
 mod ingest_tests {

@@ -8,6 +8,7 @@
 //! - migrations (`server/migrations/postgres`) run as the owner, from ci or by hand
 //!   (`pricelab migrate`), never from the serving app
 
+use super::envelope::{Envelope, WrappedDek};
 use super::audit::{self, Actor, Entry, Event};
 use super::flags::Row;
 use super::members::Member;
@@ -21,6 +22,21 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../migrations/pos
 
 /// the role the server acts as
 pub const APP_ROLE: &str = "pricelab_app";
+
+/// the server's postgres (as the app role). unset: SQLite files, as before
+pub const DATABASE_URL_ENV: &str = "PRICELAB_DATABASE_URL";
+/// the owner's url, for `pricelab migrate` only. falls back to PRICELAB_DATABASE_URL
+pub const MIGRATE_URL_ENV: &str = "PRICELAB_MIGRATE_URL";
+/// pool size per server process
+pub const POOL_ENV: &str = "PRICELAB_DATABASE_POOL";
+
+pub fn database_url() -> Option<String> {
+    std::env::var(DATABASE_URL_ENV).ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty())
+}
+
+pub fn pool_size() -> u32 {
+    std::env::var(POOL_ENV).ok().and_then(|v| v.trim().parse().ok()).filter(|n| (1..=200).contains(n)).unwrap_or(10)
+}
 
 /// a tenant id that is never empty: the only key to a tenant transaction
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +72,7 @@ impl Pg {
             .max_connections(max)
             .after_connect(|conn, _| {
                 Box::pin(async move {
-                    sqlx::query("set role pricelab_app").execute(&mut *conn).await?;
+                    sqlx::query(sqlx::AssertSqlSafe(format!("set role {APP_ROLE}"))).execute(&mut *conn).await?;
                     Ok(())
                 })
             })
@@ -64,6 +80,15 @@ impl Pg {
             .await
             .context("could not connect to postgres")?;
         Ok(Self { pool })
+    }
+
+    /// the app role reaches the schema the migrations make. a clear error when they have not run
+    pub async fn check_schema(&self) -> Result<()> {
+        sqlx::query("select 1 from pricelab.kv limit 0")
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|_| anyhow::anyhow!("the pricelab tables are missing on postgres or the app role cannot read them: run `pricelab migrate` with the owner's url in {MIGRATE_URL_ENV}"))
     }
 
     /// run every migration that has not run, as the role in `url` (the owner)
@@ -283,5 +308,137 @@ impl PgGov {
         }
         tx.commit().await?;
         Ok(n > 0)
+    }
+
+    /// the tenant's data key, made on first use. two servers racing make one key: the
+    /// second insert does nothing and both read the stored one
+    pub async fn dek(&self, env: &Envelope, tenant: &str, at: i64) -> Result<[u8; 32]> {
+        let mut tx = self.pg.tenant(&TenantId::new(tenant)?).await?;
+        let (_, fresh) = env.new_dek(tenant)?;
+        sqlx::query("insert into pricelab.tenant_keys(tenant_id, kek_id, wrapped_dek, created_at) values ($1, $2, $3, $4) on conflict (tenant_id) do nothing")
+            .bind(tenant)
+            .bind(&fresh.kek_id)
+            .bind(&fresh.wrapped)
+            .bind(at)
+            .execute(&mut *tx)
+            .await?;
+        let (kek_id, wrapped): (String, String) =
+            sqlx::query_as("select kek_id, wrapped_dek from pricelab.tenant_keys where tenant_id = $1").bind(tenant).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        env.unwrap_dek(tenant, &WrappedDek { kek_id, wrapped })
+    }
+
+    pub async fn put_secret(&self, env: &Envelope, tenant: &str, kind: &str, plain: &str, at: i64) -> Result<()> {
+        let dek = self.dek(env, tenant, at).await?;
+        let sealed = Envelope::seal(&dek, tenant, kind, plain)?;
+        let mut tx = self.pg.tenant(&TenantId::new(tenant)?).await?;
+        sqlx::query(
+            "insert into pricelab.tenant_secrets(tenant_id, kind, sealed, updated_at) values ($1, $2, $3, $4)
+             on conflict (tenant_id, kind) do update set sealed = excluded.sealed, updated_at = excluded.updated_at",
+        )
+        .bind(tenant)
+        .bind(kind)
+        .bind(&sealed)
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// none when there is no such secret or no data key (a purged workspace)
+    pub async fn get_secret(&self, env: &Envelope, tenant: &str, kind: &str) -> Result<Option<String>> {
+        let mut tx = self.pg.tenant(&TenantId::new(tenant)?).await?;
+        let sealed: Option<String> = sqlx::query_scalar("select sealed from pricelab.tenant_secrets where tenant_id = $1 and kind = $2").bind(tenant).bind(kind).fetch_optional(&mut *tx).await?;
+        let key: Option<(String, String)> = sqlx::query_as("select kek_id, wrapped_dek from pricelab.tenant_keys where tenant_id = $1").bind(tenant).fetch_optional(&mut *tx).await?;
+        tx.commit().await?;
+        let (Some(sealed), Some((kek_id, wrapped))) = (sealed, key) else { return Ok(None) };
+        let dek = env.unwrap_dek(tenant, &WrappedDek { kek_id, wrapped })?;
+        Envelope::open(&dek, tenant, kind, &sealed).map(Some)
+    }
+
+    pub async fn forget_secret(&self, tenant: &str, kind: &str) -> Result<()> {
+        let mut tx = self.pg.tenant(&TenantId::new(tenant)?).await?;
+        sqlx::query("delete from pricelab.tenant_secrets where tenant_id = $1 and kind = $2").bind(tenant).bind(kind).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn request_delete(&self, tenant: &str, at: i64, purge_after: i64, ev: Event) -> Result<Entry> {
+        let mut tx = self.pg.tenant(&TenantId::new(tenant)?).await?;
+        sqlx::query(
+            "insert into pricelab.deletion_queue(tenant_id, requested_at, purge_after) values ($1, $2, $3)
+             on conflict (tenant_id) do update set requested_at = excluded.requested_at, purge_after = excluded.purge_after, cancelled_at = null
+             where pricelab.deletion_queue.purged_at is null",
+        )
+        .bind(tenant)
+        .bind(at)
+        .bind(purge_after)
+        .execute(&mut *tx)
+        .await?;
+        let e = append_in(&mut tx, ev, at).await?;
+        tx.commit().await?;
+        Ok(e)
+    }
+
+    pub async fn cancel_delete(&self, tenant: &str, at: i64, ev: Event) -> Result<bool> {
+        let mut tx = self.pg.tenant(&TenantId::new(tenant)?).await?;
+        let n = sqlx::query("update pricelab.deletion_queue set cancelled_at = $2 where tenant_id = $1 and cancelled_at is null and purged_at is null")
+            .bind(tenant)
+            .bind(at)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if n > 0 {
+            append_in(&mut tx, ev, at).await?;
+        }
+        tx.commit().await?;
+        Ok(n > 0)
+    }
+
+    pub async fn deletion(&self, tenant: &str) -> Result<Option<super::Deletion>> {
+        let r: Option<(i64, i64, Option<i64>, Option<i64>)> =
+            sqlx::query_as("select requested_at, purge_after, cancelled_at, purged_at from pricelab.deletion_queue where tenant_id = $1").bind(tenant).fetch_optional(self.pg.pool()).await?;
+        Ok(r.map(|(requested_at, purge_after, cancelled_at, purged_at)| super::Deletion { requested_at, purge_after, cancelled_at, purged_at }))
+    }
+
+    pub async fn due_deletions(&self, now: i64) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar("select tenant_id from pricelab.deletion_queue where purge_after <= $1 and cancelled_at is null and purged_at is null order by purge_after")
+            .bind(now)
+            .fetch_all(self.pg.pool())
+            .await?)
+    }
+
+    /// hard delete: every row of the tenant's data, its keys, members, flags, secrets
+    /// and its data key. the audit log stays (append only) and gets the purge row
+    pub async fn purge(&self, tenant: &str, at: i64, ev: Event) -> Result<Entry> {
+        let mut tx = self.pg.tenant(&TenantId::new(tenant)?).await?;
+        // the row lock makes a second server wait, then find it done
+        let claimed = sqlx::query("update pricelab.deletion_queue set purged_at = $2 where tenant_id = $1 and purged_at is null and cancelled_at is null")
+            .bind(tenant)
+            .bind(at)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if claimed == 0 {
+            bail!("no pending delete for this workspace (cancelled, or purged by another server)");
+        }
+        for sql in [
+            "delete from pricelab.kv where tenant_id = $1",
+            "delete from pricelab.cost_events where tenant_id = $1",
+            "delete from pricelab.audr_records where tenant_id = $1",
+            "delete from pricelab.api_keys where tenant_id = $1",
+            "delete from pricelab.api_key_routes where tenant_id = $1",
+            "delete from pricelab.member_tokens where tenant_id = $1",
+            "delete from pricelab.members where tenant_id = $1",
+            "delete from pricelab.feature_flags where tenant_id = $1",
+            "delete from pricelab.tenant_secrets where tenant_id = $1",
+            "delete from pricelab.tenant_keys where tenant_id = $1",
+        ] {
+            sqlx::query(sql).bind(tenant).execute(&mut *tx).await?;
+        }
+        let e = append_in(&mut tx, ev, at).await?;
+        tx.commit().await?;
+        Ok(e)
     }
 }

@@ -1,7 +1,7 @@
-//! postgres boundary tests. they run when PRICELAB_TEST_PG_URL is set (ci's postgres job,
+//! postgres boundary tests. they run when `PRICELAB_TEST_PG_URL` is set (ci's postgres job,
 //! or a Neon branch made for the run) and skip with a message otherwise, so
 //! `cargo test` with no database still passes. the url's role must own the schema:
-//! the tests run the migrations with it, then act as pricelab_app.
+//! the tests run the migrations with it, then act as `pricelab_app`.
 
 use super::audit::{Actor, Event};
 use super::pg::{Pg, TenantId};
@@ -35,9 +35,9 @@ pub fn tenant() -> String {
     format!("t_{}", uuid::Uuid::new_v4().simple())
 }
 
-const TENANT_TABLES: [&str; 8] = ["audit_log", "feature_flags", "members", "tenant_keys", "tenant_secrets", "kv", "cost_events", "audr_records"];
+const TENANT_TABLES: [&str; 9] = ["audit_log", "feature_flags", "members", "tenant_keys", "tenant_secrets", "kv", "cost_events", "audr_records", "api_keys"];
 /// routing tables: a hash or a time to a tenant id, no tenant data
-const ROUTING_TABLES: [&str; 2] = ["member_tokens", "deletion_queue"];
+const ROUTING_TABLES: [&str; 3] = ["member_tokens", "deletion_queue", "api_key_routes"];
 
 async fn put_kv(pg: &Pg, tenant: &str, key: &str) {
     let mut tx = pg.tenant(&TenantId::new(tenant).unwrap()).await.unwrap();
@@ -75,7 +75,7 @@ async fn t1_every_table_has_forced_row_level_security_and_a_policy() {
         assert!(rls && forced && policies > 0, "{name}: rls {rls}, forced {forced}, policies {policies}");
         tenant_tables.push(name);
     }
-    let mut want: Vec<String> = TENANT_TABLES.iter().map(|s| s.to_string()).collect();
+    let mut want: Vec<String> = TENANT_TABLES.iter().map(ToString::to_string).collect();
     want.sort();
     assert_eq!(tenant_tables, want);
     // the app role cannot bypass it
@@ -201,4 +201,79 @@ async fn flags_members_and_audit_work_the_same_on_postgres() {
     assert_eq!(rows.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(), vec!["flag.changed", "member.invited", "member.revoked"]);
     assert!(super::audit::verify(&rows).is_ok());
     assert!(gov.audit(&b).await.unwrap().is_empty());
+}
+
+fn envelope(byte: u8) -> super::envelope::Envelope {
+    use base64::Engine;
+    let key = base64::engine::general_purpose::STANDARD.encode([byte; 32]);
+    super::envelope::Envelope { kek: std::sync::Arc::new(super::envelope::LocalKek::from_b64(&key).unwrap()) }
+}
+
+/// every text of every tenant row, as the owner inside the tenant (row to text covers every column)
+async fn tenant_text(tenant: &str) -> String {
+    let owner = owner_pool().await.unwrap();
+    let mut tx = owner.begin().await.unwrap();
+    sqlx::query("select set_config('app.tenant_id', $1, true)").bind(tenant).execute(&mut *tx).await.unwrap();
+    let mut all = String::new();
+    for t in TENANT_TABLES {
+        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select x::text from pricelab.{t} x where x.tenant_id = $1"))).bind(tenant).fetch_all(&mut *tx).await.unwrap();
+        all.push_str(&rows.join("\n"));
+    }
+    all
+}
+
+/// T6: a pasted Stripe key is sealed under the workspace's data key: no sk_ or rk_ text in any tenant table
+#[tokio::test(flavor = "multi_thread")]
+async fn t6_no_stripe_key_text_in_any_tenant_table() {
+    let Some(pg) = app_pool().await else { return };
+    let gov = Gov::postgres(pg.clone()).with_envelope(Some(envelope(3)));
+    let a = tenant();
+    // built at run time: a made-up key, never a literal a secret scanner would match
+    let fake_stripe = [concat!("s", "k_"), "test_", "fixture-not-a-key"].concat();
+    let fake_metronome = [concat!("r", "k_"), "test_", "fixture"].concat();
+    let json = serde_json::json!({"stripe_key": fake_stripe, "metronome_key": fake_metronome}).to_string();
+    gov.put_secret(&a, "connect", &json).await.unwrap();
+    crate::db::Db::pg(pg, &a).unwrap().put("analysis", &serde_json::json!({"ok": true})).unwrap();
+    let text = tenant_text(&a).await;
+    assert!(!text.is_empty(), "the scan saw the tenant's rows");
+    assert!(!text.contains("sk_") && !text.contains("rk_"), "a key in the clear: {text}");
+    assert_eq!(gov.get_secret(&a, "connect").await.unwrap().as_deref(), Some(json.as_str()));
+    // another tenant cannot open it, another master key cannot either
+    let b = tenant();
+    assert_eq!(gov.get_secret(&b, "connect").await.unwrap(), None);
+    assert!(Gov::postgres(gov.pg().unwrap().clone()).with_envelope(Some(envelope(4))).get_secret(&a, "connect").await.is_err());
+}
+
+/// T14: after the purge the workspace's rows are gone and its data key is destroyed;
+/// another workspace is untouched and the audit log keeps the story
+#[tokio::test(flavor = "multi_thread")]
+async fn t14_a_purged_workspace_is_unreadable_and_its_data_key_is_gone() {
+    let Some(pg) = app_pool().await else { return };
+    let gov = Gov::postgres(pg.clone()).with_envelope(Some(envelope(5)));
+    let (a, b) = (tenant(), tenant());
+    for t in [&a, &b] {
+        gov.put_secret(t, "connect", "{\"stripe_key\":\"sealed\"}").await.unwrap();
+        crate::db::Db::pg(pg.clone(), t).unwrap().put("analysis", &1).unwrap();
+        gov.add_member(t, Role::Viewer, "v", Actor::operator()).await.unwrap();
+    }
+    gov.request_delete(&a, 0, Actor::new("session", &a, "owner")).await.unwrap();
+    assert_eq!(gov.due_deletions(super::now()).await.unwrap().iter().filter(|t| **t == a).count(), 1);
+    gov.purge(&a, Actor::system("purge")).await.unwrap();
+    assert!(gov.purge(&a, Actor::system("purge")).await.is_err(), "a second server finds it done");
+    assert_eq!(gov.get_secret(&a, "connect").await.unwrap(), None);
+    let keys: i64 = {
+        let mut tx = pg.tenant(&TenantId::new(&a).unwrap()).await.unwrap();
+        sqlx::query_scalar("select count(*) from pricelab.tenant_keys").fetch_one(&mut *tx).await.unwrap()
+    };
+    assert_eq!(keys, 0, "the data key is destroyed");
+    assert_eq!(crate::db::Db::pg(pg.clone(), &a).unwrap().get::<i64>("analysis").unwrap(), None);
+    assert!(gov.members(&a).await.unwrap().is_empty());
+    let left = tenant_text(&a).await;
+    assert!(!left.contains("analysis") && !left.contains("\"v\""), "only audit rows are left: {left}");
+    let rows = gov.audit(&a).await.unwrap();
+    assert_eq!(rows.last().map(|e| e.action.as_str()), Some("workspace.purged"));
+    assert!(super::audit::verify(&rows).is_ok());
+    // b is untouched
+    assert_eq!(gov.get_secret(&b, "connect").await.unwrap().as_deref(), Some("{\"stripe_key\":\"sealed\"}"));
+    assert_eq!(crate::db::Db::pg(pg, &b).unwrap().get::<i64>("analysis").unwrap(), Some(1));
 }

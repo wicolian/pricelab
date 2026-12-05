@@ -34,7 +34,7 @@ tower-http = { version = "0.7.1", features = ["fs", "trace", "cors"] }
 tracing = "0.1.44"
 thiserror = "2.0.21"
 proptest = "1.12.0"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 ed25519-dalek = "3.0.0"
 base64 = "0.23.1"

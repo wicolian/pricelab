@@ -38,7 +38,10 @@ impl SqliteGov {
              create table if not exists feature_flags(
                scope text not null, flag text not null, enabled integer not null,
                updated_at integer not null, updated_by text not null,
-               primary key(scope, flag));",
+               primary key(scope, flag));
+             create table if not exists deletion_queue(
+               tenant_id text primary key, requested_at integer not null, purge_after integer not null,
+               cancelled_at integer, purged_at integer);",
         )?;
         Ok(Self { db })
     }
@@ -191,6 +194,68 @@ impl SqliteGov {
         }
         tx.commit()?;
         Ok(n > 0)
+    }
+
+    pub fn request_delete(&self, tenant: &str, at: i64, purge_after: i64, ev: Event) -> Result<Entry> {
+        let mut conn = self.db.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "insert into deletion_queue(tenant_id, requested_at, purge_after) values (?1, ?2, ?3)
+             on conflict(tenant_id) do update set requested_at = excluded.requested_at, purge_after = excluded.purge_after, cancelled_at = null
+             where purged_at is null",
+            params![tenant, at, purge_after],
+        )?;
+        let e = Self::append_in(&tx, ev, at)?;
+        tx.commit()?;
+        Ok(e)
+    }
+
+    pub fn cancel_delete(&self, tenant: &str, at: i64, ev: Event) -> Result<bool> {
+        let mut conn = self.db.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let n = tx.execute(
+            "update deletion_queue set cancelled_at = ?2 where tenant_id = ?1 and cancelled_at is null and purged_at is null",
+            params![tenant, at],
+        )?;
+        if n > 0 {
+            Self::append_in(&tx, ev, at)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    pub fn deletion(&self, tenant: &str) -> Result<Option<super::Deletion>> {
+        Ok(self
+            .db
+            .conn()
+            .query_row(
+                "select requested_at, purge_after, cancelled_at, purged_at from deletion_queue where tenant_id = ?1",
+                params![tenant],
+                |r| Ok(super::Deletion { requested_at: r.get(0)?, purge_after: r.get(1)?, cancelled_at: r.get(2)?, purged_at: r.get(3)? }),
+            )
+            .optional()?)
+    }
+
+    pub fn due_deletions(&self, now: i64) -> Result<Vec<String>> {
+        let conn = self.db.conn();
+        let mut stmt = conn.prepare("select tenant_id from deletion_queue where purge_after <= ?1 and cancelled_at is null and purged_at is null order by purge_after")?;
+        let rows = stmt.query_map(params![now], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
+    /// the governed rows of a tenant: members and its flags. the audit log stays
+    pub fn purge(&self, tenant: &str, at: i64, ev: Event) -> Result<Entry> {
+        let mut conn = self.db.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let claimed = tx.execute("update deletion_queue set purged_at = ?2 where tenant_id = ?1 and purged_at is null and cancelled_at is null", params![tenant, at])?;
+        if claimed == 0 {
+            anyhow::bail!("no pending delete for this workspace (cancelled or already purged)");
+        }
+        tx.execute("delete from members where tenant_id = ?1", params![tenant])?;
+        tx.execute("delete from feature_flags where scope = ?1", params![tenant])?;
+        let e = Self::append_in(&tx, ev, at)?;
+        tx.commit()?;
+        Ok(e)
     }
 }
 

@@ -84,22 +84,36 @@ pub enum Credential<'a> {
     ApiKey(&'a str),
     /// the server's PRICELAB_INGEST_TOKEN
     Legacy,
+    /// two Authorization fields, or one that is not text: refused with 400 before any workspace
+    Malformed,
     /// no bearer this server knows: the browser session (cookie) or the server's own workspace
     Session,
 }
 
+/// built on the tenancy layer's `credential()` (one case-insensitive bearer parser): the legacy
+/// token first, then api keys, then member tokens; any other bearer is ignored as before
 pub fn classify<'a>(app: &App, headers: &'a axum::http::HeaderMap) -> Credential<'a> {
-    match bearer(headers) {
-        Some(b) if members::looks_like_token(b) => Credential::Member(b),
-        Some(_) if is_legacy(app, headers) => Credential::Legacy,
-        Some(b) if crate::keys::looks_like_key(b) => Credential::ApiKey(b),
-        _ => Credential::Session,
+    match credential(app, headers) {
+        Cred::Legacy => Credential::Legacy,
+        Cred::Key(k) => Credential::ApiKey(k),
+        Cred::Malformed => Credential::Malformed,
+        Cred::Other => match auth_header(headers) {
+            AuthHeader::One(v) => match bearer_token(v) {
+                Some(b) if members::looks_like_token(b) => Credential::Member(b),
+                _ => Credential::Session,
+            },
+            AuthHeader::Absent | AuthHeader::Unreadable => Credential::Session,
+        },
+        Cred::None => Credential::Session,
     }
 }
 
 pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request, next: Next) -> Response {
     let method = if req.method() == Method::HEAD { Method::GET } else { req.method().clone() };
-    let Some(rule) = RULES.get(&(method, matched.as_str())).copied() else {
+    let Some(rule) = RULES.get(&(method.clone(), matched.as_str())).copied() else {
+        if RULES.keys().any(|(_, p)| *p == matched.as_str()) {
+            return refusal(StatusCode::METHOD_NOT_ALLOWED, "error", format!("{method} is not allowed here"));
+        }
         tracing::error!(target: "pricelab::roles", path = matched.as_str(), "route has no role rule, refused");
         return refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "This route has no role rule");
     };
@@ -108,6 +122,11 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
     }
     let headers = req.headers();
     let credential = classify(&app, headers);
+    // an Authorization header that cannot be read with certainty: 400 before any workspace is picked
+    if let Credential::Malformed = credential {
+        tracing::info!(target: "pricelab::roles", path = matched.as_str(), "unreadable Authorization header refused");
+        return malformed_auth().into_response();
+    }
     // an invited member: workspace and role from the member record
     if let Credential::Member(token) = credential {
         let found = match app.gov.find_member(token).await {
@@ -183,7 +202,7 @@ pub fn write_action(method: &Method, path: &str) -> Option<String> {
         ("DELETE", "/api/keys/{id}") => "key.revoked",
         ("DELETE", "/api/finance") => "slack.disconnected",
         // these write their own, richer row
-        ("PUT", "/api/flags/{flag}") | ("POST", "/api/members") | ("DELETE", "/api/members/{id}") => return None,
+        ("PUT", "/api/flags/{flag}") | ("POST", "/api/members") | ("DELETE", "/api/members/{id}") | ("POST" | "DELETE", "/api/workspace/delete") => return None,
         _ => "",
     };
     Some(if named.is_empty() { format!("write {} {}", method.as_str(), path) } else { named.to_string() })
