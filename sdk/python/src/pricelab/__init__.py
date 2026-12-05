@@ -95,5 +95,3 @@ def report_cost(customer: str, model: str, **kwargs: Any) -> None:
 def flush() -> None:
     """send what is queued. Call it before a serverless handler returns"""
     default().flush()
-
-
