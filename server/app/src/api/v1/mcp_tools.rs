@@ -12,7 +12,7 @@
 //! owners and admins. every tool runs the same function as its /v1 route.
 
 use super::super::{App, Ws, make_proposals_for, start_replay_for};
-use super::{Principal, act, engine, lever_routes, quotes};
+use super::{Principal, act, engine, forecast, lever_routes, quotes};
 use crate::keys::Scope;
 use crate::platform::flags::Flag;
 use serde_json::{Value, json};
@@ -195,7 +195,7 @@ fn quote_input() -> Value {
             "customer":{"type":"string","description":"Customer ID, omitted for an anonymous payer"}}})
 }
 
-const ENGINE_TOOLS: [EngineTool; 7] = [
+const ENGINE_TOOLS: [EngineTool; 8] = [
     EngineTool { name: "pricing_contracts", title: "Approved pricing contracts", description: "List approved pricing contracts in this workspace.", flag: Flag::WhatIf, input: no_input },
     EngineTool { name: "price_contract", title: "Price a contract", description: "Validate a pricing contract and compute invoice lines through a cutoff from supplied usage.", flag: Flag::WhatIf, input: contract_input },
     EngineTool { name: "pricing_whatif", title: "Compare two contracts", description: "Compute what current and proposed contracts would bill for the same recorded usage and cost.", flag: Flag::WhatIf, input: whatif_input },
@@ -203,7 +203,13 @@ const ENGINE_TOOLS: [EngineTool; 7] = [
     EngineTool { name: "money_levers", title: "Money found and recovered", description: "Read findings, safe next actions and the found and recovered totals.", flag: Flag::MoneyLevers, input: no_input },
     EngineTool { name: "quote_request", title: "Preview an agent price quote", description: "Calculate the sandbox quote price per ontology unit. Use POST /v1/quotes to issue a quote ID.", flag: Flag::AgentQuote, input: quote_input },
     EngineTool { name: "agent_request_margin", title: "Simulated agent request margin", description: "Read the last 90 days of simulated agent receipts and expected gross margin.", flag: Flag::AgentQuote, input: no_input },
+    EngineTool { name: "forecast_customer", title: "Forecast a customer's bill and cost", description: "Read next month's engine-priced bill and cost estimates, with their ranges and reasons.", flag: Flag::Forecast, input: forecast_input },
 ];
+
+fn forecast_input() -> Value {
+    json!({"type":"object","required":["customer"],"additionalProperties":false,
+        "properties":{"customer":{"type":"string","minLength":1,"maxLength":256,"description":"Customer ID in this workspace"}}})
+}
 
 async fn engine_tools(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Vec<&'static EngineTool> {
     let Ok(flags) = app.gov.flags(Some(&ws.id)).await else { return vec![] };
@@ -221,6 +227,7 @@ async fn engine_tools(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) 
         Flag::MoneyLevers => money,
         Flag::AgentQuote => agent,
         Flag::WhatIf => key.is_none_or(|k| k.scopes.contains(&Scope::OntologyRead)),
+        Flag::Forecast => key.is_none_or(|k| k.scopes.contains(&Scope::Read)),
         _ => false,
     }).collect()
 }
@@ -251,6 +258,10 @@ pub async fn call(app: &App, ws: &Arc<Ws>, key: Option<&crate::keys::KeyRecord>,
             "money_levers" => lever_routes::read(app, ws).await.map_err(text),
             "quote_request" => tool_json(args_as(args).and_then(|input| quotes::preview(ws, input))),
             "agent_request_margin" => tool_json(quotes::revenue(ws)),
+            "forecast_customer" => match args_as::<forecast::CustomerArgs>(args) {
+                Ok(input) => tool_json(forecast::read(app, ws.clone(), input.customer).await),
+                Err(error) => Err(text(error)),
+            },
             _ => return None,
         });
     }

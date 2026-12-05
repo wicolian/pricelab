@@ -2,6 +2,8 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+- The default-off `forecast` flag enables viewer reads at `GET /v1/forecasts` and `GET /v1/forecasts/{id}`, including projected next-month bill and cost ranges, their reasons, commit burn-down, overage, and forecast Finding parts. API keys need `read`. With `mcp_tools_v2` enabled, MCP also offers the read-only `forecast_customer` tool.
+
 ## pricing engine, money levers and test quotes
 
 - `what_if` opens `GET /v1/contracts` for approved contract IDs and inline contract calculations at `POST /v1/contracts`, `/v1/whatif` and `/v1/replay`. API keys need `ontology:read`. Send recorded usage and a cutoff date. The API returns engine invoice lines and reports whether Stripe can represent the shape. Its label is `priced by pricelab, not by Stripe`.

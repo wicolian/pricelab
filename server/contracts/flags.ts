@@ -2,9 +2,9 @@
 // the server's list is server/app/src/platform/flags.rs; a rust test fails when the two differ.
 // copy this file into the web app or the embed; do not edit the names here alone.
 
-export type FlagName = "embed" | "ledger_check" | "ontology_approve" | "what_if" | "harness_enforce" | "webhooks_out" | "mcp_tools_v2" | "mcp_write" | "approvals" | "digest_decision" | "agent_quote" | "money_levers";
+export type FlagName = "embed" | "ledger_check" | "ontology_approve" | "what_if" | "harness_enforce" | "webhooks_out" | "mcp_tools_v2" | "mcp_write" | "approvals" | "digest_decision" | "agent_quote" | "money_levers" | "forecast";
 
-export const FLAG_NAMES: readonly FlagName[] = ["embed", "ledger_check", "ontology_approve", "what_if", "harness_enforce", "webhooks_out", "mcp_tools_v2", "mcp_write", "approvals", "digest_decision", "agent_quote", "money_levers"] as const;
+export const FLAG_NAMES: readonly FlagName[] = ["embed", "ledger_check", "ontology_approve", "what_if", "harness_enforce", "webhooks_out", "mcp_tools_v2", "mcp_write", "approvals", "digest_decision", "agent_quote", "money_levers", "forecast"] as const;
 
 /** where the answer came from: nothing set (off), the server-wide value, or this workspace's value */
 export type FlagSource = "default" | "global" | "workspace";

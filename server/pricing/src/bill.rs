@@ -385,10 +385,8 @@ fn period(
     if let Some(state) = credits.as_mut() {
         state.balance = Qty(sum(run.grants.iter().map(|gr| gr.left.0))?);
     }
-    let counted = |line: &Line| match con.commit.as_ref().map(|cm| cm.counts) {
-        Some(Counts::All) => !matches!(line.kind, LineKind::TrueUp | LineKind::Minimum),
-        _ => matches!(line.kind, LineKind::Usage | LineKind::Cap),
-    };
+    let counts = con.commit.as_ref().map_or(Counts::Usage, |commit| commit.counts);
+    let counted = |line: &Line| counts_for_commit(counts, line.kind);
     if let Some(min) = &con.minimum {
         usage.extend(minimum_line(con, min, per, &fixed, &usage)?);
     }
@@ -517,6 +515,37 @@ fn minimum_line(
     }))
 }
 
+pub(crate) fn counts_for_commit(counts: Counts, kind: LineKind) -> bool {
+    match counts {
+        Counts::All => !matches!(kind, LineKind::TrueUp | LineKind::Minimum),
+        Counts::Usage => matches!(kind, LineKind::Usage | LineKind::Cap),
+    }
+}
+
+pub(crate) fn commit_limit(
+    con: &Contract,
+    cm: &crate::contract::Commit,
+    year: u32,
+    start: NaiveDate,
+    end: NaiveDate,
+    nominal_end: NaiveDate,
+) -> Result<Cents, Error> {
+    let slot = usize::try_from(year.saturating_sub(1))
+        .unwrap_or(usize::MAX)
+        .min(cm.years.len().saturating_sub(1));
+    let full = cm.years.get(slot).copied().unwrap_or(0);
+    if end < nominal_end {
+        share(
+            exact_cents(full),
+            days(start, end),
+            days(start, nominal_end),
+            con.billing.rounding,
+        )
+    } else {
+        Ok(full)
+    }
+}
+
 /// a true-up line for every contract year that ends in this period and fell short of its commit
 fn trueups(
     con: &Contract,
@@ -535,23 +564,11 @@ fn trueups(
         let nominal = con.year_start(year + 1)?;
         let ye = con.end.map_or(nominal, |end| end.min(nominal));
         if ye > per.cs && ye <= per.ce {
-            let slot = usize::try_from(year - 1)
-                .unwrap_or(usize::MAX)
-                .min(cm.years.len().saturating_sub(1));
-            let full = cm.years.get(slot).copied().unwrap_or(0);
-            let commit = if ye < nominal {
-                share(
-                    exact_cents(full),
-                    days(ys, ye),
-                    days(ys, nominal),
-                    con.billing.rounding,
-                )?
-            } else {
-                full
-            };
+            let commit = commit_limit(con, cm, year, ys, ye, nominal)?;
             let spend = run.spend.get(&year).copied().unwrap_or(0);
             let short = commit.checked_sub(spend).ok_or(Error::Overflow)?.max(0);
             let cut = if ye < nominal {
+                let full = commit_limit(con, cm, year, ys, nominal, nominal)?;
                 format!(
                     " ({} of {} days of {})",
                     days(ys, ye),

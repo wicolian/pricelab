@@ -20,6 +20,7 @@ pub mod digest;
 pub mod error;
 pub(super) mod embed;
 mod engine;
+mod forecast;
 mod lever_routes;
 mod quotes;
 pub mod idem;
@@ -396,6 +397,8 @@ pub fn routes(r: gate::Routes) -> gate::Routes {
         .get("/v1/levers", lever_routes::get, Scoped(MONEY))
         .get("/v1/customers", see::customers, Scoped(EVERYONE))
         .get("/v1/customers/{id}", see::customer, Scoped(EVERYONE))
+        .get("/v1/forecasts", forecast::list, Scoped(EVERYONE))
+        .get("/v1/forecasts/{id}", forecast::customer, Scoped(EVERYONE))
         .get("/v1/coverage", see::coverage, Scoped(EVERYONE))
         .get("/v1/onboarding", see::onboarding, Scoped(EVERYONE))
         // decide

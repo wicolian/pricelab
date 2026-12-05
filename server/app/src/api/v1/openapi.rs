@@ -3,7 +3,7 @@
 //! the two differ; `PRICELAB_WRITE_OPENAPI=1 cargo test` (or `pricelab openapi > openapi/v1.json`)
 //! writes the file again.
 
-use super::{act, connect, decide, digest, embed, engine, error, lever_routes, quotes, see, webhooks};
+use super::{act, connect, decide, digest, embed, engine, error, forecast, lever_routes, quotes, see, webhooks};
 use axum::{
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
@@ -23,6 +23,7 @@ use utoipa::{
     ),
     paths(
         see::margin, see::customers, see::customer, see::coverage, see::onboarding, lever_routes::get,
+        forecast::list, forecast::customer,
         engine::contracts, engine::calculate, engine::what_if, engine::contract_replay, quotes::quote, quotes::paid,
         decide::drafts, decide::make_drafts, decide::start_replay, decide::replay,
         act::list, act::propose, act::get, act::confirm,

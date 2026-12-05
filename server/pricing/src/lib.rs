@@ -19,6 +19,7 @@ pub mod contract;
 pub mod error;
 pub mod explain;
 pub mod fixtures;
+pub mod forecast;
 pub mod money;
 pub mod price;
 pub mod stripe;

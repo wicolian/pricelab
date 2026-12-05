@@ -1216,3 +1216,4 @@ async fn on_postgres_the_sqlite_only_v1_stores_are_refused() {
 }
 
 mod engine_routes;
+mod forecast;

@@ -762,6 +762,179 @@
         ]
       }
     },
+    "/v1/forecasts": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "Forecast the next month for one page of customers in this workspace, ordered by customer ID.",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "how many items to return, 1 to 100, default 20",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` from the previous page; leave out for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForecastPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/forecasts/{id}": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "Forecast the next month for one customer from saved workspace data.\nA customer with incomplete inputs returns a status and a reason with no bill estimate.",
+        "operationId": "customer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID from this workspace's billing snapshot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForecastRow"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/v1/invoices/{id}/questions": {
       "post": {
         "tags": [
@@ -2300,6 +2473,18 @@
         },
         "additionalProperties": false
       },
+      "Availability": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "needs_approved_contract",
+          "ambiguous_contract",
+          "needs_history",
+          "unsupported_usage",
+          "contract_currency_mismatch",
+          "cannot_price"
+        ]
+      },
       "Code": {
         "type": "string",
         "description": "every error code a /v1 route can answer with. new codes are added here, never invented in a handler",
@@ -2337,6 +2522,42 @@
           "unavailable",
           "upstream_error",
           "internal"
+        ]
+      },
+      "CommitForecast": {
+        "type": "object",
+        "required": [
+          "target_cents",
+          "spent_cents",
+          "burned_bps"
+        ],
+        "properties": {
+          "target_cents": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "spent_cents": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "burned_bps": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "runs_out_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
+      "Confidence": {
+        "type": "string",
+        "enum": [
+          "low",
+          "med",
+          "high"
         ]
       },
       "ConfirmIn": {
@@ -3075,6 +3296,48 @@
           }
         }
       },
+      "Evidence": {
+        "type": "object",
+        "required": [
+          "kind",
+          "source",
+          "id",
+          "label"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EvidenceKind"
+          },
+          "source": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "amount_cents": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/i64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "EvidenceKind": {
+        "type": "string",
+        "enum": [
+          "contract_clause",
+          "invoice_line",
+          "usage_line",
+          "cost_line"
+        ]
+      },
       "FeatureRow": {
         "type": "object",
         "required": [
@@ -3105,6 +3368,245 @@
             "format": "int64"
           }
         }
+      },
+      "FindingParts": {
+        "type": "object",
+        "required": [
+          "kind",
+          "monthly_cents",
+          "confidence",
+          "forecast_range",
+          "evidence",
+          "impact_basis"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "monthly_cents": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/Confidence"
+          },
+          "forecast_range": {
+            "$ref": "#/components/schemas/ForecastRange"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          },
+          "impact_basis": {
+            "$ref": "#/components/schemas/ImpactBasis"
+          },
+          "action": {
+            "default": null
+          }
+        }
+      },
+      "Forecast": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "currency",
+          "priced_by",
+          "as_of",
+          "contract_id",
+          "confidence",
+          "bill_cents",
+          "cost_months",
+          "margin_target_bps",
+          "usage",
+          "reasons"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "description": "Exclusive end of the forecast month."
+          },
+          "currency": {
+            "type": "string",
+            "description": "Currency of the engine-priced bill."
+          },
+          "priced_by": {
+            "type": "string",
+            "description": "Always `pricelab` for this engine estimate."
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date"
+          },
+          "contract_id": {
+            "type": "string"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/Confidence",
+            "description": "From the number of observed months, the spread around the trend, and cost coverage."
+          },
+          "bill_cents": {
+            "$ref": "#/components/schemas/Range",
+            "description": "Fixed fees opened in the month plus usage and arrears closed in the month."
+          },
+          "cost_cents": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Range",
+                "description": "USD. Absent when no cost was observed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost_months": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "margin_target_bps": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "usage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeterForecast"
+            }
+          },
+          "commit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommitForecast"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Overage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            }
+          },
+          "finding": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FindingParts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ForecastPage": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "data",
+          "has_more"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "Calendar month the page is estimating."
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForecastRow"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ForecastRange": {
+        "type": "object",
+        "required": [
+          "low_monthly_cents",
+          "high_monthly_cents"
+        ],
+        "properties": {
+          "low_monthly_cents": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "high_monthly_cents": {
+            "$ref": "#/components/schemas/i64"
+          }
+        }
+      },
+      "ForecastRow": {
+        "type": "object",
+        "required": [
+          "customer_id",
+          "status"
+        ],
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Availability"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "forecast": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Forecast"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ImpactBasis": {
+        "type": "string",
+        "enum": [
+          "margin_shortfall",
+          "customer_overage",
+          "commit_burn_down"
+        ]
       },
       "IssueIn": {
         "type": "object",
@@ -3196,6 +3698,12 @@
             "description": "live or test; must be the workspace's own"
           }
         }
+      },
+      "Kind": {
+        "type": "string",
+        "enum": [
+          "forecast"
+        ]
       },
       "LeversOut": {
         "type": "object",
@@ -3379,6 +3887,32 @@
           }
         }
       },
+      "MeterForecast": {
+        "type": "object",
+        "required": [
+          "meter",
+          "units",
+          "months"
+        ],
+        "properties": {
+          "meter": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "units": {
+            "$ref": "#/components/schemas/Range"
+          },
+          "months": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "ModelRow": {
         "type": "object",
         "required": [
@@ -3540,6 +4074,17 @@
           "ontology": {
             "type": "object",
             "description": "the document: products, units, cost drivers, margin target"
+          }
+        }
+      },
+      "Overage": {
+        "type": "object",
+        "required": [
+          "cents"
+        ],
+        "properties": {
+          "cents": {
+            "$ref": "#/components/schemas/Range"
           }
         }
       },
@@ -3784,6 +4329,65 @@
           }
         },
         "additionalProperties": false
+      },
+      "Range": {
+        "type": "object",
+        "required": [
+          "low",
+          "mid",
+          "high"
+        ],
+        "properties": {
+          "low": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mid": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "high": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Reason": {
+        "type": "object",
+        "required": [
+          "kind",
+          "message",
+          "evidence"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ReasonKind"
+          },
+          "message": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          }
+        }
+      },
+      "ReasonKind": {
+        "type": "string",
+        "enum": [
+          "trend",
+          "sparse_history",
+          "cost_coverage",
+          "assumption",
+          "discount_end",
+          "ramp",
+          "tier",
+          "commit",
+          "overage",
+          "margin_target"
+        ]
       },
       "Receipt": {
         "type": "object",
@@ -4361,6 +4965,10 @@
             "description": "this customer's loss over the window divided by 3 and rounded down to the cent"
           }
         }
+      },
+      "i64": {
+        "type": "integer",
+        "format": "int64"
       }
     },
     "securitySchemes": {
