@@ -290,3 +290,29 @@ pub fn key_person(app: &App, key_id: &str) -> Option<String> {
     key_people(&conn).ok()?;
     conn.query_row("select person from v1_key_people where key_id = ?1", rusqlite::params![key_id], |r| r.get(0)).optional().ok().flatten()
 }
+
+/// true when this server runs on the machine it serves (PUBLIC_URL is localhost or a loopback
+/// address). only then may webhooks and the digest go to a receiver on this machine: on a hosted
+/// server that would let a caller probe the server's own local ports
+pub(crate) fn local_server(app: &App) -> bool {
+    local_url(&app.base.public_url)
+}
+
+fn local_url(public_url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(public_url) else { return false };
+    let h = u.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    h == "localhost" || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(test)]
+mod local_tests {
+    #[test]
+    fn only_a_server_on_this_machine_counts_as_local() {
+        for url in ["http://localhost:8080", "http://127.0.0.1", "http://[::1]:8080"] {
+            assert!(super::local_url(url), "{url}");
+        }
+        for url in ["https://pricelab.example", "https://10.0.0.5", "not a url", ""] {
+            assert!(!super::local_url(url), "{url}");
+        }
+    }
+}
