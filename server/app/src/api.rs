@@ -670,8 +670,14 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
             return Err(bad(StatusCode::BAD_REQUEST, format!("Stripe did not accept that key: {e:#}")));
         }
     };
-    if let Some(old) = old {
-        drop_ws(&app, &old);
+    if let Some(old) = old
+        && let Err(e) = drop_ws(&app, &old)
+    {
+        tracing::error!("connect could not close the browser's earlier workspace: {e:#}");
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{suffix}"));
+        }
+        return Err(bad(StatusCode::INTERNAL_SERVER_ERROR, "pricelab could not close your earlier workspace. Nothing was changed. Try again"));
     }
     let name = account_name(&ws.account);
     app.workspaces.write().unwrap().insert(id.clone(), Arc::new(ws));
@@ -717,8 +723,10 @@ fn evict_idle(app: &App, id: &str) {
         let idle = map.get(id).is_some_and(|w| w.visitor && w.last_seen.load(std::sync::atomic::Ordering::Relaxed) < cutoff);
         if idle { map.remove(id) } else { None }
     };
-    if claimed.is_some_and(|ws| ws.link.is_none()) {
-        close_ws(app, id);
+    if claimed.is_some_and(|ws| ws.link.is_none())
+        && let Err(e) = close_ws(app, id)
+    {
+        tracing::warn!("could not close an idle workspace: {e:#}");
     }
 }
 
@@ -729,35 +737,36 @@ fn evict_idle(app: &App, id: &str) {
 /// the id comes from a cookie, so it is acted on only when it is a workspace id as the server makes
 /// them and the server knows it (in memory, or a signed-in session on disk): any other value
 /// retires nothing and touches no file
-fn drop_ws(app: &App, id: &str) {
+/// an error (the session could not be read, or the id could not be retired) leaves everything as
+/// it was: nothing is removed, so the workspace is still open, not half closed
+fn drop_ws(app: &App, id: &str) -> anyhow::Result<()> {
     if id == DEFAULT_WS || !is_ws_id(id) {
-        return;
+        return Ok(());
     }
-    let known = app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id)).ok().flatten().is_some();
+    let known = app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id))?.is_some();
     if known {
-        close_ws(app, id);
+        close_ws(app, id)?;
     }
+    Ok(())
 }
 
-/// the closing itself, for a workspace the caller knows is real
-fn close_ws(app: &App, id: &str) {
+/// the closing itself, for a workspace the caller knows is real. the id is retired and its session
+/// removed in one transaction; when that fails nothing else is touched and the error goes back
+fn close_ws(app: &App, id: &str) -> anyhow::Result<()> {
     {
         // one step with a sign-in's commit: a sign-in either lands before (and is closed here) or
         // sees the id retired and takes a fresh one
         let _records = oauth::records_lock();
-        // retired first: a restore that is in flight checks this before it goes back in memory
-        if let Err(e) = app.accounts.put(&closed_key(id), &chrono::Utc::now().timestamp()) {
-            tracing::warn!("could not retire a closed workspace: {e:#}");
-        }
-        if let Err(e) = app.accounts.del(&oauth::session_key(id)) {
-            tracing::warn!("could not remove the session of a closed workspace: {e:#}");
-        }
+        // retired with the session gone: a restore that is in flight checks this before it goes
+        // back in memory
+        app.accounts.put_and_del(&closed_key(id), &chrono::Utc::now().timestamp(), &oauth::session_key(id))?;
         app.workspaces.write().unwrap().remove(id);
     }
     if let Err(e) = app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id)) {
         tracing::warn!("could not remove the api keys of a closed workspace: {e:#}");
     }
     remove_ws_files(app, id);
+    Ok(())
 }
 
 /// a workspace's database files. the one place a workspace id becomes a path to delete, so it
@@ -786,8 +795,12 @@ async fn disconnect(State(app): State<App>, headers: HeaderMap) -> Response {
     if let Err(e) = no_api_key(&app, &headers) {
         return e.into_response();
     }
-    if let Some(id) = cookie_ws(&headers) {
-        drop_ws(&app, &id);
+    if let Some(id) = cookie_ws(&headers)
+        && let Err(e) = drop_ws(&app, &id)
+    {
+        tracing::error!("disconnect could not close the workspace: {e:#}");
+        // the cookie stays: the workspace is still open, and a retry can close it
+        return bad(StatusCode::INTERNAL_SERVER_ERROR, "pricelab could not disconnect this workspace. Nothing was removed. Try again").into_response();
     }
     let mut res = Json(json!({"ok": true})).into_response();
     res.headers_mut().insert(
