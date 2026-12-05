@@ -11,7 +11,7 @@ pub use pricelab_core::sources::*;
 
 use crate::{db::Db, margin, sync::Snapshot};
 use anyhow::Result;
-use pricelab_core::connector::{CostSource, Unavailable};
+use pricelab_core::connector::{CostSource, CostSources, Unavailable, UsageBilling};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -66,8 +66,9 @@ pub struct Report {
 }
 
 /// one cost source per known provider, in the report's order: a reader for
-/// each provider with a key, and for the rest a source that only says why not
-pub fn provider_sources(owner: &str, creds: &[providers::Cred]) -> Vec<Box<dyn CostSource>> {
+/// each provider with a key, and for the rest a source that only says why not.
+/// the workspace's own registered sources come last, in the order registered.
+pub fn provider_sources(owner: &str, creds: &[providers::Cred], extra: &CostSources) -> Vec<Box<dyn CostSource>> {
     let mut out: Vec<Box<dyn CostSource>> = vec![];
     for p in Provider::ALL {
         if let Some(why) = p.unsupported() {
@@ -92,7 +93,17 @@ pub fn provider_sources(owner: &str, creds: &[providers::Cred]) -> Vec<Box<dyn C
         };
         out.push(Box::new(providers::ProviderSource { owner: owner.to_string(), cred: c.clone() }));
     }
+    // then this workspace's own registered sources
+    out.extend(extra.iter().map(|s| Box::new(s.clone()) as Box<dyn CostSource>));
     out
+}
+
+/// the cost sources a workspace reads besides the built-in providers, built from
+/// that workspace's own config and keys when it is created (visitor workspaces
+/// too). register a new connector's source here, from `cfg`; pricelab ships none
+/// today, so this is empty and the report lists the built-in providers only.
+pub fn workspace_sources(_ws_id: &str, _cfg: &crate::config::Config) -> CostSources {
+    CostSources::default()
 }
 
 /// read every source for [from, to), one after the other
@@ -107,9 +118,9 @@ pub async fn collect_from(sources: &[Box<dyn CostSource>], from: i64, to: i64) -
     (views, lines)
 }
 
-/// read cost from every configured provider for [from, to)
-pub async fn collect_all(owner: &str, creds: &[providers::Cred], from: i64, to: i64) -> (Vec<SourceView>, Vec<CostLine>) {
-    collect_from(&provider_sources(owner, creds), from, to).await
+/// read cost from every configured provider and the workspace's own registered sources for [from, to)
+pub async fn collect_all(owner: &str, creds: &[providers::Cred], extra: &CostSources, from: i64, to: i64) -> (Vec<SourceView>, Vec<CostLine>) {
+    collect_from(&provider_sources(owner, creds, extra), from, to).await
 }
 
 /// cost lines to cost events, then the margin analysis again from the saved
@@ -197,41 +208,32 @@ pub fn make_report(
     }
 }
 
-/// metronome as a source: customers and billable metrics, read only
-pub async fn metronome_view(m: Option<&crate::metronome::Metronome>, snap: &Snapshot) -> SourceView {
+/// the usage billing source (metronome) in the report: how many customers it has,
+/// how many share an id with a stripe customer, and how many billable metrics
+pub async fn metronome_view(m: Option<&dyn UsageBilling>, snap: &Snapshot) -> SourceView {
     let mut v = SourceView { id: "metronome".into(), name: "Metronome".into(), ..Default::default() };
     let Some(m) = m else {
         v.state = "not_set".into();
         v.detail = "No key. Set METRONOME_API_KEY to read Metronome customers and billable metrics.".into();
         return v;
     };
-    let m = m.clone().read_only().why("Connect your data: Metronome customers and billable metrics");
-    let customers = m.get("/v1/customers?limit=100").await;
-    let metrics = m.get("/v1/billable-metrics?limit=100").await;
-    match (customers, metrics) {
-        (Ok(c), Ok(b)) => {
-            let cs = c["data"].as_array().cloned().unwrap_or_default();
+    match m.read().await {
+        Ok(acct) => {
+            let cs = &acct.customers;
             let ids: std::collections::BTreeSet<&str> = snap.customers.iter().map(|c| c.id.as_str()).collect();
-            let linked = cs
-                .iter()
-                .filter(|c| {
-                    let ext = c["external_id"].as_str().into_iter();
-                    let aliases = c["ingest_aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str());
-                    ext.chain(aliases).any(|a| ids.contains(a))
-                })
-                .count();
-            let more = if c["next_page"].is_string() { "+" } else { "" };
+            let linked = cs.iter().filter(|c| c.ids.iter().any(|a| ids.contains(a.as_str()))).count();
+            let more = if acct.more { "+" } else { "" };
             v.state = "connected".into();
             v.detail = format!(
                 "{}{more} {} ({linked} share an id with a Stripe customer), {} billable {}",
                 cs.len(),
                 if cs.len() == 1 { "customer" } else { "customers" },
-                b["data"].as_array().map(|a| a.len()).unwrap_or(0),
-                if b["data"].as_array().map(|a| a.len()) == Some(1) { "metric" } else { "metrics" }
+                acct.metrics,
+                if acct.metrics == 1 { "metric" } else { "metrics" }
             );
             v.attribution = vec!["customer alias".into()];
         }
-        (Err(e), _) | (_, Err(e)) => {
+        Err(e) => {
             let msg = format!("{e:#}");
             v.state = if msg.contains(" 401 ") || msg.contains(" 403 ") { "denied".into() } else { "error".into() };
             v.detail = crate::init::redact(&msg);
@@ -239,4 +241,135 @@ pub async fn metronome_view(m: Option<&crate::metronome::Metronome>, snap: &Snap
         }
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pricelab_core::connector::{BoxFuture, UsageAccount, UsageCustomer};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// a cost source pricelab does not ship: one line for one customer, no network
+    struct Fake(Provider);
+
+    impl CostSource for Fake {
+        fn id(&self) -> &str {
+            self.0.id()
+        }
+
+        fn collect(&self, _from: i64, _to: i64) -> BoxFuture<'_, (SourceView, Vec<CostLine>)> {
+            let p = self.0;
+            Box::pin(async move {
+                let view = SourceView { id: p.id().into(), name: p.name().into(), state: "connected".into(), cost_micros: 7_000, lines: 1, ..Default::default() };
+                let line = CostLine {
+                    provider: p,
+                    day: 10 * DAY,
+                    cost_micros: 7_000,
+                    model: "acme-1".into(),
+                    tokens: 0,
+                    requests: 1,
+                    dims: vec![Dim { kind: DimKind::User, id: "cus_A0000001".into(), name: String::new() }],
+                };
+                (view, vec![line])
+            })
+        }
+    }
+
+    fn snapshot() -> Snapshot {
+        serde_json::from_value(json!({
+            "account_id": "acct", "account_name": "test", "as_of": 30 * DAY, "synced_at": 0, "stripe_calls": 0, "took_ms": 0,
+            "meters": [], "windows": [{"start": 0, "end": 30 * DAY, "label": "w"}],
+            "customers": [{
+                "id": "cus_A0000001", "name": "Northwind", "email": "", "country": "", "plan": "", "plan_name": "",
+                "price_id": "", "seats": 1, "quantity": 1, "items": 1, "mrr_cents": 0, "currency": "usd",
+                "subscription_id": null, "subscription_item_id": null, "sub_status": "active", "period_end": 0,
+                "test_clock": null, "discount_coupon": null, "schedule_id": null, "months": [{"billed_cents": 0, "paid_cents": 0,
+                "failed": false, "invoices": [], "usage": {}, "cost_micros": 0, "cost_by_feature": {}, "cost_by_model": {}, "tokens": 0}]
+            }]
+        }))
+        .unwrap()
+    }
+
+    /// what the data sources screen and a scheduled run do for one workspace, with no provider keys
+    async fn read_sources(owner: &str, extra: &CostSources, db: &Db, snap: &mut Snapshot) -> Report {
+        let (from, to) = (0, 30 * DAY);
+        let (views, lines) = collect_all(owner, &[], extra, from, to).await;
+        let att = apply(db, snap, &lines, &views, &MappingCfg::default(), from, to, true).unwrap();
+        make_report(false, stripe_view(snap), SourceView::default(), views, &att, vec![], from, to, 0, None)
+    }
+
+    fn stored(db: &Db, source: &str) -> Vec<(String, i64)> {
+        let prefix = format!("src:{source}:");
+        db.costs_raw(0).unwrap().into_iter().filter(|e| e.id.starts_with(&prefix)).map(|e| (e.customer, e.cost_micros)).collect()
+    }
+
+    #[tokio::test]
+    async fn a_registered_cost_source_is_read_after_the_built_in_providers_and_its_cost_is_stored() {
+        let acme = Provider::register("acme_ai", "Acme AI").unwrap();
+        let mut mine = CostSources::default();
+        mine.register(Arc::new(Fake(acme)));
+        let db = Db::open(":memory:").unwrap();
+        let mut snap = snapshot();
+
+        let r = read_sources("ws_a", &mine, &db, &mut snap).await;
+
+        let ids: Vec<&str> = r.providers.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids, ["openai", "anthropic", "openrouter", "vercel_ai_gateway", "litellm", "bedrock", "vertex", "acme_ai"]);
+        assert_eq!(stored(&db, "acme_ai"), vec![("cus_A0000001".to_string(), 7_000)]);
+        assert_eq!(snap.customers[0].months[0].cost_micros, 7_000);
+    }
+
+    #[tokio::test]
+    async fn one_workspaces_registered_source_never_reaches_another_workspace() {
+        let acme = Provider::register("acme_ai", "Acme AI").unwrap();
+        let mut a_sources = CostSources::default();
+        a_sources.register(Arc::new(Fake(acme)));
+        // workspace b is built the way every workspace is, after a registered its source
+        let b_sources = workspace_sources("ws_b", &crate::config::Config::from_env().unwrap());
+        let (db_a, db_b) = (Db::open(":memory:").unwrap(), Db::open(":memory:").unwrap());
+        let (mut snap_a, mut snap_b) = (snapshot(), snapshot());
+
+        let report_a = read_sources("ws_a", &a_sources, &db_a, &mut snap_a).await;
+        let report_b = read_sources("ws_b", &b_sources, &db_b, &mut snap_b).await;
+
+        assert!(report_a.providers.iter().any(|v| v.id == "acme_ai"));
+        assert_eq!(stored(&db_a, "acme_ai").len(), 1);
+        assert!(report_b.providers.iter().all(|v| v.id != "acme_ai"), "workspace b's report lists workspace a's source");
+        assert!(stored(&db_b, "acme_ai").is_empty(), "workspace b stored workspace a's cost");
+        assert_eq!(snap_b.customers[0].months[0].cost_micros, 0);
+    }
+
+    /// a usage billing system that is not the metronome client
+    struct Usage;
+
+    impl UsageBilling for Usage {
+        fn id(&self) -> &str {
+            "usage"
+        }
+
+        fn name(&self) -> &str {
+            "Usage"
+        }
+
+        fn read(&self) -> BoxFuture<'_, Result<UsageAccount>> {
+            Box::pin(async {
+                Ok(UsageAccount {
+                    customers: vec![
+                        UsageCustomer { ids: vec!["ext_9".into(), "cus_A0000001".into()] },
+                        UsageCustomer { ids: vec!["ext_10".into()] },
+                    ],
+                    more: true,
+                    metrics: 1,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_usage_billing_report_reads_through_the_trait() {
+        let v = metronome_view(Some(&Usage), &snapshot()).await;
+        assert_eq!(v.state, "connected");
+        assert_eq!(v.detail, "2+ customers (1 share an id with a Stripe customer), 1 billable metric");
+    }
 }
