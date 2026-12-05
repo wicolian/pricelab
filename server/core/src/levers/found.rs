@@ -1,20 +1,22 @@
 //! money found: one number per workspace, with no dollar counted twice.
 //!
-//! every finding belongs to one cell: (customer, billing month, lever). per customer month:
+//! every finding belongs to one cell: a customer over the snapshot window (L1 judges the
+//! whole window, so the cell does too). per customer:
 //! 1. revenue leaks first (unbilled usage, discounts past term, unpaid cost): counted in full
-//! 2. the margin gap is worked out again on the corrected revenue (billed plus the revenue
-//!    leaks) and the remaining cost (cost minus what the unpaid lever already took), so an
-//!    expired discount that also makes a customer lose money counts in the discount lever
-//!    first and the margin lever only counts what is left
-//! 3. cost savings come out of the remaining cost and shrink the margin gap they close, so
-//!    margin plus saving in a cell is never more than the larger of the two
+//! 2. the L1 loss below zero is worked out again on the corrected revenue (billed plus the
+//!    revenue leaks) and the remaining cost (cost minus what the unpaid lever already took),
+//!    so an expired discount that also makes a customer lose money counts in the discount
+//!    lever first and L1 only counts what is left. L1 short of target is never counted
+//! 3. cost savings come out of the remaining cost and shrink the loss they close, so loss
+//!    plus saving for a customer is never more than the larger of the two
 //! 4. dismissed findings count nothing; recovered never exceeds what the finding counts
 //!
 //! "found" is the detector's estimate; "recovered" is what landed on a Stripe invoice (or the
-//! cost drop in AUDR records) after the action. the headline shows a monthly run rate: the
-//! trailing total over the snapshot's months, divided by the number of months.
+//! cost drop in AUDR records) after the action. the headline shows a monthly run rate: for
+//! each lever and customer, the trailing total divided by the snapshot's months, rounded down
+//! to the cent, then summed (the demo's `leak_per_month` rule).
 
-use super::{margin::gap_cents, Basis, Checked, Finding, Group, Lever, LeverError, Report, Status, MICROS_PER_CENT};
+use super::{margin::{loss_cents, ShortOfTarget}, Basis, Checked, Finding, Group, Lever, LeverError, Report, Status, MICROS_PER_CENT};
 use crate::engine::Cents;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -75,6 +77,9 @@ pub struct LeverLine {
     pub monthly_cents: Option<Cents>,
     pub trailing_cents: Option<Cents>,
     pub recovered_cents: Option<Cents>,
+    /// L1 only: dollars to the target margin, shown, never added to money found
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_of_target: Option<ShortOfTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,9 +108,9 @@ fn add(a: Cents, b: Cents) -> Result<Cents, LeverError> {
 /// amounts that overflow, or a bad target in a margin finding
 pub fn attribute(findings: &[Finding], marks: &BTreeMap<String, Mark>) -> Result<Vec<Counted>, LeverError> {
     let mark = |f: &Finding| marks.get(&f.id).copied().unwrap_or_default();
-    let mut cells: BTreeMap<(String, usize), Vec<&Finding>> = BTreeMap::new();
+    let mut cells: BTreeMap<&str, Vec<&Finding>> = BTreeMap::new();
     for f in findings {
-        cells.entry((f.customer.clone(), f.month)).or_default().push(f);
+        cells.entry(f.customer.as_str()).or_default().push(f);
     }
     let mut out = vec![];
     for cell in cells.values_mut() {
@@ -130,16 +135,15 @@ pub fn attribute(findings: &[Finding], marks: &BTreeMap<String, Mark>) -> Result
                 Lever::Margin | Lever::ModelSavings => {}
             }
         }
-        // 2. the margin gap on the corrected revenue and the remaining cost
+        // 2. the loss below zero on the corrected revenue and the remaining cost
         let margin = cell.iter().filter(live).find(|f| f.lever == Lever::Margin);
         let (mut gap, mut remaining_cost) = (0, Cents::MAX);
         if let Some(m) = margin {
             let billed = m.numbers["billed_cents"].as_i64().unwrap_or(0);
             let cost_micros = m.numbers["cost_micros"].as_i64().unwrap_or(0);
-            let target = m.numbers["target_bps"].as_u64().and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
             let cost_left = cost_micros.saturating_sub(unpaid_cost.saturating_mul(MICROS_PER_CENT)).max(0);
             remaining_cost = super::micros_to_cents(i128::from(cost_left))?;
-            gap = gap_cents(add(billed, revenue_fix)?, cost_left, target)?.unwrap_or(0).min(m.found_cents.max(0));
+            gap = loss_cents(add(billed, revenue_fix)?, cost_left)?.unwrap_or(0).min(m.found_cents.max(0));
         }
         // 3. cost savings out of the remaining cost; they shrink the gap they close
         let mut saved: Cents = 0;
@@ -172,20 +176,33 @@ pub fn attribute(findings: &[Finding], marks: &BTreeMap<String, Mark>) -> Result
     Ok(out)
 }
 
-fn monthly(trailing: Cents, months: usize) -> Cents {
-    let m = i128::try_from(months.max(1)).unwrap_or(1);
-    i64::try_from(super::div_half_up(i128::from(trailing), m)).unwrap_or(Cents::MAX)
+/// a month of a trailing total: divided by the months, rounded down to the cent
+fn per_month(trailing: Cents, months: usize) -> Cents {
+    let m = i64::try_from(months.max(1)).unwrap_or(1);
+    trailing.div_euclid(m)
 }
 
-fn line(st: &Status, counted: &[Counted], months: usize) -> LeverLine {
+/// the monthly number of some counted findings: per lever and customer, the trailing total
+/// divided by the months and rounded down, then summed
+fn monthly<'a>(counted: impl Iterator<Item = &'a Counted>, months: usize) -> Result<Cents, LeverError> {
+    let mut per: BTreeMap<(Lever, &str), Cents> = BTreeMap::new();
+    for c in counted {
+        let e = per.entry((c.lever, c.customer.as_str())).or_default();
+        *e = add(*e, c.counted_cents)?;
+    }
+    per.values().try_fold(0, |a, t| add(a, per_month(*t, months)))
+}
+
+fn line(st: &Status, counted: &[Counted], months: usize) -> Result<LeverLine, LeverError> {
     let mine: Vec<&Counted> = counted.iter().filter(|c| c.lever == st.lever && c.state != State::Dismissed).collect();
     let looked = matches!(st.checked, Checked::Found | Checked::Clean);
     let trailing: Cents = mine.iter().map(|c| c.counted_cents).sum();
+    let month = monthly(mine.iter().copied(), months)?;
     let recovered: Cents = mine.iter().map(|c| c.recovered_cents).sum();
     let mut customers: Vec<&str> = mine.iter().map(|c| c.customer.as_str()).collect();
     customers.sort_unstable();
     customers.dedup();
-    LeverLine {
+    Ok(LeverLine {
         lever: st.lever,
         code: st.lever.code().into(),
         name: st.lever.name().into(),
@@ -197,10 +214,11 @@ fn line(st: &Status, counted: &[Counted], months: usize) -> LeverLine {
         notes: st.notes.clone(),
         findings: mine.len(),
         customers: customers.len(),
-        monthly_cents: looked.then(|| monthly(trailing, months)),
+        monthly_cents: looked.then_some(month),
         trailing_cents: looked.then_some(trailing),
         recovered_cents: looked.then_some(recovered),
-    }
+        short_of_target: st.short_of_target,
+    })
 }
 
 /// the one number for a workspace, and a line per lever
@@ -213,11 +231,10 @@ pub fn money_found(report: &Report, marks: &BTreeMap<String, Mark>) -> Result<Mo
     let live: Vec<&Counted> = counted.iter().filter(|c| c.state != State::Dismissed).collect();
     let trailing = live.iter().try_fold(0, |a, c| add(a, c.counted_cents))?;
     let recovered = live.iter().try_fold(0, |a, c| add(a, c.recovered_cents))?;
-    let confirmed = live.iter().filter(|c| c.basis == Basis::Confirmed).try_fold(0, |a, c| add(a, c.counted_cents))?;
-    let levers: Vec<LeverLine> = report.statuses.iter().map(|s| line(s, &counted, months)).collect();
+    let levers: Vec<LeverLine> = report.statuses.iter().map(|s| line(s, &counted, months)).collect::<Result<_, _>>()?;
     let looked = levers.iter().any(|l| l.monthly_cents.is_some());
-    let month = monthly(trailing, months);
-    let confirmed_month = monthly(confirmed, months).min(month);
+    let month = monthly(live.iter().copied(), months)?;
+    let confirmed_month = monthly(live.iter().copied().filter(|c| c.basis == Basis::Confirmed), months)?.min(month);
     let not_looked: Vec<&str> = levers.iter().filter(|l| l.monthly_cents.is_none()).map(|l| l.code.as_str()).collect();
     let headline = if !looked {
         "pricelab has not checked anything yet: no lever has data. Each lever says what it needs.".to_string()

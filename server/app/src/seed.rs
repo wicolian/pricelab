@@ -527,6 +527,9 @@ pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress
     Ok(())
 }
 
+/// what every group adds to: ai cost events, and agent runs as AUDR records
+type Collected = (Arc<tokio::sync::Mutex<Vec<CostEvent>>>, Arc<tokio::sync::Mutex<Vec<crate::audr::AudrRec>>>);
+
 async fn seed_group(
     st: &Stripe,
     cat: &Catalog,
@@ -534,7 +537,7 @@ async fn seed_group(
     gi: usize,
     group: Vec<Profile>,
     start: i64,
-    (all_costs, all_runs): (Arc<tokio::sync::Mutex<Vec<CostEvent>>>, Arc<tokio::sync::Mutex<Vec<crate::audr::AudrRec>>>),
+    (all_costs, all_runs): Collected,
     say: Progress,
 ) -> Result<()> {
     let clock = st

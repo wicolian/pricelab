@@ -1,7 +1,7 @@
 //! the money found rules hold for any mix of findings: one dollar one lever, recovered never
 //! exceeds found, dismissed counts nothing, and the input order does not change the number.
 
-use pricelab_core::levers::{found, margin::gap_cents, Action, Basis, Finding, Lever};
+use pricelab_core::levers::{found, margin::loss_cents, Action, Basis, Finding, Lever};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -49,30 +49,32 @@ fn cell() -> impl Strategy<Value = Cell> {
 
 fn findings_of(cells: &[Cell]) -> Vec<Finding> {
     let mut out = vec![];
+    // one customer per cell: an L1 finding over the whole window (the loss below zero), and
+    // revenue, unpaid and saving findings spread over its three months
     for (i, c) in cells.iter().enumerate() {
-        let who = format!("cus_{}", i % 4);
-        let month = i / 4;
-        if let Some(gap) = gap_cents(c.billed, c.cost_micros, c.target).unwrap() {
-            out.push(finding(Lever::Margin, &who, month, 0, gap, serde_json::json!({"billed_cents": c.billed, "cost_micros": c.cost_micros, "target_bps": c.target})));
+        let who = format!("cus_{i}");
+        if loss_cents(c.billed, c.cost_micros).unwrap().is_some() || c.target > 0 {
+            let loss = loss_cents(c.billed, c.cost_micros).unwrap().unwrap_or(0);
+            out.push(finding(Lever::Margin, &who, 2, 0, loss, serde_json::json!({"billed_cents": c.billed, "cost_micros": c.cost_micros, "target_bps": c.target})));
         }
         for (n, r) in c.revenue.iter().enumerate() {
             let lever = if n % 2 == 0 { Lever::Discounts } else { Lever::Unbilled };
-            out.push(finding(lever, &who, month, n, *r, serde_json::json!({})));
+            out.push(finding(lever, &who, n % 3, n, *r, serde_json::json!({})));
         }
         if let Some(u) = c.unpaid {
-            out.push(finding(Lever::Unpaid, &who, month, 0, u, serde_json::json!({})));
+            out.push(finding(Lever::Unpaid, &who, 1, 0, u, serde_json::json!({})));
         }
         for (n, s) in c.savings.iter().enumerate() {
-            out.push(finding(Lever::ModelSavings, &who, month, n, *s, serde_json::json!({})));
+            out.push(finding(Lever::ModelSavings, &who, n % 3, n, *s, serde_json::json!({})));
         }
     }
     out
 }
 
-fn by_cell(counted: &[found::Counted]) -> BTreeMap<(String, usize), Vec<&found::Counted>> {
-    let mut m: BTreeMap<(String, usize), Vec<&found::Counted>> = BTreeMap::new();
+fn by_cell(counted: &[found::Counted]) -> BTreeMap<String, Vec<&found::Counted>> {
+    let mut m: BTreeMap<String, Vec<&found::Counted>> = BTreeMap::new();
     for c in counted {
-        m.entry((c.customer.clone(), c.month)).or_default().push(c);
+        m.entry(c.customer.clone()).or_default().push(c);
     }
     m
 }
@@ -90,7 +92,7 @@ proptest! {
             let m_found: i64 = cell.iter().filter(|c| c.lever == Lever::Margin).map(|c| c.found_cents).sum();
             let s_found: i64 = cell.iter().filter(|c| c.lever == Lever::ModelSavings).map(|c| c.found_cents).sum();
             let both: i64 = cell.iter().filter(|c| matches!(c.lever, Lever::Margin | Lever::ModelSavings)).map(|c| c.counted_cents).sum();
-            // margin and cost saving do not stack
+            // the loss and the cost saving do not stack
             prop_assert!(both <= m_found.max(s_found));
         }
     }
@@ -102,7 +104,7 @@ proptest! {
         let mut more = fs.clone();
         more.push(finding(Lever::Discounts, "cus_0", 0, 99, extra, serde_json::json!({})));
         let after = found::attribute(&more, &BTreeMap::new()).unwrap();
-        let margin = |v: &[found::Counted]| v.iter().filter(|c| c.lever == Lever::Margin && c.customer == "cus_0" && c.month == 0).map(|c| c.counted_cents).sum::<i64>();
+        let margin = |v: &[found::Counted]| v.iter().filter(|c| c.lever == Lever::Margin && c.customer == "cus_0").map(|c| c.counted_cents).sum::<i64>();
         prop_assert!(margin(&after) <= margin(&before));
     }
 

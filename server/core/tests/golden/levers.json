@@ -17,30 +17,6 @@
       "lever": "discounts"
     },
     {
-      "action": "replay",
-      "basis": "confirmed",
-      "explanation": "Varnow Labs was billed $99.00 in Sep and used $120.00 of AI, a margin of -21.2%. At your 67% target that is $87.33 short. It cost $21.00 more than it was billed.",
-      "found_cents": 8733,
-      "id": "margin:cus_varnow:1756684800",
-      "lever": "margin"
-    },
-    {
-      "action": "replay",
-      "basis": "confirmed",
-      "explanation": "Varnow Labs was billed $99.00 in Oct and used $120.00 of AI, a margin of -21.2%. At your 67% target that is $87.33 short. It cost $21.00 more than it was billed.",
-      "found_cents": 8733,
-      "id": "margin:cus_varnow:1759276800",
-      "lever": "margin"
-    },
-    {
-      "action": "replay",
-      "basis": "confirmed",
-      "explanation": "Varnow Labs was billed $99.00 in Nov and used $120.00 of AI, a margin of -21.2%. At your 67% target that is $87.33 short. It cost $21.00 more than it was billed.",
-      "found_cents": 8733,
-      "id": "margin:cus_varnow:1761868800",
-      "lever": "margin"
-    },
-    {
       "action": "harness_downgrade",
       "basis": "estimate",
       "explanation": "Moving the 100 agent_run runs of Varnow Labs in Sep from opus-x to astra-y ($0.50 a run, a model you already use for agent_run) would have saved about $70.00. Estimated from your own records (180 runs on astra-y); check quality before switching.",
@@ -73,6 +49,14 @@
       "lever": "discounts"
     },
     {
+      "action": "replay",
+      "basis": "confirmed",
+      "explanation": "Varnow Labs: billed $297.00, AI cost $360.00 in 90 days, margin -21.2%, mostly agent_run. It cost $63.00 more than it was billed: $21.00 a month lost. Reaching 67% takes $261.99 ($87.33 a month); that line is shown, not added to money found.",
+      "found_cents": 6300,
+      "id": "margin:cus_varnow:1756684800-1764460800",
+      "lever": "margin"
+    },
+    {
       "action": "remove_discount_at_renewal",
       "basis": "confirmed",
       "explanation": "The discount on Ostrick Systems (LAUNCH20) was agreed until 16 Oct 2025 (pricelab_term_end on the Stripe customer) and is still on. That is $19.80 a month by Stripe's invoice preview with and without the discount; $19.80 of it in Nov.",
@@ -97,6 +81,14 @@
       "lever": "unpaid"
     },
     {
+      "action": "replay",
+      "basis": "confirmed",
+      "explanation": "Delvane Cloud: billed $0.00, AI cost $6.00 in 90 days, mostly summary. It cost $6.00 more than it was billed: $2.00 a month lost. Reaching 67% takes $6.00 ($2.00 a month); that line is shown, not added to money found.",
+      "found_cents": 600,
+      "id": "margin:cus_delvane:1756684800-1764460800",
+      "lever": "margin"
+    },
+    {
       "action": "draft_invoice_item",
       "basis": "confirmed",
       "explanation": "Meter agent_run, Quellan Studio, 1 Sep 2025 to 30 Sep 2025: your records 60, Stripe meter 54, invoiced 54. Gap 6 units, $2.40 at $0.40 a unit, not billed. This is an observed discrepancy between the counts, not a list of duplicate events.",
@@ -111,34 +103,10 @@
       "found_cents": 240,
       "id": "unbilled:cus_quellan:1759276800:agent_run:1759276800",
       "lever": "unbilled"
-    },
-    {
-      "action": "replay",
-      "basis": "confirmed",
-      "explanation": "Delvane Cloud was billed $0.00 in Sep and used $2.00 of AI. At your 67% target that is $2.00 short. It cost $2.00 more than it was billed.",
-      "found_cents": 200,
-      "id": "margin:cus_delvane:1756684800",
-      "lever": "margin"
-    },
-    {
-      "action": "replay",
-      "basis": "confirmed",
-      "explanation": "Delvane Cloud was billed $0.00 in Oct and used $2.00 of AI. At your 67% target that is $2.00 short. It cost $2.00 more than it was billed.",
-      "found_cents": 200,
-      "id": "margin:cus_delvane:1759276800",
-      "lever": "margin"
-    },
-    {
-      "action": "replay",
-      "basis": "confirmed",
-      "explanation": "Delvane Cloud was billed $0.00 in Nov and used $2.00 of AI. At your 67% target that is $2.00 short. It cost $2.00 more than it was billed.",
-      "found_cents": 200,
-      "id": "margin:cus_delvane:1761868800",
-      "lever": "margin"
     }
   ],
   "money_found": {
-    "confirmed_monthly_cents": 3150,
+    "confirmed_monthly_cents": 1416,
     "counted": [
       {
         "basis": "estimate",
@@ -199,30 +167,8 @@
         "basis": "confirmed",
         "counted_cents": 0,
         "customer": "cus_delvane",
-        "found_cents": 200,
-        "id": "margin:cus_delvane:1756684800",
-        "lever": "margin",
-        "month": 0,
-        "recovered_cents": 0,
-        "state": "open"
-      },
-      {
-        "basis": "confirmed",
-        "counted_cents": 0,
-        "customer": "cus_delvane",
-        "found_cents": 200,
-        "id": "margin:cus_delvane:1759276800",
-        "lever": "margin",
-        "month": 1,
-        "recovered_cents": 0,
-        "state": "open"
-      },
-      {
-        "basis": "confirmed",
-        "counted_cents": 0,
-        "customer": "cus_delvane",
-        "found_cents": 200,
-        "id": "margin:cus_delvane:1761868800",
+        "found_cents": 600,
+        "id": "margin:cus_delvane:1756684800-1764460800",
         "lever": "margin",
         "month": 2,
         "recovered_cents": 0,
@@ -230,32 +176,10 @@
       },
       {
         "basis": "confirmed",
-        "counted_cents": 1733,
+        "counted_cents": 0,
         "customer": "cus_varnow",
-        "found_cents": 8733,
-        "id": "margin:cus_varnow:1756684800",
-        "lever": "margin",
-        "month": 0,
-        "recovered_cents": 0,
-        "state": "open"
-      },
-      {
-        "basis": "confirmed",
-        "counted_cents": 1733,
-        "customer": "cus_varnow",
-        "found_cents": 8733,
-        "id": "margin:cus_varnow:1759276800",
-        "lever": "margin",
-        "month": 1,
-        "recovered_cents": 0,
-        "state": "open"
-      },
-      {
-        "basis": "confirmed",
-        "counted_cents": 1733,
-        "customer": "cus_varnow",
-        "found_cents": 8733,
-        "id": "margin:cus_varnow:1761868800",
+        "found_cents": 6300,
+        "id": "margin:cus_varnow:1756684800-1764460800",
         "lever": "margin",
         "month": 2,
         "recovered_cents": 0,
@@ -329,7 +253,7 @@
       }
     ],
     "estimate_monthly_cents": 22555,
-    "headline": "pricelab found $257.05 a month. $0.00 recovered so far.",
+    "headline": "pricelab found $239.71 a month. $0.00 recovered so far.",
     "levers": [
       {
         "checked": "found",
@@ -356,7 +280,7 @@
         "flag": "lever_discounts",
         "group": "revenue",
         "lever": "discounts",
-        "monthly_cents": 16546,
+        "monthly_cents": 16545,
         "name": "Discounts, coupons and trials past their term",
         "notes": [],
         "reason": "5 customer months found",
@@ -372,7 +296,7 @@
         "flag": "lever_unpaid",
         "group": "revenue",
         "lever": "unpaid",
-        "monthly_cents": 267,
+        "monthly_cents": 266,
         "name": "Unpaid customers still using AI",
         "notes": [],
         "reason": "1 customer month found",
@@ -383,17 +307,24 @@
         "checked": "found",
         "code": "L1",
         "customers": 2,
-        "findings": 6,
+        "findings": 2,
         "fix": null,
         "flag": "lever_margin",
         "group": "margin",
         "lever": "margin",
-        "monthly_cents": 1733,
+        "monthly_cents": 0,
         "name": "Customers below target margin",
-        "notes": [],
-        "reason": "6 customer months found",
+        "notes": [
+          "2 customers lose money. 2 customers are below your 67% target: $89.33 a month to reach it, shown, not added to money found"
+        ],
+        "reason": "2 customers below target, 2 of them losing money",
         "recovered_cents": 0,
-        "trailing_cents": 5199
+        "short_of_target": {
+          "customers": 2,
+          "monthly_cents": 8933,
+          "trailing_cents": 26799
+        },
+        "trailing_cents": 0
       },
       {
         "checked": "found",
@@ -412,9 +343,9 @@
         "trailing_cents": 21000
       }
     ],
-    "monthly_cents": 25705,
+    "monthly_cents": 23971,
     "months": 3,
     "recovered_cents": 0,
-    "trailing_cents": 77116
+    "trailing_cents": 71917
   }
 }

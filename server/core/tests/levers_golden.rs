@@ -33,12 +33,15 @@ fn sorted(mut v: Vec<(String, i64)>) -> Vec<(String, i64)> {
 fn every_lever_finds_its_leak_to_the_cent() {
     let (report, money) = run(&Settings::all_on(67.0, true));
 
-    // L1: Varnow billed $99, cost 100 x $1.20 = $120 a month. 120 - 0.33 x 99 = $87.33.
-    // Delvane is trialing: billed $0, cost 40 x $0.05 = $2.00 a month, all of it short.
+    // L1, over the 90 days: Varnow billed 3 x $99 = $297, cost 3 x 100 x $1.20 = $360: a loss
+    // of $63.00. Delvane is trialing: billed $0, cost 3 x 40 x $0.05 = $6.00, all of it lost.
     let margin: Vec<_> = report.findings.iter().filter(|f| f.lever == Lever::Margin).map(|f| (f.customer.as_str(), f.found_cents)).collect();
-    assert_eq!(margin.iter().filter(|(c, _)| *c == "cus_varnow").map(|(_, v)| *v).collect::<Vec<_>>(), vec![8_733; 3]);
-    assert_eq!(margin.iter().filter(|(c, _)| *c == "cus_delvane").map(|(_, v)| *v).collect::<Vec<_>>(), vec![200; 3]);
-    assert_eq!(margin.len(), 6);
+    assert_eq!(margin, vec![("cus_varnow", 6_300), ("cus_delvane", 600)]);
+    // short of target, shown only: Varnow 360 - 0.33 x 297 = $261.99, Delvane $6.00:
+    // $267.99 over 2 customers, $89.33 a month (rounded down)
+    let l1 = report.statuses.iter().find(|s| s.lever == Lever::Margin).unwrap();
+    let short = l1.short_of_target.unwrap();
+    assert_eq!((short.trailing_cents, short.monthly_cents, short.customers), (26_799, 8_933, 2));
 
     // L4: Quellan recorded 60 runs, the meter and the invoice show 54, in Sep and Oct (the two
     // invoiced periods). 6 x $0.40 = $2.40 each, confirmed (records and an invoice line).
@@ -64,27 +67,28 @@ fn every_lever_finds_its_leak_to_the_cent() {
         assert_eq!(s.checked, Checked::Found, "{:?} should have found its leak: {}", s.lever, s.reason);
     }
 
-    // money found, one dollar one lever, per customer month:
-    // Varnow: gap $87.33, saving $70.00 closes part of it: margin counts $17.33, saving $70.00
-    // Delvane: the trial's $200 (or $66.67) of revenue covers the $2.00 gap: margin counts $0
-    // trailing = 3 x 17.33 + 3 x 70 + 2 x 2.40 + 9.90 + 19.80 + 66.67 + 2 x 200 + 8.00 = $771.16
-    assert_eq!(money.trailing_cents, Some(77_116));
+    // money found, one dollar one lever, per customer over the window:
+    // Varnow: loss $63.00, the $210.00 model saving closes all of it: L1 counts $0, L12 $210
+    // Delvane: the trial's $466.67 of revenue covers the $6.00 loss: L1 counts $0
+    // trailing = 210 + 2 x 2.40 + 9.90 + 19.80 + 66.67 + 2 x 200 + 8.00 = $719.17
+    assert_eq!(money.trailing_cents, Some(71_917));
     assert_eq!(money.months, 3);
-    // $771.16 / 3 = $257.0533 a month
-    assert_eq!(money.monthly_cents, Some(25_705));
+    // a month, per lever and customer, rounded down: Quellan 480/3 = 160, Ostrick 2,970/3 =
+    // 990, Delvane 46,667/3 = 15,555, Morrow 800/3 = 266, Varnow 21,000/3 = 7,000: $239.71
+    assert_eq!(money.monthly_cents, Some(23_971));
     assert_eq!(money.recovered_cents, 0);
-    assert_eq!(money.headline, "pricelab found $257.05 a month. $0.00 recovered so far.");
+    assert_eq!(money.headline, "pricelab found $239.71 a month. $0.00 recovered so far.");
     let line = |l: Lever| money.levers.iter().find(|x| x.lever == l).unwrap();
-    assert_eq!(line(Lever::Margin).trailing_cents, Some(5_199));
+    assert_eq!(line(Lever::Margin).trailing_cents, Some(0));
+    assert_eq!(line(Lever::Margin).short_of_target.map(|s| s.monthly_cents), Some(8_933));
     assert_eq!(line(Lever::ModelSavings).trailing_cents, Some(21_000));
     assert_eq!(line(Lever::Discounts).trailing_cents, Some(49_637));
     assert_eq!(line(Lever::Unbilled).trailing_cents, Some(480));
     assert_eq!(line(Lever::Unpaid).trailing_cents, Some(800));
-    // confirmed: the two invoiced gaps ($4.80), Ostrick's Stripe previewed months ($29.70),
-    // Morrow's cost from exact records ($8.00), Varnow's margin on exact records ($51.99):
-    // $94.49 / 3 = $31.50 a month; the rest is estimate
-    assert_eq!(money.confirmed_monthly_cents, 3_150);
-    assert_eq!(money.confirmed_monthly_cents + money.estimate_monthly_cents, 25_705);
+    // confirmed: the invoiced gaps (160 a month), Ostrick's Stripe previewed months (990),
+    // Morrow's cost from exact records (266): $14.16 a month; the rest is estimate
+    assert_eq!(money.confirmed_monthly_cents, 1_416);
+    assert_eq!(money.confirmed_monthly_cents + money.estimate_monthly_cents, 23_971);
 
     golden(&report, &money);
 }
@@ -139,8 +143,8 @@ fn a_switched_off_lever_is_off_not_clean() {
     let line = money.levers.iter().find(|l| l.lever == Lever::Discounts).unwrap();
     assert_eq!(line.checked, Checked::Off);
     assert_eq!(line.monthly_cents, None);
-    // without the trial's revenue, Delvane's $2.00 margin gap now counts: 3 x $2.00 more
-    assert_eq!(money.levers.iter().find(|l| l.lever == Lever::Margin).unwrap().trailing_cents, Some(5_199 + 600));
+    // without the trial's revenue, Delvane's $6.00 loss now counts in L1
+    assert_eq!(money.levers.iter().find(|l| l.lever == Lever::Margin).unwrap().trailing_cents, Some(600));
 }
 
 #[test]
@@ -154,7 +158,31 @@ fn a_dismissed_finding_counts_nothing_and_recovered_never_exceeds_found() {
         (mor.id.clone(), found::Mark { state: found::State::Recovered, recovered_cents: 5_000 }),
     ]);
     let money = found::money_found(&report, &marks).unwrap();
-    assert_eq!(money.trailing_cents, Some(77_116 - 1_980));
+    assert_eq!(money.trailing_cents, Some(71_917 - 1_980));
     assert_eq!(money.recovered_cents, 800);
-    assert_eq!(money.headline, "pricelab found $250.45 a month. $8.00 recovered so far.");
+    // Ostrick's discount line drops to 990 / 3 = 330 a month: $233.11
+    assert_eq!(money.headline, "pricelab found $233.11 a month. $8.00 recovered so far.");
+}
+
+#[test]
+fn the_demo_loss_is_2217_14_a_month_and_short_of_target_is_shown_not_counted() {
+    // the public demo's seven losing customers. each loss divided by 3, rounded down:
+    // 1,834.49 + 96.48 + 94.55 + 94.31 + 39.95 + 38.99 + 18.37 = $2,217.14 a month, the demo's
+    // `leak_per_month` (the 90 day total $6,651.48 divided by 3 without per customer rounding
+    // would be $2,217.16)
+    let snap = levers::fixtures::demo_losers();
+    let out = levers::margin::detect(&snap, &Settings::all_on(67.0, false)).unwrap();
+    let losses: Vec<i64> = out.findings.iter().map(|f| f.found_cents).collect();
+    assert_eq!(losses, vec![550_349, 28_945, 28_367, 28_293, 11_985, 11_697, 5_512]);
+    let report = levers::Report { as_of: snap.as_of, windows: snap.windows.clone(), target_bps: 6_700, findings: out.findings, statuses: vec![out.status], over_billed: vec![] };
+    let money = found::money_found(&report, &BTreeMap::new()).unwrap();
+    assert_eq!(money.trailing_cents, Some(665_148));
+    assert_eq!(money.monthly_cents, Some(221_714));
+    assert_eq!(money.headline, "pricelab found $2,217.14 a month. $0.00 recovered so far.");
+    // split cost on the demo: every dollar is an estimate
+    assert_eq!(money.estimate_monthly_cents, 221_714);
+    // short of target for these seven at 67%: cost - 0.33 x billed, summed: $15,214.08,
+    // $5,071.36 a month. shown under L1, not in the headline
+    let short = money.levers[0].short_of_target.unwrap();
+    assert_eq!((short.trailing_cents, short.monthly_cents, short.customers), (1_521_408, 507_136, 7));
 }
