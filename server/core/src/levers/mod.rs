@@ -328,7 +328,9 @@ pub struct MeterDay {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeterRule {
     pub event_name: String,
-    /// sum, count or last
+    /// how events add up, compared with records only when one event is one unit: `count`, or
+    /// `sum` when the source knows each event carries 1. `sum_value` (a sum of a value per event,
+    /// as Stripe sum meters are) and `last` are not compared
     pub formula: String,
     /// a flat per unit price for this meter on the customer's plan, if there is one
     #[serde(default)]
