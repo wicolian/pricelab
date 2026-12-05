@@ -184,7 +184,7 @@ async fn a_challenge_with_a_different_body_and_header_is_refused() {
 fn sandbox_price() -> Value {
     json!({
         "feature":"app_events", "unit":"one app_events meter event", "price_cents":6,
-        "expected_cost_micros":20001, "target_margin_bps":6000, "customer":null, "currency":"usd"
+        "expected_cost_micros":20_001, "target_margin_bps":6000, "customer":null, "currency":"usd"
     })
 }
 

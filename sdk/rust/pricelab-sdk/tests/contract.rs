@@ -70,7 +70,7 @@ fn payment_wire_models_match_the_served_openapi_operations() {
     let customer = "cus_fixture";
     let quote_request = QuoteRequest {
         feature: "unit".into(),
-        expected_cost_micros: 10001,
+        expected_cost_micros: 10_001,
         customer: Some(customer.into()),
     };
     assert_schema(
@@ -92,14 +92,14 @@ fn payment_wire_models_match_the_served_openapi_operations() {
     );
 
     let price = json!({"feature":"unit", "unit":"one call", "price_cents":4,
-        "expected_cost_micros":10001, "target_margin_bps":7000, "customer":customer, "currency":"usd"});
+        "expected_cost_micros":10_001, "target_margin_bps":7000, "customer":customer, "currency":"usd"});
     let quote: Quote = serde_json::from_value(json!({"id":"pq_fixture", "expires_at":"2026-12-05T12:00:00Z",
         "mode":"simulation", "price":price, "x402":{}, "payment_required":"header", "mpp":{}, "www_authenticate":"header"})).unwrap();
     assert_schema(&spec, response(q), &serde_json::to_value(quote).unwrap());
 
     let receipt: PaidReceipt = serde_json::from_value(
         json!({"quote_id":"pq_fixture", "payment_reference":"test_fixture",
-        "recorded_at":1796472000, "mode":"simulation", "price":price}),
+        "recorded_at":1_796_472_000, "mode":"simulation", "price":price}),
     )
     .unwrap();
     assert_schema(&spec, response(p), &serde_json::to_value(receipt).unwrap());
