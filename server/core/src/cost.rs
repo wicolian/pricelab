@@ -40,12 +40,22 @@ pub struct CostRow {
 
 /// a store of cost events. the server's database implements it; anything that
 /// can answer these three calls (a file, a test's vec) can stand in for it.
+/// The workspace selects one spend feed for each billing source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpendFeed {
+    Collector,
+    Audr,
+}
+
 pub trait CostStore {
     fn insert_costs(&self, events: &[CostEvent]) -> anyhow::Result<usize>;
     /// cost rows per customer, feature and model with ts in [from, to)
     fn costs_between(&self, from: i64, to: i64) -> anyhow::Result<Vec<CostRow>>;
     /// replace one provider's rows for [from, to) with these events
     fn replace_source_costs(&self, provider: &str, from: i64, to: i64, events: &[CostEvent]) -> anyhow::Result<usize>;
+    /// which feed supplies each billing source's spend in margin
+    fn cost_sources(&self) -> anyhow::Result<BTreeMap<String, SpendFeed>>;
 }
 
 /// puts the ai cost on each customer month: reported cost rows first (one list

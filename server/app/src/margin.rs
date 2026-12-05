@@ -10,5 +10,7 @@ pub use pricelab_core::margin::*;
 pub fn analyse(snap: &Snapshot, store: &impl CostStore) -> Result<Analysis> {
     let (from, to) = week_range(snap);
     let week = store.costs_between(from, to)?;
-    Ok(pricelab_core::margin::analyse(snap, &week, chrono::Utc::now().timestamp()))
+    let mut analysis = pricelab_core::margin::analyse(snap, &week, chrono::Utc::now().timestamp());
+    analysis.cost_sources = store.cost_sources()?;
+    Ok(analysis)
 }
