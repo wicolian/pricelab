@@ -261,7 +261,8 @@ class Client:
             pass  # a broken logger must not break the app either
 
     def _request(self, route: str, body: bytes, content_type: str, timeout: float) -> tuple[int, bytes]:
-        headers = {"content-type": content_type}
+        # urllib's own user agent is refused by some firewalls (the live demo answers 403 to it)
+        headers = {"content-type": content_type, "user-agent": f"{SDK_NAME}-python/{SDK_VERSION}"}
         if self._o.key:
             headers["authorization"] = f"Bearer {self._o.key}"
         req = urllib.request.Request(endpoint(self.url or "", route), data=body, headers=headers, method="POST")

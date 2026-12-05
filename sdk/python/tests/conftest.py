@@ -32,6 +32,7 @@ class FakeSink(_Server):
     def __init__(self) -> None:
         self.records: list[dict[str, Any]] = []
         self.auths: list[str | None] = []
+        self.agents: list[str | None] = []
         self.posts = 0
         self.audr_status: Callable[[], int] = lambda: 200
         self.check_status = 200
@@ -47,6 +48,7 @@ class FakeSink(_Server):
             def do_POST(self) -> None:
                 text = self.rfile.read(int(self.headers.get("content-length", 0))).decode()
                 outer.auths.append(self.headers.get("authorization"))
+                outer.agents.append(self.headers.get("user-agent"))
                 if self.path == "/api/harness/check":
                     ask = json.loads(text)
                     outer.check_asks.append(ask)

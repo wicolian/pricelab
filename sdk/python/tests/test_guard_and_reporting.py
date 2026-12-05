@@ -51,6 +51,12 @@ def test_the_api_key_goes_as_a_bearer_token_and_a_pl_test_key_reports_as_test(si
     assert sink.records[-1]["attribution"]["environment"] == "test"
 
 
+def test_requests_name_the_sdk_because_urllibs_own_user_agent_is_refused_by_some_firewalls(pl: Client, sink: FakeSink) -> None:
+    pl.report_cost("cus_ua", "m", usage={"input_tokens": 1})
+    pl.flush()
+    assert sink.agents == ["pricelab-python/0.1.0"]
+
+
 def test_guard_allow_keeps_the_model_downgrade_calls_the_cheaper_one_cap_raises_before_the_provider_is_called(sink: FakeSink, provider: FakeProvider, warnings: list[str]) -> None:
     pl = Client(sink.url, check=True, check_cache=0, warn=warnings.append, retry_base=0.005)
     client = pl.wrap(make_client(provider))

@@ -32,7 +32,7 @@ Without `PRICELAB_URL` the sdk does nothing and logs one line.
 
 ### What works against the public demo today
 
-The public demo (https://pricelab.kelashik.workers.dev) runs `main`, which does not have the AUDR intake or the guard yet (they ship in the pull request that adds `/api/audr` and `/api/harness/check`). Against the demo the sdk gets a refusal (a 405 or a 403), the call goes ahead, and you see one warning. To send records, run a server from the branch that has the routes:
+The public demo (https://pricelab.kelashik.workers.dev) runs `main`, which does not have the AUDR intake or the guard yet (they ship in the pull request that adds `/api/audr` and `/api/harness/check`). Against the demo the sdk gets a refusal (a 405 today), the call goes ahead, and you see one warning. To send records, run a server from the branch that has the routes:
 
 ```
 cd server && cargo run -- serve            # needs STRIPE_SECRET_KEY, a sandbox key, in .env
