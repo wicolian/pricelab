@@ -206,3 +206,19 @@ async fn on_postgres_the_owner_writes_a_viewer_cannot_and_members_stay_in_their_
     assert!(crate::platform::audit::verify(&rows).is_ok());
     assert_eq!(rows.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(), vec!["flag.changed", "member.invited"]);
 }
+
+/// an api key has scopes, never a role: on a browser route it is refused, it does not
+/// fall back to the cookie's session or the server's own workspace
+#[tokio::test]
+async fn an_api_key_is_refused_on_browser_routes_instead_of_acting_as_the_session() {
+    let fx = Fx::start(Opts::default()).await;
+    let key = super::key_tests::fixture::mint(&fx, Some(fx.cookie()), None).await;
+    for (method, path) in [(reqwest::Method::GET, "/api/flags"), (reqwest::Method::PUT, "/api/flags/embed"), (reqwest::Method::GET, "/api/members")] {
+        let (status, body) = call(&fx, method.clone(), path, Some(&key), Some(fx.cookie()), json!({"on": true})).await;
+        assert_eq!((status, body["code"].clone()), (Http::FORBIDDEN, json!("key_not_allowed")), "{method} {path} with a key and a cookie");
+        let (status, _) = call(&fx, method.clone(), path, Some(&key), None, json!({"on": true})).await;
+        assert_eq!(status, Http::FORBIDDEN, "{method} {path} with a key and no cookie");
+    }
+    assert!(!fx.app.gov.flag_on(crate::platform::flags::Flag::Embed, &fx.b.id).await);
+    assert!(!fx.app.gov.flag_on(crate::platform::flags::Flag::Embed, DEFAULT_WS).await);
+}
