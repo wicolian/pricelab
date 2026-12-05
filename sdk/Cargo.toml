@@ -1,0 +1,25 @@
+# Offline SDK bindings. The HTTP Rust SDK keeps its own workspace in rust/.
+[workspace]
+resolver = "3"
+members = ["bindings", "node", "wasm", "python/native"]
+exclude = ["rust"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+pricelab-core = { path = "../server/core" }
+pricelab-offline = { path = "bindings" }
+chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

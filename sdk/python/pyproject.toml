@@ -41,6 +41,12 @@ packages = ["src/pricelab"]
 [tool.hatch.build.targets.sdist]
 include = ["src/pricelab", "tests", "README.md", "LICENSE", "pyproject.toml"]
 
+[tool.maturin]
+manifest-path = "native/Cargo.toml"
+python-source = "src"
+module-name = "pricelab._native"
+bindings = "pyo3"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

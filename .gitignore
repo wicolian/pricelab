@@ -19,3 +19,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .mypy_cache/
+sdk/target/
+sdk/node/node_modules/
+sdk/node/dist/
+sdk/wasm/pkg/
+sdk/python/src/pricelab/_native*.so
+sdk/python/src/pricelab/_native*.pyd

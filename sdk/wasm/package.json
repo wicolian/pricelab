@@ -1,0 +1,12 @@
+{
+  "name": "@pricelab/sdk-wasm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "pkg/pricelab_wasm.js",
+  "types": "pkg/pricelab_wasm.d.ts",
+  "files": ["pkg"],
+  "scripts": {
+    "build": "sh build.sh"
+  }
+}

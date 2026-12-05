@@ -1,0 +1,18 @@
+[package]
+name = "pricelab-offline"
+description = "JSON boundary for pricelab's offline SDK bindings"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+
+[dependencies]
+chrono.workspace = true
+pricelab-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

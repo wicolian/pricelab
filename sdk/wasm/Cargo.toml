@@ -1,0 +1,18 @@
+[package]
+name = "pricelab-wasm"
+description = "WebAssembly bindings for pricelab's offline pricing engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+pricelab-offline.workspace = true
+wasm-bindgen = "=0.2.127"
+
+[lints]
+workspace = true

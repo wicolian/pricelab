@@ -1,0 +1,16 @@
+{
+  "name": "@pricelab/sdk-node",
+  "version": "0.1.0",
+  "private": true,
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "napi": {
+    "binaryName": "pricelab",
+    "targets": ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+  },
+  "scripts": {
+    "build": "pnpm dlx --package=@napi-rs/cli@3.11.1 napi build --platform --output-dir dist -- --locked"
+  }
+}
