@@ -65,6 +65,44 @@ pub struct Billing {
     pub fixed_fees: Timing,
     #[serde(default)]
     pub rounding: Rounding,
+    /// how a usage charge is billed when its price changes mid-period, as Stripe's
+    /// `proration_behavior` on the price change. absent: pricelab's own rule 9 (a `last` gauge
+    /// bills its final count at the period-end price), which is not Stripe's default
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proration: Option<Proration>,
+}
+
+/// what Stripe does with metered usage when a price changes mid-period (a price swap or a
+/// schedule phase). it changes only usage charges: fixed fees stay prorated by days.
+/// sources: <https://docs.stripe.com/billing/subscriptions/usage-based/manage-billing-setup.md>
+/// ("Update prices mid-cycle") and <https://docs.stripe.com/api/subscriptions/update.md>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proration {
+    /// Stripe's default, flexible billing mode: usage before the change is billed at the old
+    /// price, usage after it at the new one. a `last` gauge bills each price segment's last
+    /// value reported inside that segment, at that segment's price, and 0 for a segment with
+    /// no value (nothing is carried forward). `always_invoice` bills the same amounts
+    CreateProrations,
+    /// Stripe's `none`, and every price change on classic billing mode: usage before the
+    /// last change in the period is not billed; only usage after it, at the new price
+    #[serde(rename = "none")]
+    NewPriceOnly,
+}
+
+impl Proration {
+    /// the behaviour of a real Stripe price change: `proration_behavior` of the update or
+    /// schedule phase, and the subscription's `billing_mode.type`. classic billing ignores
+    /// usage before the change whatever the behaviour; a missing behaviour is Stripe's
+    /// default `create_prorations`, and a missing mode is flexible (the default since API
+    /// version 2025-09-30.clover)
+    #[must_use]
+    pub fn from_stripe(proration_behavior: Option<&str>, billing_mode: Option<&str>) -> Self {
+        match (billing_mode, proration_behavior) {
+            (Some("classic"), _) | (_, Some("none")) => Proration::NewPriceOnly,
+            _ => Proration::CreateProrations,
+        }
+    }
 }
 
 fn one() -> u32 {

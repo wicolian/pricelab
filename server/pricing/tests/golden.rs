@@ -48,3 +48,32 @@ fn a_golden_contract_reads_back_into_the_same_contract() {
         assert_eq!(back, c);
     }
 }
+
+#[test]
+fn every_stripe_gauge_case_matches_its_golden_file() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let update = std::env::var_os("PRICELAB_UPDATE_GOLDEN").is_some();
+    let mut changed = vec![];
+    for (c, usage, to) in fixtures::stripe_gauge_cases() {
+        let doc = serde_json::json!({
+            "contract": c,
+            "usage": usage,
+            "billed_through": to,
+            "statement": statement(&c, &usage, to).unwrap(),
+            "words": explain(&c, &usage, to).unwrap(),
+        });
+        let got = serde_json::to_string_pretty(&doc).unwrap() + "\n";
+        let path = dir.join(format!("{}.json", c.id));
+        if update {
+            std::fs::write(&path, &got).unwrap();
+            continue;
+        }
+        if std::fs::read_to_string(&path).unwrap_or_default() != got {
+            changed.push(path.display().to_string());
+        }
+    }
+    assert!(
+        changed.is_empty(),
+        "golden files differ (rerun with PRICELAB_UPDATE_GOLDEN=1 only for an intended change): {changed:?}"
+    );
+}

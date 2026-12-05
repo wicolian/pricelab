@@ -20,18 +20,34 @@
 //!    discount comes off the exact amount, not the rate.
 //! 8. with fixed fees in advance, the last period's usage is billed on the day it ends, also
 //!    when the contract runs on past `to` (when it bills something).
-//! 9. a gauge bills one count per period at one price, across the period's parts: a `last`
-//!    gauge bills its final count at the price in effect at the period end; a `max` gauge bills
-//!    its max at the price of the part where the max was reached (the earliest part if tied).
-//!    the allowance and prepaid credits come off that count first, so a falling gauge never
-//!    bills a line below zero.
+//! 9. a gauge across a price change follows the contract's `billing.proration`, Stripe's
+//!    `proration_behavior` on that change:
+//!    - absent (pricelab's own rule, kept for contracts written before the field): a gauge
+//!      bills one count per period at one price. a `last` gauge bills its final count at the
+//!      price in effect at the period end; a `max` gauge bills its max at the price of the
+//!      part where the max was reached (the earliest part if tied). the allowance and prepaid
+//!      credits come off that count first, so a falling gauge never bills a line below zero.
+//!    - `create_prorations` (Stripe's default, flexible billing mode): the period is cut where
+//!      the charge's price changes. each price segment of a `last` gauge bills the last value
+//!      reported inside it, at its own price, priced alone (its own tiers, the whole period
+//!      allowance off its own count). a segment with no value bills 0: nothing is carried
+//!      forward. so a gauge re-reported after a change bills in both segments.
+//!    - `none` (Stripe's `none`, and classic billing mode): only usage after the period's last
+//!      price change is billed, at the new price. for a `last` gauge, the last value reported
+//!      after that change, 0 when there is none. counters (`sum`) lose the usage before it too.
+//!    - `max` is a legacy Stripe shape (Billing Meters offer sum, count and last only): it
+//!      keeps the absent rule whatever `proration` says.
+//!    - a part with no price change (a contract-year cut at the same price) is not a segment.
+//!    - sources: <https://docs.stripe.com/billing/subscriptions/usage-based/manage-billing-setup.md>
+//!      ("Update prices mid-cycle"), <https://docs.stripe.com/billing/subscriptions/usage-based/meters/configure.md>,
+//!      and a Stripe sandbox run of a `last` meter across a price swap (5 dec 2026).
 
-use crate::contract::{Billing, Contract, Counts, Timing};
+use crate::contract::{Billing, Contract, Counts, Proration, Timing};
 use crate::error::Error;
 use crate::explain::price_words;
 use crate::money::{
-    Cents, MICRO, Qty, Rounding, add, exact_cents, fmt_cents, fmt_qty, share, share_kept, sum,
-    to_cents_kept,
+    Cents, Keep, MICRO, Qty, Rounding, add, exact_cents, fmt_cents, fmt_qty, share, share_kept,
+    sum, to_cents_kept,
 };
 use crate::price::{AllowancePer, Charge, Plan, Price};
 use crate::unit::{Ledger, OverTime, Source, Usage};
@@ -233,6 +249,7 @@ pub fn price_window(
             anchor: crate::contract::Anchor::Anniversary,
             fixed_fees: Timing::Arrears,
             rounding,
+            proration: None,
         },
         overrides: vec![],
         commit: None,
@@ -736,22 +753,50 @@ fn usage_lines(
     } else {
         vec![None]
     };
+    let mode = con.billing.proration;
+    // rule 9: with a proration set, a `last` gauge is billed per price segment, each alone
+    let alone = mode.is_some() && unit.over_time == OverTime::Last;
+    let runs = price_runs(con, &ch.id, segs, band_rate)?;
+    let segs: &[(NaiveDate, NaiveDate)] = if alone { &runs } else { segs };
+    // with `none`, only usage after the period's last price change is billed
+    let billed_from = match (mode, unit.over_time) {
+        (Some(Proration::NewPriceOnly), OverTime::Sum | OverTime::Last) => {
+            runs.last().map_or(per.cs, |r| r.0)
+        }
+        _ => per.cs,
+    };
     let mut out = vec![];
     for group in groups {
         let gt = group.as_deref();
-        // each part's units: the period's running total at the part's end, less the total before it
         let mut qs = Vec::with_capacity(segs.len());
-        let mut before = Qty(0);
-        for (_, b) in segs {
-            let cum = ledger.qty(unit, gt, per.cs, *b)?;
-            qs.push(Qty(cum.0.checked_sub(before.0).ok_or(Error::Overflow)?));
-            before = cum;
+        if alone {
+            // each segment's own last value; none reported in it is 0 (no carry-forward)
+            for (a, b) in segs {
+                qs.push(ledger.qty(unit, gt, *a, *b)?);
+            }
+        } else {
+            // each part's units: the period's running total at the part's end, less the total before it
+            let mut before = Qty(0);
+            for (_, b) in segs {
+                let cum = ledger.qty(unit, gt, per.cs, *b)?;
+                qs.push(Qty(cum.0.checked_sub(before.0).ok_or(Error::Overflow)?));
+                before = cum;
+            }
         }
-        // rule 9: a gauge bills one count per period at one price. `last` bills the period's final
-        // count at the price in effect at the period end; `max` bills the period's max at the
-        // price of the part where it was reached (the earliest part when tied). the allowance and
-        // prepaid credits below then come off that one count, so a falling gauge never bills below zero
-        if qs.len() > 1 && matches!(unit.over_time, OverTime::Last | OverTime::Max) {
+        for ((a, _), q) in segs.iter().zip(qs.iter_mut()) {
+            if *a < billed_from {
+                *q = Qty(0);
+            }
+        }
+        // rule 9, absent proration (and `max` always): a gauge bills one count per period at one
+        // price. `last` bills the period's final count at the price in effect at the period end;
+        // `max` bills the period's max at the price of the part where it was reached (the earliest
+        // part when tied). the allowance and prepaid credits below then come off that one count,
+        // so a falling gauge never bills below zero
+        if qs.len() > 1
+            && (unit.over_time == OverTime::Max
+                || (mode.is_none() && unit.over_time == OverTime::Last))
+        {
             let count = sum(qs.iter().map(|q| q.0))?;
             let mut at = qs.len() - 1;
             if unit.over_time == OverTime::Max {
@@ -786,6 +831,8 @@ fn usage_lines(
         for ((a, _), q) in segs.iter().zip(&qs) {
             let included = match ch.included.as_ref().map(|x| x.per) {
                 None => Qty(0),
+                // a gauge segment priced alone takes the whole allowance off its own count
+                Some(AllowancePer::Period) if alone => Qty(qmin(allowance, *q).0.max(0)),
                 Some(AllowancePer::Period) => {
                     // a part whose units went down (a last or max gauge) takes nothing from the allowance
                     let take = Qty(qmin(left_in_period, *q).0.max(0));
@@ -832,7 +879,14 @@ fn usage_lines(
             let price = quote.shown;
             let select = select_qty(con, ledger, &price, gt, per)?;
             let last = i + 1 == n;
-            let ex = if total.is_zero() {
+            let ex = if alone {
+                // a price segment is its own line in Stripe, rated by its own price alone
+                if over.is_zero() {
+                    0
+                } else {
+                    quote.base.slice(Qty(0), over, over, select, true)?
+                }
+            } else if total.is_zero() {
                 0
             } else {
                 quote.base.slice(sofar, over, total, select, last)?
@@ -896,6 +950,24 @@ fn usage_lines(
         out.extend(lines);
     }
     Ok(out)
+}
+
+/// a charge's price segments in a period: its parts, merged where its price does not change
+fn price_runs(
+    con: &Contract,
+    charge: &str,
+    segs: &[(NaiveDate, NaiveDate)],
+    band_rate: Option<crate::money::Rate>,
+) -> Result<Vec<(NaiveDate, NaiveDate)>, Error> {
+    let mut out: Vec<((NaiveDate, NaiveDate), Price, Keep)> = vec![];
+    for (a, b) in segs {
+        let q = con.quote(charge, *a, band_rate)?;
+        match out.last_mut() {
+            Some((run, base, keep)) if *base == q.base && *keep == q.keep => run.1 = *b,
+            _ => out.push(((*a, *b), q.base, q.keep)),
+        }
+    }
+    Ok(out.into_iter().map(|x| x.0).collect())
 }
 
 fn select_name(c: &Contract, price: &Price) -> String {

@@ -12,7 +12,7 @@
 
 use crate::contract::{
     Account, Anchor, BandPricing, Bands, Billing, Commit, Contract, Counts, Credits, Override,
-    Tenant, Timing, Window,
+    Proration, Tenant, Timing, Window,
 };
 use crate::money::{Qty, Rate, Rounding};
 use crate::price::{Allowance, AllowancePer, Charge, Plan, Price, Tier, TierMode};
@@ -68,6 +68,7 @@ fn billing(fixed_fees: Timing) -> Billing {
         anchor: Anchor::Calendar,
         fixed_fees,
         rounding: Rounding::HalfUp,
+        proration: None,
     }
 }
 
@@ -598,5 +599,99 @@ pub fn cases() -> Vec<(Contract, Vec<Usage>, NaiveDate)> {
         (credits, credits_usage(), day(2026, 7, 1)),
         (ramped_commit(), commit_usage(), day(2028, 7, 1)),
         (gauges(), gauges_usage(), day(2026, 3, 1)),
+    ]
+}
+
+/// a `last` gauge across a mid-month price swap, $1.00 an agent then $5.00 from 16 january,
+/// as Stripe's sandbox billed it on 5 dec 2026 for each `proration_behavior`
+fn stripe_gauge(id: &str, proration: Proration, until: Option<NaiveDate>) -> Contract {
+    let list = Plan {
+        id: "agents".into(),
+        name: "Agents".into(),
+        currency: "usd".into(),
+        units: vec![unit(
+            "agent",
+            "agent",
+            Source::Meter {
+                meter: "agents".into(),
+            },
+            OverTime::Last,
+        )],
+        charges: vec![charge(
+            "running",
+            "Agents running",
+            Some("agent"),
+            Price::PerUnit {
+                rate: dollars("1.00"),
+            },
+        )],
+    };
+    let mut c = contract(
+        id,
+        "Orrin Fieldworks",
+        list,
+        day(2026, 1, 1),
+        Timing::Arrears,
+    );
+    c.billing.proration = Some(proration);
+    c.overrides = vec![Override::Rate {
+        charge: "running".into(),
+        rate: dollars("5.00"),
+        window: Window {
+            from: Some(day(2026, 1, 16)),
+            until,
+        },
+    }];
+    c
+}
+
+/// the stripe gauge cases: 10 then 7 agents before the swap, 3 after
+fn swap_usage(after: bool) -> Vec<Usage> {
+    let mut u = vec![
+        usage(day(2026, 1, 3), "agents", "", 10),
+        usage(day(2026, 1, 9), "agents", "", 7),
+    ];
+    if after {
+        u.push(usage(day(2026, 1, 20), "agents", "", 3));
+    }
+    u
+}
+
+/// the three Stripe sandbox cases of a `last` gauge across a price swap, billed through
+/// the day Stripe's invoice would be: `create_prorations` (7 at $1 + 3 at $5 = $22), `none`
+/// (only 3 at $5 = $15; in february a swap back to $1 on the 16th with no value after it
+/// bills $0), and `create_prorations` with no value after the swap (7 at $1 + 0 at $5 = $7)
+#[must_use]
+pub fn stripe_gauge_cases() -> Vec<(Contract, Vec<Usage>, NaiveDate)> {
+    let mut none_usage = swap_usage(true);
+    none_usage.push(usage(day(2026, 2, 5), "agents", "", 4));
+    vec![
+        (
+            stripe_gauge(
+                "stripe-gauge-1-create-prorations",
+                Proration::CreateProrations,
+                None,
+            ),
+            swap_usage(true),
+            day(2026, 2, 1),
+        ),
+        (
+            stripe_gauge(
+                "stripe-gauge-2-none",
+                Proration::NewPriceOnly,
+                Some(day(2026, 2, 16)),
+            ),
+            none_usage,
+            day(2026, 3, 1),
+        ),
+        (
+            stripe_gauge(
+                "stripe-gauge-3-no-value-after-the-swap",
+                Proration::CreateProrations,
+                None,
+            ),
+            swap_usage(false),
+            day(2026, 2, 1),
+        ),
     ]
 }
