@@ -47,6 +47,17 @@ async function httpReplay() {
   }
 }
 
+// the demo's own pricing page example: its paid Stripe revenue for the last month and the fee on it.
+// the site shows this number as the demo does; it never works the fee out itself
+async function httpPricing() {
+  const res = await fetch(new URL('/api/pricing', url), { signal: AbortSignal.timeout(30_000) })
+  if (!res.ok) throw new Error(`/api/pricing: HTTP ${res.status}`)
+  const e = (await res.json()).example
+  if (!e) throw new Error('/api/pricing: no example for the demo business')
+  const { business, label, revenue_cents, invoices, fee_cents, on_floor, at_cap } = e
+  return { business, label, revenue_cents, invoices, fee_cents, on_floor, at_cap }
+}
+
 const init = await rpc('initialize', {
   protocolVersion: '2025-06-18',
   capabilities: {},
@@ -75,6 +86,8 @@ const out = {
   data_sources_coverage: await tool('data_sources_coverage'),
   // the plain HTTP API the app reads, for the developer page: the same replay, as JSON
   api_replay: await httpReplay(),
+  // the fee the demo's pricing page shows, with its window
+  pricing_example: await httpPricing(),
 }
 if (!out.margin_summary.demo_data) throw new Error('the endpoint did not say demo_data: true; refusing to put it on the site')
 await writeFile(new URL('../content/demo.json', import.meta.url), JSON.stringify(out, null, 2) + '\n')

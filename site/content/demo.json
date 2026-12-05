@@ -323,5 +323,14 @@
       "margin_pct": 47.5,
       "loss_customers": 7
     }
+  },
+  "pricing_example": {
+    "business": "pipwick",
+    "label": "Nov 5 to Dec 4",
+    "revenue_cents": 1852400,
+    "invoices": 45,
+    "fee_cents": 18524,
+    "on_floor": false,
+    "at_cap": false
   }
 }
