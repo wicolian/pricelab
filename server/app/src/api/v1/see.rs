@@ -106,7 +106,7 @@ pub(super) fn margin_out(ws: &super::Ws, demo: bool) -> Result<MarginOut, V1Erro
     let a = analysis(ws)?;
     let worst = worst(&a);
     let next = match &worst {
-        Some(w) => format!("pricelab customers {} (why {} loses money), then pricelab drafts", w.id, w.name),
+        Some(w) => format!("pricelab customer {} (why {} loses money), then pricelab drafts --new", w.id, w.name),
         None => "Nobody loses money today. pricelab coverage shows how sure that is".into(),
     };
     Ok(MarginOut {
@@ -339,7 +339,7 @@ pub async fn onboarding(c: Ctx<ReadScope>) -> Out<OnboardingOut> {
             id: "replay".into(),
             done: r.as_ref().is_some_and(|r| r.status == "done"),
             detail: r.as_ref().map(|r| format!("Replay {}, {} Stripe previews", r.status, r.stripe_previews)).unwrap_or_else(|| "No replay yet".into()),
-            next: "pricelab replay (POST /v1/replays)".into(),
+            next: "pricelab replay --new (POST /v1/replays)".into(),
         },
     ];
     let next = steps.iter().find(|s| !s.done).map(|s| s.next.clone());
