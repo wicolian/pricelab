@@ -779,6 +779,9 @@ struct SwitchStripe {
     dispatch_read: tokio::sync::Notify,
     release: tokio::sync::Notify,
     pause_dispatch: bool,
+    pause_meters: std::sync::atomic::AtomicBool,
+    meter_read: tokio::sync::Notify,
+    release_meters: tokio::sync::Notify,
     mutations: Mutex<Vec<(String, String)>>,
 }
 
@@ -799,6 +802,13 @@ impl SwitchStripe {
                     req.uri().query().is_some_and(|query| query.contains(id))
                 }) => json!({"data": [{"id": "in_held", "amount_remaining": 1200}]}),
                 "/v1/invoices" | "/v1/prices" | "/v1/charges" => json!({"data": []}),
+                "/v1/billing/meters" => {
+                    if self.pause_meters.load(SeqCst) {
+                        self.meter_read.notify_one();
+                        self.release_meters.notified().await;
+                    }
+                    json!({"data": []})
+                }
                 path if path.starts_with("/v1/subscriptions/") => {
                     let id = path.trim_start_matches("/v1/subscriptions/");
                     let customers = self.customers.lock().unwrap();
@@ -820,6 +830,7 @@ impl SwitchStripe {
         self.mutations.lock().unwrap().push((path.clone(), body));
         let payload = match path.as_str() {
             "/v1/products" => json!({"id": "prod_fixture"}),
+            "/v1/billing/meters" => json!({"id": "meter_fixture"}),
             "/v1/prices" => json!({"id": "price_proposed"}),
             "/v1/invoices/create_preview" => json!({"id": "upcoming_fixture", "total": 2100}),
             "/v1/subscription_schedules" => json!({"id": "sub_sched_fixture"}),
@@ -1051,4 +1062,121 @@ async fn round_two_a29_switch_batches_keep_known_holds_and_refuse_changed_eligib
     let schedules: Vec<_> = mutations.iter().filter(|(path, _)| path == "/v1/subscription_schedules").collect();
     assert_eq!(schedules.len(), 1);
     assert_eq!(schedules[0].1, "from_subscription=sub_hollow");
+}
+
+async fn replay_metered(fx: &Fx, source: &str) {
+    let mut proposals: crate::pricing::Proposals = fx.b.db.get("proposals").unwrap().unwrap();
+    let model = &mut proposals.models[0];
+    model.credit_rates.insert("app_events".into(), 1.0);
+    for tier in &mut model.tiers {
+        let mut usage = tier.components[0].clone();
+        usage.key = "test-usage".into();
+        usage.kind = crate::pricing::Kind::Usage;
+        usage.source = Some(source.into());
+        tier.components.push(usage);
+    }
+    fx.b.db.put("proposals", &proposals).unwrap();
+    let snapshot = fx.b.db.get("snapshot").unwrap().unwrap();
+    let replay = crate::replay::run(fx.b.st.clone(), false, snapshot, proposals, fx.b.replay.clone()).await.unwrap();
+    fx.b.db.put("replay", &replay).unwrap();
+}
+
+#[tokio::test]
+async fn round_three_a5_revocation_during_the_credits_meter_read_prevents_the_first_write() {
+    let mut answers = Vec::new();
+    for mcp in [false, true] {
+        let (fx, stripe, model) = switch_fixture(false).await;
+        replay_metered(&fx, "credits").await;
+        stripe.mutations.lock().unwrap().clear();
+        flag(&fx, Flag::McpWrite).await;
+        let (admin, maker) = fx.app.gov.add_member(&fx.b.id, Role::Admin, "approver", Actor::system("test")).await.unwrap();
+        let (status, created) = send(fx.req(M::POST, "/v1/keys", Some(&admin))
+            .json(&json!({"scopes": ["read", "switch:approve"]}))).await;
+        assert_eq!(status, Http::OK, "{created}");
+        let key = created["key"].as_str().unwrap();
+        let (status, proposal) = propose_round_two(&fx, &model).await;
+        assert_eq!(status, Http::CREATED, "{proposal}");
+        let (id, token) = confirmation(&proposal);
+        let request = if mcp {
+            fx.req(M::POST, "/mcp", Some(key)).json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "confirm_switch", "arguments": {"switch": id, "confirmation_id": token}}}))
+        } else {
+            confirm(&fx, id, Some(key), token, "revoke-during-meter-read")
+        };
+
+        stripe.pause_meters.store(true, std::sync::atomic::Ordering::SeqCst);
+        let pending = tokio::spawn(send(request));
+        tokio::time::timeout(std::time::Duration::from_secs(3), stripe.meter_read.notified())
+            .await.expect("the switch should read the credits meter");
+        assert!(stripe.mutations.lock().unwrap().is_empty());
+        assert!(fx.app.gov.revoke_member(&fx.b.id, &maker.id, Actor::system("test")).await.unwrap());
+        stripe.release_meters.notify_one();
+
+        let (status, body) = pending.await.unwrap();
+        let refused = if mcp {
+            status == Http::OK && body["result"]["isError"] == true
+                && body["result"]["content"][0]["text"].as_str().is_some_and(|text| text.contains("forbidden_role"))
+        } else {
+            status == Http::FORBIDDEN && body["code"] == "forbidden_role"
+        };
+        let mutations = stripe.mutations.lock().unwrap().clone();
+        answers.push((mcp, refused, mutations, status, body));
+    }
+    assert!(answers.iter().all(|(_, refused, mutations, _, _)| *refused && mutations.is_empty()), "{answers:?}");
+}
+
+#[tokio::test]
+async fn round_three_a10_requires_fresh_replay_for_windows_quantities_and_billed_baseline() {
+    let (fx, stripe, model) = switch_fixture(false).await;
+    replay_metered(&fx, "app_events").await;
+    stripe.mutations.lock().unwrap().clear();
+    let admin = member(&fx, Role::Admin).await;
+    let snapshot: crate::sync::Snapshot = fx.b.db.get("snapshot").unwrap().unwrap();
+    let mut answers = Vec::new();
+    for changed in ["window", "metered_quantity", "billed_baseline"] {
+        let (status, proposal) = propose_round_two(&fx, &model).await;
+        assert_eq!(status, Http::CREATED, "{proposal}");
+        let (id, token) = confirmation(&proposal);
+
+        let mut newer = snapshot.clone();
+        let month = newer.customers.iter_mut().find(|c| c.id == "cus_v1_hollow").unwrap().months.last_mut().unwrap();
+        match changed {
+            "window" => newer.windows.last_mut().unwrap().start += 86_400,
+            "metered_quantity" => *month.usage.get_mut("app_events").unwrap() += 10.0,
+            "billed_baseline" => month.billed_cents += 100,
+            _ => unreachable!(),
+        }
+        fx.b.db.put("snapshot", &newer).unwrap();
+        let next = propose_round_two(&fx, &model).await;
+        let refused = send(confirm(&fx, id, Some(&admin), token, changed)).await;
+        answers.push((changed, next, refused));
+        fx.b.db.put("snapshot", &snapshot).unwrap();
+    }
+    let stale = |(status, body): &(Http, Value)| *status == Http::CONFLICT && body["code"] == "stale_proposal";
+    assert!(answers.iter().all(|(_, propose, confirm)| stale(propose) && stale(confirm)), "{answers:?}");
+    assert!(stripe.mutations.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn round_three_a29_reports_ineligible_customers_and_refuses_an_all_past_due_batch() {
+    let (fx, stripe, model) = switch_fixture(false).await;
+    stripe.customers.lock().unwrap().get_mut("sub_brook").unwrap().sub_status = "past_due".into();
+    let propose = |customers: &[&str]| {
+        fx.req(M::POST, "/v1/switches", None).header("cookie", fx.cookie())
+            .json(&json!({"model": model, "customers": customers}))
+    };
+    let (mixed_status, mixed) = send(propose(&["cus_v1_aster", "cus_v1_brook", "cus_v1_hollow"])).await;
+    stripe.customers.lock().unwrap().get_mut("sub_hollow").unwrap().sub_status = "past_due".into();
+    let (status, refused) = send(propose(&["cus_v1_aster", "cus_v1_brook", "cus_v1_hollow"])).await;
+
+    assert_eq!(mixed_status, Http::CREATED, "{mixed}");
+    assert!(mixed["confirmation_id"].is_string());
+    assert_eq!(mixed["diff"]["excluded"], json!({"cus_v1_aster": "no_eligible_subscription", "cus_v1_brook": "unpaid"}));
+    assert_eq!((status, code(&refused)), (Http::CONFLICT, "conflict"), "{refused}");
+    let reason = refused["error"]["message"].as_str().unwrap();
+    for id in ["cus_v1_aster", "cus_v1_brook", "cus_v1_hollow"] {
+        assert!(reason.contains(id), "{refused}");
+    }
+    assert!(refused["confirmation_id"].is_null());
+    assert!(stripe.mutations.lock().unwrap().is_empty());
 }

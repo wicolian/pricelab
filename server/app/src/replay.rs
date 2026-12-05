@@ -151,18 +151,30 @@ impl<'de> serde::Deserialize<'de> for SavedReplay {
     }
 }
 
-pub(crate) fn switch_binding(account: &str, customer: &Customer, model: &PricingModel) -> Option<String> {
+/// The quantity sent to Stripe for the component, or none when the preview omits it.
+fn preview_quantity(model: &PricingModel, component: &Component, seats: i64, usage: &BTreeMap<String, f64>) -> Option<i64> {
+    let quantity = model.quantity(component, seats, usage);
+    if quantity <= 0.0 { None } else { Some(quantity as i64) }
+}
+
+pub(crate) fn switch_binding(snapshot: &Snapshot, customer: &Customer, model: &PricingModel) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let sub = customer.subscription_id.as_deref()?;
     let item = customer.subscription_item_id.as_deref()?;
     let tier = model.tier_for(&customer.plan)?;
-    if customer.price_id.is_empty() {
+    if customer.price_id.is_empty() || snapshot.windows.len() != customer.months.len() {
         return None;
     }
+    let windows: Vec<_> = snapshot.windows.iter().zip(&customer.months).map(|(window, month)| {
+        let quantities: Vec<_> = tier.components.iter()
+            .map(|component| preview_quantity(model, component, customer.seats, &month.usage))
+            .collect();
+        (window.start, window.end, month.billed_cents, quantities)
+    }).collect();
     let terms = serde_json::to_vec(&(
-        account, &customer.id, sub, item, &customer.price_id, &customer.plan, tier,
-        customer.seats, customer.quantity, &customer.currency, &customer.discount_coupon,
+        &snapshot.account_id, &customer.id, sub, item, &customer.price_id, &customer.plan, tier,
+        customer.seats, customer.quantity, &customer.currency, &customer.discount_coupon, &customer.country, windows,
     )).ok()?;
     Some(hex::encode(Sha256::digest(terms)))
 }
@@ -243,13 +255,12 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
                 };
                 let mut n = 0;
                 for comp in &tier.components {
-                    let q = m.quantity(comp, c.seats, usage);
-                    if q <= 0.0 {
+                    let Some(quantity) = preview_quantity(m, comp, c.seats, usage) else {
                         continue;
-                    }
+                    };
                     let key = keyed(crate::replay::shadow_key(m, &tier.plan, comp), rates_ref);
                     f.push(format!("subscription_details[items][{n}][price]"), &shadow_ref[&key]);
-                    f.push(format!("subscription_details[items][{n}][quantity]"), q as i64);
+                    f.push(format!("subscription_details[items][{n}][quantity]"), quantity);
                     n += 1;
                 }
                 if let Some(coupon) = c.discount_coupon.as_ref().filter(|_| !detached) {
@@ -297,7 +308,7 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
                 ids[wi] = id;
             }
             if ids.last().is_some_and(|id| !id.is_empty()) {
-                if let Some(binding) = switch_binding(&snap.account_id, c, m) {
+                if let Some(binding) = switch_binding(&snap, c, m) {
                     switch_bindings.entry(c.id.clone()).or_insert_with(BTreeMap::new)
                         .insert(m.id.clone(), binding);
                 }

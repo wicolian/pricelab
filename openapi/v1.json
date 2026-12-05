@@ -1795,7 +1795,7 @@
           },
           "excluded": {
             "type": "object",
-            "description": "selected customers that a finance hold or locked rule excludes from dispatch",
+            "description": "selected customers excluded by subscription eligibility, finance holds or locked rules",
             "additionalProperties": {
               "type": "string"
             },

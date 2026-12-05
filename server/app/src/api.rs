@@ -1708,9 +1708,8 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
             ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?,
         ),
     };
-    if !p.models.iter().any(|m| m.id == req.model) {
-        return Err(bad(StatusCode::BAD_REQUEST, "Unknown pricing model").into());
-    }
+    let model = p.models.iter().find(|m| m.id == req.model)
+        .ok_or_else(|| bad(StatusCode::BAD_REQUEST, "Unknown pricing model"))?;
     let valid: Vec<String> =
         req.customers.iter().filter(|id| snap.customers.iter().any(|c| &c.id == *id)).cloned().collect();
     // a running price lock or custom deal from the finance notes keeps a customer where they are
@@ -1761,18 +1760,19 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
     if valid.is_empty() {
         return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer").into());
     }
-    let (run_id, replay, bound_schedule) = match approved {
+    let (run_id, replay, bound_schedule, credits_meter) = match approved {
         Some((id, plan, who)) => {
+            let meter = switch::CreditsMeter::read(&ws.st, &ws.cfg, model).await?;
             v1::act::authorize_dispatch(&app, &ws, who).await?;
             plan.check_local(&ws, &req.model, &req.customers)?;
-            (id, Some(plan.replay), Some(plan.schedule))
+            (id, Some(plan.replay), Some(plan.schedule), Some(meter))
         }
-        None => (uuid::Uuid::new_v4().to_string(), ws.db.get("replay")?, None),
+        None => (uuid::Uuid::new_v4().to_string(), ws.db.get("replay")?, None, None),
     };
     if replay.as_ref().map(|r| r.proposals_hash != p.hash).unwrap_or(true) {
         return Err(bad(StatusCode::CONFLICT, "The pricing models changed after the last replay. Replay again before you switch").into());
     }
-    let model_name = p.models.iter().find(|m| m.id == req.model).map(|m| m.name.clone()).unwrap_or_default();
+    let model_name = model.name.clone();
     let previous = {
         let mut r = ws.switch.lock().unwrap();
         if r.status == "running" {
@@ -1812,6 +1812,7 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
             valid.clone(),
             ws2.switch.clone(),
             bound_schedule,
+            credits_meter,
         )
         .await;
         let ok = res.is_ok();

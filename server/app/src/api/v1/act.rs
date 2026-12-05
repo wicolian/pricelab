@@ -55,7 +55,7 @@ pub struct Diff {
     /// the selected customers, sorted
     pub customers: Vec<String>,
     pub rows: Vec<DiffRow>,
-    /// selected customers that a finance hold or locked rule excludes from dispatch
+    /// selected customers excluded by subscription eligibility, finance holds or locked rules
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub excluded: BTreeMap<String, String>,
     /// the guardrail list's fingerprint; the rules are checked again when the switch runs
@@ -332,6 +332,14 @@ impl Execution {
             return Err(stale());
         }
         let guard_inputs = chosen.iter().map(|c| (c.id.clone(), c.subscription_id.clone())).collect();
+        // A Stripe account guard can already rule out a customer whose subscription changed.
+        // Require exact subscription and schedule facts for the customers who can still move.
+        self.account_guards = crate::guard::account_rules_many(&st, guard_inputs).await.into_iter()
+            .filter_map(|(id, block)| block.map(|block| (id, block))).collect();
+        if self.account_guards.values().any(|block| block.rule == "unchecked") {
+            return Err(stale());
+        }
+        let chosen = chosen.into_iter().filter(|c| !self.account_guards.contains_key(&c.id));
         let facts: BTreeMap<String, (i64, serde_json::Value)> = stream::iter(chosen).map(|c| {
             let st = st.clone();
             async move {
@@ -367,11 +375,6 @@ impl Execution {
             if let Some(schedule) = self.schedule.get_mut(id) {
                 schedule.phase_start = *start;
             }
-        }
-        self.account_guards = crate::guard::account_rules_many(&st, guard_inputs).await.into_iter()
-            .filter_map(|(id, block)| block.map(|block| (id, block))).collect();
-        if self.account_guards.values().any(|block| block.rule == "unchecked") {
-            return Err(stale());
         }
         self.exclusions.extend(self.account_guards.iter().map(|(id, block)| (id.clone(), block.rule.clone())));
         self.live_hash = hash(&serde_json::to_string(&(facts, &self.account_guards)).map_err(V1Error::internal)?);
@@ -432,13 +435,21 @@ fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Di
     let selected: Vec<_> = snap.customers.iter().filter(|c| diff.customers.contains(&c.id)).collect();
     let now = chrono::Utc::now().timestamp();
     let mut schedule = BTreeMap::new();
+    let mut replay_bindings = BTreeMap::new();
     let notes: Vec<crate::finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let holds: Vec<_> = crate::finance::holds(&notes, &today).into_iter()
         .filter(|(id, _)| diff.customers.iter().any(|chosen| chosen == id)).collect();
     let mut exclusions: BTreeMap<_, _> = holds.iter().map(|(id, _)| (id.to_string(), "finance_hold".into())).collect();
-    for c in selected.iter().filter(|c| c.subscription_id.is_some() && c.items == 1) {
+    let has_subscriptions = selected.iter().any(|c| c.subscription_id.is_some());
+    for c in &selected {
         if exclusions.contains_key(&c.id) {
+            continue;
+        }
+        if c.subscription_id.is_none() || c.items != 1 {
+            if has_subscriptions {
+                exclusions.insert(c.id.clone(), "no_eligible_subscription".into());
+            }
             continue;
         }
         let row = r.rows.iter().find(|row| row.customer == c.id).ok_or_else(stale)?;
@@ -448,11 +459,12 @@ fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Di
             || m.tier_for(&c.plan).is_none() || c.currency != "usd" {
             return Err(stale());
         }
-        let binding = crate::replay::switch_binding(&snap.account_id, c, m);
+        let binding = crate::replay::switch_binding(&snap, c, m);
         let replayed = saved.switch_bindings.get(&c.id).and_then(|models| models.get(model));
-        if binding.is_none() || binding.as_ref() != replayed {
-            return Err(V1Error::new(StatusCode::CONFLICT, Code::StaleProposal, "The replay does not match this subscription item and price. Replay again, then propose"));
-        }
+        let binding = binding.filter(|binding| Some(binding) == replayed)
+            .ok_or_else(|| V1Error::new(StatusCode::CONFLICT, Code::StaleProposal,
+                "The subscription or billing inputs differ from the replay. Replay again, then propose"))?;
+        replay_bindings.insert(&c.id, binding);
         if let Some(block) = super::super::price_block(&r, model, c).and_then(|p| p.3) {
             exclusions.insert(c.id.clone(), block.rule);
             continue;
@@ -472,6 +484,7 @@ fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Di
         "model": m, "price_forms": price_forms, "schedule": schedule, "exclusions": exclusions, "customers": selected, "meters": snap.meters,
         "scope": ws.cfg.scope_meta(), "meter_prefix": ws.cfg.meter_prefix(),
         "shadow_prices": r.shadow_prices,
+        "replay_bindings": replay_bindings,
         "rows": r.rows.iter().filter(|row| diff.customers.contains(&row.customer)).collect::<Vec<_>>(),
         "diff": diff,
     });
@@ -487,7 +500,8 @@ pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool
     let plan = plan.check_stripe(ws).await?;
     diff.excluded = plan.exclusions.clone();
     if diff.excluded.len() == diff.customers.len() {
-        return Err(V1Error::conflict("Every selected customer is held by finance or blocked by a locked rule"));
+        let skipped = diff.excluded.iter().map(|(id, reason)| format!("{id} ({reason})")).collect::<Vec<_>>();
+        return Err(V1Error::conflict(format!("No selected customer can move. Skipped {}", skipped.join(", "))));
     }
     let now = chrono::Utc::now().timestamp();
     let id = format!("sw_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
@@ -524,7 +538,7 @@ async fn approvers(app: &App, ws: &super::Ws) -> usize {
     }
 }
 
-/// Recheck the principal after the last awaited Stripe reads and before the worker is launched.
+/// Recheck the principal before claiming or dispatching a switch.
 pub(in crate::api) async fn authorize_dispatch(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Principal) -> Result<(), V1Error> {
     need_flag(app, ws, Flag::Approvals).await?;
     let forbidden = || V1Error::new(StatusCode::FORBIDDEN, Code::ForbiddenRole, "Only an active owner or admin can confirm a switch");
