@@ -12,35 +12,7 @@ use serde_json::{json, Value};
 /// the smallest read scopes: list channels and read their history, public and private ones the app was added to
 pub const SCOPES: &str = "channels:read,channels:history,groups:read,groups:history";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Note {
-    pub id: String,
-    /// price_lock, custom_deal, discount, exception, renewal, cost
-    pub kind: String,
-    pub customer_id: Option<String>,
-    pub customer: String,
-    pub summary: String,
-    /// yyyy-mm-dd, when the note stops applying
-    pub until: Option<String>,
-    pub channel: String,
-    pub link: Option<String>,
-    #[serde(default)]
-    pub fictional: bool,
-    #[serde(default)]
-    pub edited: bool,
-}
-
-impl Note {
-    /// a note that keeps a customer where they are: a price lock or a custom deal that has not ended
-    pub fn holds(&self, today: &str) -> bool {
-        matches!(self.kind.as_str(), "price_lock" | "custom_deal") && self.until.as_deref().map(|u| u >= today).unwrap_or(true)
-    }
-}
-
-/// customers the switch must leave alone today, with the note that says why
-pub fn holds<'a>(notes: &'a [Note], today: &str) -> Vec<(&'a str, &'a Note)> {
-    notes.iter().filter(|n| n.holds(today)).filter_map(|n| n.customer_id.as_deref().map(|c| (c, n))).collect()
-}
+pub use pricelab_core::finance::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Link {
