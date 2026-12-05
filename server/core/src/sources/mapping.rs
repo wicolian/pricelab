@@ -249,6 +249,16 @@ pub fn split(total: i64, weights: &BTreeMap<String, f64>) -> Vec<(String, i64)> 
 
 /// match every cost line to a customer (or share it out) and build cost events
 pub fn attribute(lines: &[CostLine], cfg: &MappingCfg, snap: &Snapshot, to: i64) -> Attributed {
+    attribute_labelled(lines, cfg, snap, to, &BTreeMap::new())
+}
+
+/// [`attribute`], with the labels of registered sources by id, from the report
+/// lines of the collecting workspace's own adapters. built-in providers keep their names.
+pub fn attribute_labelled(lines: &[CostLine], cfg: &MappingCfg, snap: &Snapshot, to: i64, labels: &BTreeMap<String, String>) -> Attributed {
+    let label = |p: Provider| match p {
+        Provider::Other(_) => labels.get(p.id()).cloned().unwrap_or_else(|| p.name().to_string()),
+        _ => p.name().to_string(),
+    };
     let ix = Index::new(&snap.customers);
     let rules: HashMap<(Provider, DimKind, &str), &Rule> = cfg.rules.iter().map(|r| ((r.provider, r.kind, r.id.as_str()), r)).collect();
     let recent_from = to - 30 * DAY;
@@ -306,7 +316,7 @@ pub fn attribute(lines: &[CostLine], cfg: &MappingCfg, snap: &Snapshot, to: i64)
                 let e = events.entry(id.clone()).or_insert_with(|| CostEvent {
                     id,
                     customer: c.id.clone(),
-                    feature: l.provider.name().to_string(),
+                    feature: label(l.provider),
                     model: if l.model.is_empty() { "unknown".into() } else { l.model.clone() },
                     input_tokens: 0,
                     output_tokens: 0,
@@ -388,7 +398,7 @@ pub fn attribute(lines: &[CostLine], cfg: &MappingCfg, snap: &Snapshot, to: i64)
                 CostEvent {
                     id,
                     customer: cust.clone(),
-                    feature: format!("{} (shared)", p.name()),
+                    feature: format!("{} (shared)", label(p)),
                     model: "allocated".into(),
                     input_tokens: 0,
                     output_tokens: 0,

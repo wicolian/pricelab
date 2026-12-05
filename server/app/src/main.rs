@@ -99,7 +99,7 @@ async fn main() -> Result<()> {
         Default::default()
     } else {
         let file = sources::load_config(&sources::config_path()).ok().flatten();
-        sources::configured_collectors(file.as_ref())
+        sources::configured_collectors(file.as_ref(), &sources::workspace_sources(api::DEFAULT_WS, &cfg))
     };
     sources::update_spend_policy(&db, &spend_policy)?;
     let metronome = cfg.metronome_key.clone().map(metronome::Metronome::new);
@@ -276,21 +276,7 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
     // provider cost from pricelab.config.json, read again on its schedule (never on the public demo)
     if !cfg.default_readonly {
         if let Ok(Some(file)) = sources::load_config(&sources::config_path()) {
-            if !file.sources.is_empty() && file.sync.every_hours > 0 {
-                let poller = app.clone();
-                tokio::spawn(async move {
-                    loop {
-                        let ws = poller.workspaces.read().unwrap().get(api::DEFAULT_WS).cloned();
-                        if let Some(ws) = ws {
-                            match init::poll_once(&ws.id, &ws.db, &ws.syncing, &file, &ws.cost_sources).await {
-                                Ok(s) => tracing::info!("provider cost: {s}"),
-                                Err(e) => tracing::warn!("provider cost read failed: {e:#}"),
-                            }
-                        }
-                        tokio::time::sleep(Duration::from_secs(file.sync.every_hours as u64 * 3600)).await;
-                    }
-                });
-            }
+            init::start_collection(app.workspaces.clone(), file);
         }
     }
     let index = format!("{}/index.html", cfg.web_dir);

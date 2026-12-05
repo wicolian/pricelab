@@ -275,7 +275,9 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
     let metronome_view = sources::metronome_view(metronome.as_ref().map(|m| m as &dyn pricelab_core::connector::UsageBilling), &snap).await;
     t.status(&metronome_view.state, "Metronome", &metronome_view.detail);
     t.next(&metronome_view.next);
-    let (mut views, lines) = sources::collect_all(OWNER, &creds, &sources::workspace_sources(OWNER, &cfg), from, to).await;
+    // the cli writes the default workspace's database, so it reads that workspace's adapters
+    let ws_sources = sources::workspace_sources(crate::api::DEFAULT_WS, &cfg);
+    let (mut views, lines) = sources::collect_all(OWNER, &creds, &ws_sources, from, to).await;
     for v in &views {
         if v.state == "not_supported" {
             continue;
@@ -290,7 +292,7 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
     // 3. analyse and map
     t.step(3, "Match cost to Stripe customers");
     let mut mcfg: MappingCfg = existing.as_ref().map(|c| c.mapping.clone()).unwrap_or_default();
-    let mut att = mapping::attribute(&lines, &mcfg, &snap, to);
+    let mut att = mapping::attribute_labelled(&lines, &mcfg, &snap, to, &sources::labels(&views));
     let mut suggestions = vec![];
     let open = att.unmatched.iter().filter(|u| u.kind.is_some_and(|k| k != sources::DimKind::User)).count();
     if open > 0 {
@@ -330,7 +332,7 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
         }
     }
     if accepted > 0 {
-        att = mapping::attribute(&lines, &mcfg, &snap, to);
+        att = mapping::attribute_labelled(&lines, &mcfg, &snap, to, &sources::labels(&views));
     }
     let c = &att.coverage;
     println!("   {}", t.paint("1", &c.sentence()));
@@ -413,7 +415,7 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
             std::fs::write(&o.config, json + "\n").with_context(|| format!("could not write {}", o.config.display()))?;
             t.status("ok", "Config", &format!("{} ({} sources, {} rules, no keys)", o.config.display(), file.sources.len(), file.mapping.rules.len()));
             let mut policy = db.spend_policy()?;
-            policy.collectors = sources::configured_collectors(Some(&file));
+            policy.collectors = sources::configured_collectors(Some(&file), &ws_sources);
             sources::update_spend_policy(&db, &policy)?;
             let att2 = sources::apply(&db, &mut snap, &lines, &views, &file.mapping, from, to, true)?;
             t.status("ok", "Backfill", &format!("{} cost events from {} days. A re-run replaces them, it never adds twice.", att2.events.len(), o.days));
@@ -600,6 +602,126 @@ pub async fn poll_once(ws_id: &str, db: &Db, syncing: &tokio::sync::Mutex<()>, f
         db.put("sources_report", &r)?;
     }
     Ok(format!("{} cost events from the last 7 days", att.events.len()))
+}
+
+/// the default workspace's sources live here while the server runs
+pub type Workspaces = std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, std::sync::Arc<crate::api::Ws>>>>;
+
+/// read provider cost again on the config file's schedule, for the default
+/// workspace, when it has something to read: a source in the config file or one of
+/// the workspace's own adapters. returns whether the schedule started.
+pub fn start_collection(workspaces: Workspaces, file: FileConfig) -> bool {
+    let adapters = workspaces.read().unwrap().get(crate::api::DEFAULT_WS).is_some_and(|ws| !ws.cost_sources.is_empty());
+    if file.sync.every_hours == 0 || (file.sources.is_empty() && !adapters) {
+        return false;
+    }
+    tokio::spawn(async move {
+        loop {
+            let ws = workspaces.read().unwrap().get(crate::api::DEFAULT_WS).cloned();
+            if let Some(ws) = ws {
+                match poll_once(&ws.id, &ws.db, &ws.syncing, &file, &ws.cost_sources).await {
+                    Ok(s) => tracing::info!("provider cost: {s}"),
+                    Err(e) => tracing::warn!("provider cost read failed: {e:#}"),
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(u64::from(file.sync.every_hours) * 3600)).await;
+        }
+    });
+    true
+}
+
+#[cfg(test)]
+mod collection_tests {
+    use super::*;
+    use crate::api::{Ws, DEFAULT_WS};
+    use pricelab_core::connector::{BoxFuture, CostSource, CostSources};
+    use std::sync::Arc;
+
+    /// a workspace adapter that reads one line for one customer, no network
+    struct Adapter(Provider);
+
+    impl CostSource for Adapter {
+        fn id(&self) -> &str {
+            self.0.id()
+        }
+
+        fn collect(&self, from: i64, _to: i64) -> BoxFuture<'_, (SourceView, Vec<sources::CostLine>)> {
+            let p = self.0;
+            Box::pin(async move {
+                let view = SourceView { id: p.id().into(), name: "Poll AI".into(), state: "connected".into(), ..Default::default() };
+                let dim = sources::Dim { kind: sources::DimKind::User, id: "cus_P0000001".into(), name: String::new() };
+                let line = sources::CostLine { provider: p, day: sources::day_of(from), cost_micros: 3_000, model: "poll-1".into(), tokens: 0, requests: 1, dims: vec![dim] };
+                (view, vec![line])
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_collection_starts_and_reads_when_the_only_source_is_a_workspace_adapter() {
+        let now = chrono::Utc::now().timestamp();
+        let db = Db::open(":memory:").unwrap();
+        let month = serde_json::json!({"billed_cents": 0, "paid_cents": 0, "failed": false, "invoices": [], "usage": {},
+            "cost_micros": 0, "cost_by_feature": {}, "cost_by_model": {}, "tokens": 0});
+        let customer = serde_json::json!({
+            "id": "cus_P0000001", "name": "Northwind", "email": "", "country": "", "plan": "", "plan_name": "",
+            "price_id": "", "seats": 1, "quantity": 1, "items": 1, "mrr_cents": 0, "currency": "usd",
+            "subscription_id": null, "subscription_item_id": null, "sub_status": "active", "period_end": 0,
+            "test_clock": null, "discount_coupon": null, "schedule_id": null, "months": [month]
+        });
+        let window = serde_json::json!({"start": now - 30 * DAY, "end": now + DAY, "label": "w"});
+        db.put("snapshot", &serde_json::json!({
+            "account_id": "acct", "account_name": "test", "as_of": now, "synced_at": now, "stripe_calls": 0, "took_ms": 0,
+            "meters": [], "windows": [window], "customers": [customer]
+        })).unwrap();
+        let mut adapters = CostSources::default();
+        adapters.register(Arc::new(Adapter(Provider::register("poll_ai").unwrap())));
+        let cfg = Config::from_env().unwrap();
+        let st = Stripe::new(String::new(), None).unwrap();
+        let ws = Ws {
+            id: DEFAULT_WS.into(),
+            billing: Arc::new(sync::stripe_billing(&st.clone().read_only(), &cfg)),
+            cfg,
+            st,
+            db: db.clone(),
+            metronome: None,
+            usage: None,
+            cost_sources: adapters,
+            replay: Default::default(),
+            switch: Default::default(),
+            crash: Default::default(),
+            syncing: Default::default(),
+            seeding: Default::default(),
+            account: serde_json::Value::Null,
+            visitor: false,
+            last_seen: Default::default(),
+            warm: Default::default(),
+            warm_error: Default::default(),
+            link: None,
+        };
+        let workspaces: Workspaces = Arc::new(std::sync::RwLock::new(std::collections::HashMap::from([(DEFAULT_WS.to_string(), Arc::new(ws))])));
+        // a schedule and no provider source in the config file
+        let file = FileConfig {
+            version: 1,
+            note: String::new(),
+            stripe: StripeCfg { key_env: "STRIPE_SECRET_KEY".into(), scope: None },
+            metronome: None,
+            sources: vec![],
+            mapping: MappingCfg::default(),
+            sync: SyncCfg { every_hours: 6, backfill_days: 90 },
+            pricing: None,
+        };
+
+        assert!(start_collection(workspaces, file), "scheduled collection did not start");
+        let mut stored = vec![];
+        for _ in 0..100 {
+            stored = db.costs_raw(0).unwrap().into_iter().filter(|e| e.id.starts_with("src:poll_ai:")).map(|e| (e.customer, e.cost_micros)).collect();
+            if !stored.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(stored, vec![("cus_P0000001".to_string(), 3_000)]);
+    }
 }
 
 #[cfg(test)]

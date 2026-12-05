@@ -70,6 +70,12 @@ impl CostSources {
     pub fn iter(&self) -> impl Iterator<Item = &std::sync::Arc<dyn CostSource>> {
         self.0.iter()
     }
+
+    /// the ids of these sources: the workspace's configured collectors besides the built-in ones
+    #[must_use]
+    pub fn ids(&self) -> std::collections::BTreeSet<String> {
+        self.0.iter().map(|s| s.id().to_string()).collect()
+    }
 }
 
 impl std::fmt::Debug for CostSources {

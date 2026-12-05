@@ -1711,8 +1711,9 @@ async fn connect_oauth(
         None => Db::open(&path)?,
     };
     if app.get(&id).is_none() {
+        // a connected workspace collects only from its own adapters, never the server's env keys
         let mut policy = db.spend_policy()?;
-        policy.collectors.clear();
+        policy.collectors = crate::sources::workspace_sources(&id, &cfg).ids();
         crate::sources::update_spend_policy(&db, &policy)?;
     }
     let ws = make_ws(&id, cfg, db, true).await?;
@@ -1737,7 +1738,7 @@ async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
     }
     let db = Db::open(&path).ok()?;
     let mut policy = db.spend_policy().ok()?;
-    policy.collectors.clear();
+    policy.collectors = crate::sources::workspace_sources(id, &cfg).ids();
     crate::sources::update_spend_policy(&db, &policy).map_err(|err| tracing::warn!(workspace = id, "could not update saved spend policy: {err:#}")).ok()?;
     let ws = Arc::new(make_ws(id, cfg, db, true).await.ok()?);
     app.workspaces.write().unwrap().insert(id.to_string(), ws.clone());
@@ -2070,7 +2071,7 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     }
     let _guard = ws.syncing.lock().await;
     let mut policy = ws.db.spend_policy()?;
-    let configured = if ws.visitor { Default::default() } else { crate::sources::configured_collectors(file.as_ref()) };
+    let configured = if ws.visitor { ws.cost_sources.ids() } else { crate::sources::configured_collectors(file.as_ref(), &ws.cost_sources) };
     if configured != policy.collectors {
         policy.collectors = configured;
         crate::sources::update_spend_policy(&ws.db, &policy)?;
