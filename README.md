@@ -166,7 +166,19 @@ curl -X POST localhost:8080/api/harness/check -H 'content-type: application/json
 # {"decision":"downgrade","model":"claude-haiku-5-5","losing":true,"reason":"..."}
 ```
 
-`action` is `allow` (log only), `downgrade` or `cap`. A losing customer is one the last margin check found costing more than they paid. On the public demo the rule cannot be changed. Pricing drafts charge a multiple of these costs set by your target margin.
+`action` is `allow` (log only), `downgrade` or `cap`. A losing customer is one the last margin check found costing more than they paid. On the public demo the rule cannot be changed.
+
+## Pricing ontology
+
+One approved map of what your pricing words mean, so the harness, the AUDR intake and the pricing drafts agree. It names the customer (the Stripe customer id), each plan (Stripe product and its prices), each feature and what one billable unit of it is (the meter event), a task (a harness run), what counts as a resolved task, which costs count (AI only for now), and the margin target.
+
+```
+curl -X POST localhost:8080/api/ontology/draft      # a first version from Stripe plans and meters, cost events and harness runs
+curl localhost:8080/api/ontology                     # the approved version, else the draft (marked draft)
+curl -X POST localhost:8080/api/ontology/approve -H 'content-type: application/json' -d '{"approved_by":"you"}'
+```
+
+You can send an edited copy as `ontology` in the approve call. Each approval is a new version. Once one is approved, its outcome rule decides what a resolved task is (`{"kind":"harness_outcome","values":["resolved"]}`, or `{"kind":"event","name":"ticket_closed"}` for a run with a record of that name), which `/api/audr` and `/api/harness/check` report as `tasks`; and its `margin_target.default_pct` is the margin the pricing drafts use (change it by approving a new version). On the public demo you can read a draft but not save or approve one. Pricing drafts charge a multiple of these costs set by your target margin.
 
 ## Screens
 

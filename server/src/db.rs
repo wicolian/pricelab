@@ -57,10 +57,11 @@ impl Db {
              create index if not exists cost_events_cust_ts on cost_events(customer, ts);
              create table if not exists audr_records(
                record_id text primary key, corrects text, component text not null, merge_key text not null,
-               customer text not null, feature text not null, model text not null,
+               run_id text not null, outcome text, customer text not null, feature text not null, model text not null,
                input_tokens integer not null, output_tokens integer not null, cost_micros integer, ts integer not null);
              create index if not exists audr_records_key on audr_records(merge_key);
              create index if not exists audr_records_corrects on audr_records(corrects);
+             create index if not exists audr_records_run on audr_records(customer, run_id);
              create table if not exists kv(key text primary key, value text not null, updated integer not null);",
         )?;
         Ok(Self(Arc::new(Mutex::new(conn))))
@@ -176,6 +177,46 @@ impl Db {
         Ok(conn.query_row("select count(*) from cost_events", [], |r| r.get(0))?)
     }
 
+    /// (run_id, outcome, resource name) of the live AUDR records: a customer's
+    /// runs inside [from, to), or the given runs when `runs` is not empty
+    pub fn audr_task_rows(&self, customer: Option<&str>, runs: &[String], from: i64, to: i64) -> Result<Vec<(String, Option<String>, String)>> {
+        let conn = self.0.lock().unwrap();
+        let live = "not exists (select 1 from audr_records c where c.corrects = r.record_id)";
+        let mut out = vec![];
+        let mut push = |r: &rusqlite::Row| -> rusqlite::Result<()> {
+            out.push((r.get(0)?, r.get(1)?, r.get(2)?));
+            Ok(())
+        };
+        if runs.is_empty() {
+            let mut stmt = conn.prepare(&format!(
+                "select run_id, outcome, model from audr_records r where customer = ?1 and ts >= ?2 and ts < ?3 and {live}"
+            ))?;
+            let mut rows = stmt.query(params![customer.unwrap_or(""), from, to])?;
+            while let Some(r) = rows.next()? {
+                push(r)?;
+            }
+        } else {
+            let mut stmt = conn.prepare(&format!("select run_id, outcome, model from audr_records r where run_id = ?1 and {live}"))?;
+            for run in runs {
+                let mut rows = stmt.query(params![run])?;
+                while let Some(r) = rows.next()? {
+                    push(r)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// (runs, runs with a harness outcome) among the AUDR records
+    pub fn audr_run_outcomes(&self) -> Result<(i64, i64)> {
+        let conn = self.0.lock().unwrap();
+        Ok(conn.query_row(
+            "select count(distinct run_id), count(distinct case when outcome is not null then run_id end) from audr_records",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
     pub fn clear_costs(&self) -> Result<()> {
         self.0.lock().unwrap().execute_batch("delete from cost_events; delete from audr_records;")?;
         Ok(())
@@ -211,9 +252,9 @@ impl Db {
                 }
             }
             tx.execute(
-                "insert into audr_records(record_id,corrects,component,merge_key,customer,feature,model,input_tokens,output_tokens,cost_micros,ts)
-                 values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                params![r.record_id, r.corrects, r.component, r.merge_key, r.customer, r.feature, r.model, r.input_tokens, r.output_tokens, r.cost_micros, r.ts],
+                "insert into audr_records(record_id,corrects,component,merge_key,run_id,outcome,customer,feature,model,input_tokens,output_tokens,cost_micros,ts)
+                 values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                params![r.record_id, r.corrects, r.component, r.merge_key, r.run_id, r.outcome, r.customer, r.feature, r.model, r.input_tokens, r.output_tokens, r.cost_micros, r.ts],
             )?;
             keys.insert(r.merge_key.clone());
             out.stored += 1;

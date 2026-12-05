@@ -27,6 +27,7 @@ mod seed;
 mod enterprise;
 mod finance;
 mod oauth;
+mod ontology;
 mod guard;
 mod harness;
 mod outcome;

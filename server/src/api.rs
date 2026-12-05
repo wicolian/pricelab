@@ -267,6 +267,9 @@ pub fn router(app: App) -> Router {
         .route("/api/audr", post(audr_records))
         .route("/api/harness/check", get(harness_check_get).post(harness_check_post))
         .route("/api/harness/rule", get(harness_rule_get).post(harness_rule_set))
+        .route("/api/ontology", get(ontology_get))
+        .route("/api/ontology/draft", post(ontology_draft))
+        .route("/api/ontology/approve", post(ontology_approve))
         .route("/api/sources", get(get_sources))
         .route("/api/sources/run", post(run_sources))
         .route("/api/playground/data", get(playground_data))
@@ -517,11 +520,10 @@ async fn set_unit_costs(State(app): State<App>, W(ws): W, Json(costs): Json<BTre
 }
 
 /// the gross margin on ai usage this workspace drafts prices for
+/// the approved pricing ontology's margin target wins over the workspace setting
 fn target_margin(ws: &Ws) -> f64 {
-    ws.db
-        .get::<f64>("target_margin_pct")
-        .ok()
-        .flatten()
+    crate::ontology::margin_target(&ws.db)
+        .or_else(|| ws.db.get::<f64>("target_margin_pct").ok().flatten())
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(pricing::MIN_TARGET_MARGIN_PCT, pricing::MAX_TARGET_MARGIN_PCT))
         .unwrap_or(pricing::DEFAULT_TARGET_MARGIN_PCT)
@@ -539,6 +541,7 @@ fn margin_view(app: &App, ws: &Ws) -> Result<Value, ApiError> {
         // the models on screen were drafted at another margin: ask the ai again to use this one
         "drafted_at_pct": drafted,
         "stale": drafted.is_some_and(|d| d != pct),
+        "from_ontology": crate::ontology::margin_target(&ws.db).is_some(),
         "demo": is_demo(app, ws),
     }))
 }
@@ -554,6 +557,12 @@ struct MarginIn {
 
 async fn set_target_margin(State(app): State<App>, W(ws): W, Json(body): Json<MarginIn>) -> R<Value> {
     writable(&app, &ws, "change the target margin")?;
+    if let Some(o) = crate::ontology::approved(&ws.db)? {
+        return Err(bad(
+            StatusCode::CONFLICT,
+            format!("Version {} of the pricing ontology sets the margin target. Draft and approve a new version to change it.", o.version),
+        ));
+    }
     let v = body.target_margin_pct;
     if !v.is_finite() || !(pricing::MIN_TARGET_MARGIN_PCT..=pricing::MAX_TARGET_MARGIN_PCT).contains(&v) {
         return Err(bad(
@@ -1836,7 +1845,14 @@ async fn audr_records(State(app): State<App>, W(ws): W, headers: HeaderMap, body
         }
     }
     let out = ws.db.ingest_audr(&keep)?.map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
-    Ok(Json(json!({"stored": out.stored, "duplicates": out.duplicates, "unpriced": out.unpriced, "ignored": ignored})))
+    // the runs this batch touched, counted with the pricing ontology's outcome rule
+    let runs: Vec<String> = keep.iter().map(|r| r.run_id.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let rows = if runs.is_empty() { vec![] } else { ws.db.audr_task_rows(None, &runs, 0, 0)? };
+    let (resolved, total) = crate::ontology::count_tasks(&crate::ontology::outcome_rule(&ws.db), &rows);
+    Ok(Json(json!({
+        "stored": out.stored, "duplicates": out.duplicates, "unpriced": out.unpriced, "ignored": ignored,
+        "tasks": {"resolved": resolved, "total": total},
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1880,6 +1896,47 @@ async fn harness_rule_set(State(app): State<App>, W(ws): W, Json(rule): Json<cra
     rule.check().map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
     crate::harness::save_rule(&ws.db, &rule)?;
     Ok(Json(json!(rule)))
+}
+
+/// the approved pricing ontology, else the saved draft, else a draft built now
+/// and not saved (so the look-only demo can show one too)
+async fn ontology_get(W(ws): W) -> R<Value> {
+    if let Some(o) = crate::ontology::approved(&ws.db)? {
+        let pending = crate::ontology::draft(&ws.db)?.is_some();
+        return Ok(Json(json!({"ontology": o, "draft_pending": pending})));
+    }
+    if let Some(d) = crate::ontology::draft(&ws.db)? {
+        return Ok(Json(json!({"ontology": d, "saved": true})));
+    }
+    let snap: Option<Snapshot> = ws.db.get("snapshot")?;
+    let d = crate::ontology::build_draft(snap.as_ref(), &ws.db, target_margin(&ws), chrono::Utc::now().timestamp())?;
+    Ok(Json(json!({"ontology": d, "saved": false})))
+}
+
+async fn ontology_draft(State(app): State<App>, W(ws): W) -> R<Value> {
+    writable(&app, &ws, "draft a pricing ontology")?;
+    let snap: Option<Snapshot> = ws.db.get("snapshot")?;
+    let d = crate::ontology::build_draft(snap.as_ref(), &ws.db, target_margin(&ws), chrono::Utc::now().timestamp())?;
+    crate::ontology::save_draft(&ws.db, &d)?;
+    Ok(Json(json!({"ontology": d, "saved": true})))
+}
+
+#[derive(Deserialize)]
+struct ApproveIn {
+    approved_by: String,
+    /// an edited copy; without it the saved draft is approved
+    #[serde(default)]
+    ontology: Option<crate::ontology::Ontology>,
+}
+
+async fn ontology_approve(State(app): State<App>, W(ws): W, Json(body): Json<ApproveIn>) -> R<Value> {
+    writable(&app, &ws, "approve a pricing ontology")?;
+    let o = match body.ontology {
+        Some(o) => o,
+        None => crate::ontology::draft(&ws.db)?.ok_or_else(|| bad(StatusCode::CONFLICT, "No draft to approve. POST /api/ontology/draft first"))?,
+    };
+    let o = crate::ontology::approve(&ws.db, o, &body.approved_by, chrono::Utc::now().timestamp())?.map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
+    Ok(Json(json!({"ontology": o})))
 }
 
 #[derive(Deserialize, Default)]

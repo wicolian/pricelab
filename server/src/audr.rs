@@ -14,6 +14,9 @@ pub struct AudrRec {
     pub component: String,
     /// (run_id, span_id), encoded so two different pairs never collide
     pub merge_key: String,
+    pub run_id: String,
+    /// run.outcome, sent only by the harness when a run ends
+    pub outcome: Option<String>,
     pub customer: String,
     pub feature: String,
     pub model: String,
@@ -132,6 +135,13 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
     }
     let run_id = need(v, "run.run_id", 8, 64)?;
     let span_id = need(v, "run.span_id", 1, 128)?;
+    let outcome = match v.get("run").and_then(|r| r.get("outcome")) {
+        None | Some(Value::Null) => None,
+        Some(o) => match o.as_str() {
+            Some(o @ ("resolved" | "escalated" | "abandoned" | "failed")) => Some(o.to_string()),
+            _ => return Err("run.outcome must be resolved, escalated, abandoned or failed".into()),
+        },
+    };
     let block = if is_model { "llm" } else { "tool" };
     let other = if is_model { "tool" } else { "llm" };
     if !v
@@ -216,6 +226,8 @@ pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
         corrects,
         component: component.to_string(),
         merge_key: format!("{}:{run_id}:{span_id}", run_id.len()),
+        run_id: run_id.to_string(),
+        outcome,
         customer,
         feature,
         model,

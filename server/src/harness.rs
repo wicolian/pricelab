@@ -46,6 +46,15 @@ pub struct Decision {
     /// the customer cost more than they paid in the last margin check
     pub losing: bool,
     pub reason: String,
+    /// the customer's harness runs in the last 30 days, and how many count as
+    /// resolved under the pricing ontology's outcome rule
+    pub tasks: Tasks,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Tasks {
+    pub resolved: usize,
+    pub total: usize,
 }
 
 const RULE_KEY: &str = "harness_rule";
@@ -70,8 +79,12 @@ fn losing(db: &Db, customer: &str) -> Result<Option<bool>> {
 }
 
 pub fn check(db: &Db, customer: &str, model: &str) -> Result<Decision> {
+    let now = chrono::Utc::now().timestamp();
+    let rows = db.audr_task_rows(Some(customer), &[], now - 30 * 86_400, now + 86_400)?;
+    let (resolved, total) = crate::ontology::count_tasks(&crate::ontology::outcome_rule(db), &rows);
+    let tasks = Tasks { resolved, total };
     let rule = rule(db)?;
-    let allow = |losing: bool, reason: &str| Decision { decision: Action::Allow, model: model.to_string(), losing, reason: reason.to_string() };
+    let allow = |losing: bool, reason: &str| Decision { decision: Action::Allow, model: model.to_string(), losing, reason: reason.to_string(), tasks };
     let Some(losing) = losing(db, customer)? else {
         return Ok(allow(false, "No margin data for this customer yet"));
     };
@@ -85,6 +98,7 @@ pub fn check(db: &Db, customer: &str, model: &str) -> Result<Decision> {
             model: cheaper.to_string(),
             losing: true,
             reason: format!("This customer costs more than they pay, so the call moves to {cheaper}"),
+            tasks,
         },
         (Action::Downgrade, _) => allow(true, "This customer costs more than they pay, and the call already uses the cheaper model"),
         (Action::Cap, _) => Decision {
@@ -92,6 +106,7 @@ pub fn check(db: &Db, customer: &str, model: &str) -> Result<Decision> {
             model: model.to_string(),
             losing: true,
             reason: "This customer costs more than they pay, so AI calls are capped".into(),
+            tasks,
         },
     })
 }
