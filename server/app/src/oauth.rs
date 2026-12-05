@@ -159,14 +159,26 @@ pub fn save(db: &Db, vault: &Vault, tok: &TokenResponse, app: AppKind, email: &s
     Ok(a)
 }
 
-/// refresh an account's access token. stripe rolls the refresh token on every use, so both are stored again
-pub async fn refresh(db: &Db, vault: &Vault, setup: &Setup, account: &str) -> Result<(Account, String)> {
+/// refresh an account's access token for one workspace. the token is bound to the account, its
+/// mode and the workspace its sign-in points at now: a workspace the account no longer signs in
+/// to, or one of the other mode (`livemode`, when the caller knows the workspace's mode), gets
+/// nothing. stripe rolls the refresh token on every use, so both are stored again
+pub async fn refresh(db: &Db, vault: &Vault, setup: &Setup, account: &str, ws: &str, livemode: Option<bool>) -> Result<(Account, String)> {
     let mut a: Account = db.get(&key(account))?.ok_or_else(|| anyhow!("No Stripe connection for {account}"))?;
+    if a.ws != ws {
+        bail!("The Stripe sign-in of {account} now belongs to another workspace");
+    }
+    if livemode.is_some_and(|m| m != a.livemode) {
+        bail!("The Stripe sign-in of {account} is in the other mode than this workspace");
+    }
     let owner = setup.owner_key.as_deref().ok_or_else(|| anyhow!("Stripe sign-in is not set up on this server"))?;
     let rt = vault.open(&a.refresh)?;
     let tok = exchange(owner, &[("grant_type", "refresh_token"), ("refresh_token", &rt)]).await?;
     if tok.stripe_user_id != a.account {
         bail!("Stripe returned a token for another account");
+    }
+    if tok.livemode != a.livemode {
+        bail!("Stripe returned a token in the other mode");
     }
     a.access = vault.seal(&tok.access_token)?;
     a.refresh = vault.seal(&tok.refresh_token)?;
@@ -202,5 +214,40 @@ mod tests {
         assert_eq!(admit(&tok(false), None, 1_800_000_000).unwrap(), None);
         assert_eq!(admit(&tok(true), None, 1_800_000_000), Err(licence::LicenceError::Missing));
         assert_eq!(admit(&tok(true), Some("pricelab-licence-1.e30.AAAA"), 1_800_000_000).unwrap_err(), licence::LicenceError::Malformed);
+    }
+
+    /// T4: a refresh is bound to the account, its mode and the workspace its sign-in points at.
+    /// after a sign-in in the other mode, the older workspace gets no token at all (before any
+    /// call to Stripe), so it never runs on the other mode's token
+    #[tokio::test]
+    async fn a_refresh_never_feeds_a_workspace_the_sign_in_left() {
+        let path = std::env::temp_dir().join(format!("pricelab-oauth-test-{}.db", uuid::Uuid::new_v4().simple()));
+        let db = Db::open(&path.display().to_string()).unwrap();
+        let vault = Vault::from_b64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+        let tok = TokenResponse {
+            access_token: "at".into(),
+            refresh_token: "rt".into(),
+            stripe_user_id: "acct_fixture".into(),
+            livemode: true,
+            expires_in: Some(3600),
+        };
+        // the account first signed in to "ws-test" in test mode, then to "ws-live" in live mode
+        save(&db, &vault, &TokenResponse { livemode: false, ..tok.clone() }, AppKind::Reader, "", "", "ws-test").unwrap();
+        save(&db, &vault, &tok, AppKind::Reader, "", "", "ws-live").unwrap();
+        // no owner key: a refresh that passes the binding stops at "not set up", with no network call
+        let setup = Setup::default();
+        let err = |ws: &'static str, mode: Option<bool>| {
+            let (db, vault, setup) = (&db, &vault, &setup);
+            async move { format!("{:#}", refresh(db, vault, setup, "acct_fixture", ws, mode).await.unwrap_err()) }
+        };
+        assert!(err("ws-test", Some(false)).await.contains("another workspace"), "the test-mode workspace the sign-in left");
+        assert!(err("ws-test", None).await.contains("another workspace"), "a restore of it");
+        assert!(err("ws-live", Some(false)).await.contains("other mode"), "the live workspace's id with a test-mode client");
+        // the workspace the sign-in points at, in its mode, passes the binding
+        assert!(err("ws-live", Some(true)).await.contains("not set up"));
+        assert!(err("ws-live", None).await.contains("not set up"));
+        for suffix in ["", "-wal", "-shm"] {
+            std::fs::remove_file(format!("{}{suffix}", path.display())).ok();
+        }
     }
 }
