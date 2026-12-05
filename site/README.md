@@ -31,8 +31,11 @@ where the server keeps its database). the build itself makes no network calls.
 
 ## screenshots
 
-`public/shots/*.webp` are real screens of the live demo, light and dark. `<x-shot name="margin" alt="...">` in a page
-becomes a `<picture>` that picks the dark file when the reader's system is dark.
+`public/shots/*.webp` are real screens of the live demo, cropped to the one part each caption names, so the text stays
+readable. each is taken at a 760 px window (desktop columns) and a 390 px window (phones), light and dark:
+`python3 scripts/shots.py` (needs agent-browser and pillow) writes the files and their sizes to `content/shots.json`.
+`<x-shot name="margin" alt="...">` in a page becomes a `<picture>` that picks the phone crop under 560 px and the dark
+file when the reader's system is dark. a name with no size in `content/shots.json` fails the build.
 
 ## rules the check enforces
 
