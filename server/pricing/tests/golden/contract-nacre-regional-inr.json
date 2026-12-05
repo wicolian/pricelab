@@ -1,0 +1,80 @@
+{
+  "billed_through": "2026-02-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "customer": "Nacre Loom Analytics",
+    "id": "contract-nacre-regional-inr",
+    "list": {
+      "charges": [
+        {
+          "id": "api",
+          "label": "API calls",
+          "price": {
+            "kind": "per_unit",
+            "rate": "6.25"
+          },
+          "unit": "call"
+        }
+      ],
+      "currency": "inr",
+      "id": "api",
+      "name": "API",
+      "units": [
+        {
+          "id": "call",
+          "name": "call",
+          "over_time": "sum",
+          "source": {
+            "kind": "meter",
+            "meter": "calls"
+          }
+        }
+      ]
+    },
+    "start": "2026-01-01"
+  },
+  "statement": {
+    "contract": "contract-nacre-regional-inr",
+    "currency": "inr",
+    "invoices": [
+      {
+        "issued_on": "2026-02-01",
+        "lines": [
+          {
+            "amount": 76875,
+            "charge": "api",
+            "end": "2026-02-01",
+            "how": "123 calls at $6.25 each = $768.75",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "123",
+            "start": "2026-01-01"
+          }
+        ],
+        "total": 76875
+      }
+    ],
+    "total": 76875
+  },
+  "usage": [
+    {
+      "day": "2026-01-06",
+      "meter": "calls",
+      "quantity": 123
+    }
+  ],
+  "words": [
+    "Nacre Loom Analytics is on API from 2026-01-01, running until cancelled.",
+    "1 call = 1 calls event.",
+    "List price, API calls: $6.25 per call.",
+    "Billed monthly on calendar periods (from the 1st), in arrears, on actual usage at period end.",
+    "No minimum: they pay only for what they use.",
+    "Invoice of 2026-02-01: API calls, 2026-01-01 to 2026-01-31: 123 calls at $6.25 each = $768.75. Total $768.75.",
+    "All invoices: $768.75."
+  ]
+}

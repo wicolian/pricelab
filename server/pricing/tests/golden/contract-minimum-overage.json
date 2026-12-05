@@ -1,0 +1,177 @@
+{
+  "billed_through": "2026-04-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "customer": "Mallow Antler Research",
+    "id": "contract-minimum-overage",
+    "list": {
+      "charges": [
+        {
+          "id": "api",
+          "label": "API calls",
+          "price": {
+            "kind": "per_unit",
+            "rate": "0.03"
+          },
+          "unit": "call"
+        },
+        {
+          "id": "platform",
+          "label": "Platform fee",
+          "price": {
+            "amount": 6000,
+            "kind": "flat"
+          }
+        }
+      ],
+      "currency": "usd",
+      "id": "api",
+      "name": "API",
+      "units": [
+        {
+          "id": "call",
+          "name": "call",
+          "over_time": "sum",
+          "source": {
+            "kind": "meter",
+            "meter": "calls"
+          }
+        }
+      ]
+    },
+    "minimum": {
+      "counts": "all",
+      "per_period": 12000
+    },
+    "start": "2026-01-01"
+  },
+  "statement": {
+    "contract": "contract-minimum-overage",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-02-01",
+        "lines": [
+          {
+            "amount": 6000,
+            "charge": "platform",
+            "end": "2026-02-01",
+            "how": "$60.00 a period",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-01-01"
+          },
+          {
+            "amount": 5997,
+            "charge": "api",
+            "end": "2026-02-01",
+            "how": "1,999 calls at $0.03 each = $59.97",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "1999",
+            "start": "2026-01-01"
+          },
+          {
+            "amount": 3,
+            "charge": "minimum",
+            "end": "2026-02-01",
+            "how": "minimum $120.00, spend $119.97: top-up $0.03",
+            "kind": "minimum",
+            "label": "Minimum top-up",
+            "quantity": "0",
+            "start": "2026-01-01"
+          }
+        ],
+        "total": 12000
+      },
+      {
+        "issued_on": "2026-03-01",
+        "lines": [
+          {
+            "amount": 6000,
+            "charge": "platform",
+            "end": "2026-03-01",
+            "how": "$60.00 a period",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-02-01"
+          },
+          {
+            "amount": 6000,
+            "charge": "api",
+            "end": "2026-03-01",
+            "how": "2,000 calls at $0.03 each = $60.00",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "2000",
+            "start": "2026-02-01"
+          }
+        ],
+        "total": 12000
+      },
+      {
+        "issued_on": "2026-04-01",
+        "lines": [
+          {
+            "amount": 6000,
+            "charge": "platform",
+            "end": "2026-04-01",
+            "how": "$60.00 a period",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-03-01"
+          },
+          {
+            "amount": 6003,
+            "charge": "api",
+            "end": "2026-04-01",
+            "how": "2,001 calls at $0.03 each = $60.03",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "2001",
+            "start": "2026-03-01"
+          }
+        ],
+        "total": 12003
+      }
+    ],
+    "total": 36003
+  },
+  "usage": [
+    {
+      "day": "2026-01-20",
+      "meter": "calls",
+      "quantity": 1999
+    },
+    {
+      "day": "2026-02-20",
+      "meter": "calls",
+      "quantity": 2000
+    },
+    {
+      "day": "2026-03-20",
+      "meter": "calls",
+      "quantity": 2001
+    }
+  ],
+  "words": [
+    "Mallow Antler Research is on API from 2026-01-01, running until cancelled.",
+    "1 call = 1 calls event.",
+    "List price, API calls: $0.03 per call.",
+    "List price, Platform fee: $60.00 a period.",
+    "Billed monthly on calendar periods (from the 1st): fixed fees in arrears, usage in arrears on actual usage at period end.",
+    "Minimum: at least $120.00 in all each billing period; a shortfall is billed as a top-up.",
+    "Invoice of 2026-02-01: Platform fee, 2026-01-01 to 2026-01-31: $60.00 a period; API calls, 2026-01-01 to 2026-01-31: 1,999 calls at $0.03 each = $59.97; Minimum top-up, 2026-01-01 to 2026-01-31: minimum $120.00, spend $119.97: top-up $0.03. Total $120.00.",
+    "Invoice of 2026-03-01: Platform fee, 2026-02-01 to 2026-02-28: $60.00 a period; API calls, 2026-02-01 to 2026-02-28: 2,000 calls at $0.03 each = $60.00. Total $120.00.",
+    "Invoice of 2026-04-01: Platform fee, 2026-03-01 to 2026-03-31: $60.00 a period; API calls, 2026-03-01 to 2026-03-31: 2,001 calls at $0.03 each = $60.03. Total $120.03.",
+    "All invoices: $360.03."
+  ]
+}

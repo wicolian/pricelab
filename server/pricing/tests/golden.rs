@@ -6,6 +6,8 @@
 use pricelab_pricing::{explain, fixtures, statement};
 use std::path::PathBuf;
 
+mod golden_contracts;
+
 #[test]
 fn every_fixture_matches_its_golden_file() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");

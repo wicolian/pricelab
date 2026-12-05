@@ -1,0 +1,163 @@
+{
+  "billed_through": "2027-01-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 3,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "commit": {
+      "counts": "usage",
+      "years": [
+        100000
+      ]
+    },
+    "customer": "Brindle Quill Labs",
+    "end": "2027-01-01",
+    "id": "contract-annual-commit",
+    "list": {
+      "charges": [
+        {
+          "id": "api",
+          "label": "API calls",
+          "price": {
+            "kind": "per_unit",
+            "rate": "0.02"
+          },
+          "unit": "call"
+        }
+      ],
+      "currency": "usd",
+      "id": "api",
+      "name": "API",
+      "units": [
+        {
+          "id": "call",
+          "name": "call",
+          "over_time": "sum",
+          "source": {
+            "kind": "meter",
+            "meter": "calls"
+          }
+        }
+      ]
+    },
+    "start": "2026-01-01"
+  },
+  "statement": {
+    "contract": "contract-annual-commit",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-04-01",
+        "lines": [
+          {
+            "amount": 24690,
+            "charge": "api",
+            "end": "2026-04-01",
+            "how": "12,345 calls at $0.02 each = $246.90",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "12345",
+            "start": "2026-01-01"
+          }
+        ],
+        "total": 24690
+      },
+      {
+        "issued_on": "2026-07-01",
+        "lines": [
+          {
+            "amount": 13578,
+            "charge": "api",
+            "end": "2026-07-01",
+            "how": "6,789 calls at $0.02 each = $135.78",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "6789",
+            "start": "2026-04-01"
+          }
+        ],
+        "total": 13578
+      },
+      {
+        "issued_on": "2026-10-01",
+        "lines": [
+          {
+            "amount": 2222,
+            "charge": "api",
+            "end": "2026-10-01",
+            "how": "1,111 calls at $0.02 each = $22.22",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "1111",
+            "start": "2026-07-01"
+          }
+        ],
+        "total": 2222
+      },
+      {
+        "issued_on": "2027-01-01",
+        "lines": [
+          {
+            "amount": 31110,
+            "charge": "api",
+            "end": "2027-01-01",
+            "how": "15,555 calls at $0.02 each = $311.10",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "15555",
+            "start": "2026-10-01"
+          },
+          {
+            "amount": 28400,
+            "charge": "commit",
+            "end": "2027-01-01",
+            "how": "year 1 commit $1,000.00, spend $716.00: true-up $284.00",
+            "kind": "true_up",
+            "label": "Commit true-up, year 1",
+            "quantity": "0",
+            "start": "2026-01-01"
+          }
+        ],
+        "total": 59510
+      }
+    ],
+    "total": 100000
+  },
+  "usage": [
+    {
+      "day": "2026-02-10",
+      "meter": "calls",
+      "quantity": 12345
+    },
+    {
+      "day": "2026-05-10",
+      "meter": "calls",
+      "quantity": 6789
+    },
+    {
+      "day": "2026-08-10",
+      "meter": "calls",
+      "quantity": 1111
+    },
+    {
+      "day": "2026-11-10",
+      "meter": "calls",
+      "quantity": 15555
+    }
+  ],
+  "words": [
+    "Brindle Quill Labs is on API from 2026-01-01 to 2026-12-31.",
+    "1 call = 1 calls event.",
+    "List price, API calls: $0.02 per call.",
+    "Billed quarterly on calendar periods (from the 1st), in arrears, on actual usage at period end.",
+    "Annual commit (year 1 $1,000.00; later years keep the last amount). usage counts toward it, and a shortfall is billed as a true-up at the end of each contract year.",
+    "Invoice of 2026-04-01: API calls, 2026-01-01 to 2026-03-31: 12,345 calls at $0.02 each = $246.90. Total $246.90.",
+    "Invoice of 2026-07-01: API calls, 2026-04-01 to 2026-06-30: 6,789 calls at $0.02 each = $135.78. Total $135.78.",
+    "Invoice of 2026-10-01: API calls, 2026-07-01 to 2026-09-30: 1,111 calls at $0.02 each = $22.22. Total $22.22.",
+    "Invoice of 2027-01-01: API calls, 2026-10-01 to 2026-12-31: 15,555 calls at $0.02 each = $311.10; Commit true-up, year 1, 2026-01-01 to 2026-12-31: year 1 commit $1,000.00, spend $716.00: true-up $284.00. Total $595.10.",
+    "All invoices: $1,000.00."
+  ]
+}

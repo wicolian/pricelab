@@ -1,0 +1,134 @@
+{
+  "billed_through": "2028-07-01",
+  "contract": {
+    "billing": {
+      "anchor": "anniversary",
+      "every_months": 12,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "commit": {
+      "counts": "usage",
+      "years": [
+        1200000,
+        1800000
+      ]
+    },
+    "customer": "Orchard Robotics",
+    "end": "2028-07-01",
+    "id": "contract-ramped-commit",
+    "initial_term_end": "2028-07-01",
+    "list": {
+      "charges": [
+        {
+          "id": "compute",
+          "label": "Compute jobs",
+          "price": {
+            "kind": "per_unit",
+            "rate": "0.05"
+          },
+          "unit": "job"
+        }
+      ],
+      "currency": "usd",
+      "id": "compute",
+      "name": "Compute",
+      "units": [
+        {
+          "id": "job",
+          "name": "job",
+          "over_time": "sum",
+          "source": {
+            "kind": "meter",
+            "meter": "jobs"
+          }
+        }
+      ]
+    },
+    "overrides": [
+      {
+        "charge": "compute",
+        "from": "2027-07-01",
+        "kind": "rate",
+        "rate": "0.045"
+      }
+    ],
+    "start": "2026-07-01"
+  },
+  "statement": {
+    "contract": "contract-ramped-commit",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2027-07-01",
+        "lines": [
+          {
+            "amount": 1200000,
+            "charge": "compute",
+            "end": "2027-07-01",
+            "how": "240,000 jobs at $0.05 each = $12,000.00",
+            "kind": "usage",
+            "label": "Compute jobs",
+            "quantity": "240000",
+            "start": "2026-07-01"
+          }
+        ],
+        "notes": [
+          "The year 1 commit $12,000.00, spend $12,000.00: the commit is met."
+        ],
+        "total": 1200000
+      },
+      {
+        "issued_on": "2028-07-01",
+        "lines": [
+          {
+            "amount": 1799996,
+            "charge": "compute",
+            "end": "2028-07-01",
+            "how": "399,999 jobs at $0.045 each = $17,999.96",
+            "kind": "usage",
+            "label": "Compute jobs",
+            "quantity": "399999",
+            "start": "2027-07-01"
+          },
+          {
+            "amount": 4,
+            "charge": "commit",
+            "end": "2028-07-01",
+            "how": "year 2 commit $18,000.00, spend $17,999.96: true-up $0.04",
+            "kind": "true_up",
+            "label": "Commit true-up, year 2",
+            "quantity": "0",
+            "start": "2027-07-01"
+          }
+        ],
+        "total": 1800000
+      }
+    ],
+    "total": 3000000
+  },
+  "usage": [
+    {
+      "day": "2027-06-30",
+      "meter": "jobs",
+      "quantity": 240000
+    },
+    {
+      "day": "2027-07-01",
+      "meter": "jobs",
+      "quantity": 399999
+    }
+  ],
+  "words": [
+    "Orchard Robotics is on Compute from 2026-07-01 to 2028-06-30.",
+    "The initial term ends on 2028-06-30.",
+    "1 job = 1 jobs event.",
+    "List price, Compute jobs: $0.05 per job.",
+    "Contract rate for compute: $0.045 each, from 2027-07-01.",
+    "Billed yearly on periods from the contract's start day, in arrears, on actual usage at period end.",
+    "Annual commit (year 1 $12,000.00, year 2 $18,000.00; later years keep the last amount). usage counts toward it, and a shortfall is billed as a true-up at the end of each contract year.",
+    "Invoice of 2027-07-01: Compute jobs, 2026-07-01 to 2027-06-30: 240,000 jobs at $0.05 each = $12,000.00; The year 1 commit $12,000.00, spend $12,000.00: the commit is met. Total $12,000.00.",
+    "Invoice of 2028-07-01: Compute jobs, 2027-07-01 to 2028-06-30: 399,999 jobs at $0.045 each = $17,999.96; Commit true-up, year 2, 2027-07-01 to 2028-06-30: year 2 commit $18,000.00, spend $17,999.96: true-up $0.04. Total $18,000.00.",
+    "All invoices: $30,000.00."
+  ]
+}

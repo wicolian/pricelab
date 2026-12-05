@@ -1,0 +1,98 @@
+{
+  "billed_through": "2026-03-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "customer": "Fallow Kite Systems",
+    "id": "contract-upgrade-proration",
+    "list": {
+      "charges": [
+        {
+          "id": "platform",
+          "label": "Platform fee",
+          "price": {
+            "amount": 9900,
+            "kind": "flat"
+          }
+        }
+      ],
+      "currency": "usd",
+      "id": "api",
+      "name": "API",
+      "units": []
+    },
+    "overrides": [
+      {
+        "amount": 17900,
+        "charge": "platform",
+        "from": "2026-01-19",
+        "kind": "amount"
+      }
+    ],
+    "start": "2026-01-01"
+  },
+  "statement": {
+    "contract": "contract-upgrade-proration",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-02-01",
+        "lines": [
+          {
+            "amount": 5748,
+            "charge": "platform",
+            "end": "2026-01-19",
+            "how": "$99.00 a period, for 18 of 31 days",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-01-01"
+          },
+          {
+            "amount": 7506,
+            "charge": "platform",
+            "end": "2026-02-01",
+            "how": "$179.00 a period, for 13 of 31 days",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-01-19"
+          }
+        ],
+        "total": 13254
+      },
+      {
+        "issued_on": "2026-03-01",
+        "lines": [
+          {
+            "amount": 17900,
+            "charge": "platform",
+            "end": "2026-03-01",
+            "how": "$179.00 a period",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-02-01"
+          }
+        ],
+        "total": 17900
+      }
+    ],
+    "total": 31154
+  },
+  "usage": [],
+  "words": [
+    "Fallow Kite Systems is on API from 2026-01-01, running until cancelled.",
+    "List price, Platform fee: $99.00 a period.",
+    "Contract amount for platform: $179.00 a period, from 2026-01-19.",
+    "Billed monthly on calendar periods (from the 1st): fixed fees in arrears, usage in arrears on actual usage at period end.",
+    "No minimum: they pay only for what they use.",
+    "Invoice of 2026-02-01: Platform fee, 2026-01-01 to 2026-01-18: $99.00 a period, for 18 of 31 days; Platform fee, 2026-01-19 to 2026-01-31: $179.00 a period, for 13 of 31 days. Total $132.54.",
+    "Invoice of 2026-03-01: Platform fee, 2026-02-01 to 2026-02-28: $179.00 a period. Total $179.00.",
+    "All invoices: $311.54."
+  ]
+}

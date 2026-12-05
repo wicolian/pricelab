@@ -1,0 +1,96 @@
+{
+  "billed_through": "2026-02-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "customer": "Pebble Frond Compute",
+    "id": "contract-tiers-volume",
+    "list": {
+      "charges": [
+        {
+          "id": "api",
+          "label": "API calls",
+          "price": {
+            "kind": "tiered",
+            "mode": "volume",
+            "tiers": [
+              {
+                "flat": 0,
+                "rate": "0.01",
+                "up_to": "10000"
+              },
+              {
+                "flat": 0,
+                "rate": "0.008",
+                "up_to": "100000"
+              },
+              {
+                "flat": 0,
+                "rate": "0.006"
+              }
+            ]
+          },
+          "unit": "call"
+        }
+      ],
+      "currency": "usd",
+      "id": "api",
+      "name": "API",
+      "units": [
+        {
+          "id": "call",
+          "name": "call",
+          "over_time": "sum",
+          "source": {
+            "kind": "meter",
+            "meter": "calls"
+          }
+        }
+      ]
+    },
+    "start": "2026-01-01"
+  },
+  "statement": {
+    "contract": "contract-tiers-volume",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-02-01",
+        "lines": [
+          {
+            "amount": 75002,
+            "charge": "api",
+            "end": "2026-02-01",
+            "how": "125,003 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $750.02",
+            "kind": "usage",
+            "label": "API calls",
+            "quantity": "125003",
+            "start": "2026-01-01"
+          }
+        ],
+        "total": 75002
+      }
+    ],
+    "total": 75002
+  },
+  "usage": [
+    {
+      "day": "2026-01-06",
+      "meter": "calls",
+      "quantity": 125003
+    }
+  ],
+  "words": [
+    "Pebble Frond Compute is on API from 2026-01-01, running until cancelled.",
+    "1 call = 1 calls event.",
+    "List price, API calls: volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) per call.",
+    "Billed monthly on calendar periods (from the 1st), in arrears, on actual usage at period end.",
+    "No minimum: they pay only for what they use.",
+    "Invoice of 2026-02-01: API calls, 2026-01-01 to 2026-01-31: 125,003 calls at volume tiers (up to 10,000 at $0.01, up to 100,000 at $0.008, above at $0.006) = $750.02. Total $750.02.",
+    "All invoices: $750.02."
+  ]
+}
