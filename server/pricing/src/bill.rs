@@ -1,0 +1,786 @@
+//! the billing run: a contract and its usage in, the invoices out, to the cent.
+//!
+//! the rules, in the order they apply:
+//! 1. periods: every `every_months`, from the 1st (calendar) or the start day (anniversary),
+//!    cut to the contract's term. only periods that are over by `to` are billed.
+//! 2. a period is split where an override starts or ends and where a contract year ends,
+//!    so a discount that ends mid-month prices each part at its own rate.
+//! 3. fixed fees (flat fees and seats) are prorated by days: amount x days used / days in
+//!    the full period. in advance they go on the invoice at the period's start; in arrears
+//!    on the one at its end. seats in advance are the count on the period's first day.
+//! 4. usage is always billed after the period. per charge: the period's units, less the
+//!    included allowance, less prepaid credits; the rest is priced by the charge's shape.
+//!    tiers count the billed units of the whole period, across its parts.
+//! 5. a cap cuts a usage charge to its cap with a negative line.
+//! 6. at the end of a contract year, a commit shortfall is billed as a true-up. a year cut
+//!    short by the contract's end has its commit prorated by days.
+//! 7. each invoice line is rounded once, to the cent, by the contract's rounding rule.
+
+use crate::contract::{Billing, Contract, Counts, Timing};
+use crate::error::Error;
+use crate::explain::price_words;
+use crate::money::{Cents, MICRO, Qty, Rounding, exact_cents, fmt_cents, fmt_qty, share, to_cents};
+use crate::price::{AllowancePer, Charge, Plan, Price};
+use crate::unit::{Ledger, Source, Usage};
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// what a line is for
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineKind {
+    Fixed,
+    Usage,
+    Credits,
+    Cap,
+    TrueUp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    pub kind: LineKind,
+    pub charge: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    /// the service days this line covers: `[start, end)`
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    /// the units this line bills (after allowances and credits)
+    pub quantity: Qty,
+    pub amount: Cents,
+    /// how the amount was worked out, in plain words
+    pub how: String,
+}
+
+/// prepaid credits in one period
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditState {
+    pub granted: Qty,
+    pub used: Qty,
+    pub expired: Qty,
+    pub forfeited: Qty,
+    pub balance: Qty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invoice {
+    pub issued_on: NaiveDate,
+    pub lines: Vec<Line>,
+    pub total: Cents,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<CreditState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Statement {
+    pub contract: String,
+    pub currency: String,
+    pub invoices: Vec<Invoice>,
+    pub total: Cents,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Period {
+    /// the nominal period
+    ns: NaiveDate,
+    ne: NaiveDate,
+    /// the part of it inside the contract
+    cs: NaiveDate,
+    ce: NaiveDate,
+}
+
+struct Grant {
+    left: Qty,
+    last_period: usize,
+}
+
+#[derive(Default)]
+struct Run {
+    grants: Vec<Grant>,
+    year_allowance: BTreeMap<(String, u32, String), Qty>,
+    spend: BTreeMap<u32, Cents>,
+}
+
+struct Group {
+    fixed: Vec<Line>,
+    usage: Vec<Line>,
+    notes: Vec<String>,
+    credits: Option<CreditState>,
+}
+
+fn days(a: NaiveDate, b: NaiveDate) -> i64 {
+    (b - a).num_days()
+}
+
+fn qmin(a: Qty, b: Qty) -> Qty {
+    Qty(a.0.min(b.0))
+}
+
+/// every invoice of a contract for the periods that are over by `to`
+///
+/// # Errors
+/// [`Error::Invalid`] when the contract does not hold together, [`Error::Overflow`] or
+/// [`Error::Date`] when a number or a date is out of range
+#[tracing::instrument(level = "debug", skip_all, fields(contract = %c.id, to = %to, records = usage.len()))]
+pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Statement, Error> {
+    c.validate()?;
+    let ledger = Ledger { usage };
+    let periods = periods(c, to)?;
+    let mut run = Run::default();
+    let mut groups = Vec::with_capacity(periods.len());
+    for (k, p) in periods.iter().enumerate() {
+        groups.push(period(c, &ledger, *p, k, &mut run)?);
+    }
+    let mut invoices = vec![];
+    match c.billing.fixed_fees {
+        Timing::Arrears => {
+            for (p, g) in periods.iter().zip(groups) {
+                let mut lines = g.fixed;
+                lines.extend(g.usage);
+                invoices.push(invoice(p.ce, lines, g.notes, g.credits));
+            }
+        }
+        Timing::Advance => {
+            let mut carry: Option<Group> = None;
+            for (p, g) in periods.iter().zip(groups) {
+                let Group {
+                    fixed,
+                    usage,
+                    notes,
+                    credits,
+                } = g;
+                let mut lines = fixed;
+                let (mut n, mut cr) = (vec![], None);
+                if let Some(prev) = carry.take() {
+                    lines.extend(prev.usage);
+                    n = prev.notes;
+                    cr = prev.credits;
+                }
+                invoices.push(invoice(p.cs, lines, n, cr));
+                carry = Some(Group {
+                    fixed: vec![],
+                    usage,
+                    notes,
+                    credits,
+                });
+            }
+            if let (Some(prev), Some(last)) = (carry, periods.last())
+                && c.end == Some(last.ce)
+            {
+                invoices.push(invoice(last.ce, prev.usage, prev.notes, prev.credits));
+            }
+        }
+    }
+    invoices.retain(|i| !i.lines.is_empty() || !i.notes.is_empty());
+    let total = invoices.iter().map(|i| i.total).sum();
+    tracing::debug!(invoices = invoices.len(), total, "priced");
+    Ok(Statement {
+        contract: c.id.clone(),
+        currency: c.list.currency.clone(),
+        invoices,
+        total,
+    })
+}
+
+/// one window of a list price book with no contract on top: what replay and what-if call for
+/// a month of a customer's usage. everything is billed for the whole window, nothing prorated
+///
+/// # Errors
+/// as [`statement`]
+pub fn price_window(
+    plan: &Plan,
+    usage: &[Usage],
+    from: NaiveDate,
+    to: NaiveDate,
+    rounding: Rounding,
+) -> Result<Invoice, Error> {
+    let c = Contract {
+        id: format!("{}-window", plan.id),
+        customer: String::new(),
+        list: plan.clone(),
+        start: from,
+        end: Some(to),
+        initial_term_end: None,
+        billing: Billing {
+            every_months: 1,
+            anchor: crate::contract::Anchor::Anniversary,
+            fixed_fees: Timing::Arrears,
+            rounding,
+        },
+        overrides: vec![],
+        commit: None,
+        credits: None,
+        bands: None,
+        account: None,
+    };
+    c.validate()?;
+    let p = Period {
+        ns: from,
+        ne: to,
+        cs: from,
+        ce: to,
+    };
+    let g = period(&c, &Ledger { usage }, p, 0, &mut Run::default())?;
+    let mut lines = g.fixed;
+    lines.extend(g.usage);
+    Ok(invoice(to, lines, g.notes, None))
+}
+
+fn invoice(
+    issued_on: NaiveDate,
+    lines: Vec<Line>,
+    notes: Vec<String>,
+    credits: Option<CreditState>,
+) -> Invoice {
+    let total = lines.iter().map(|l| l.amount).sum();
+    Invoice {
+        issued_on,
+        lines,
+        total,
+        notes,
+        credits,
+    }
+}
+
+fn periods(c: &Contract, to: NaiveDate) -> Result<Vec<Period>, Error> {
+    let mut out = vec![];
+    for k in 0..=2_400_u32 {
+        let ns = c.boundary(k)?;
+        let ne = c.boundary(k + 1)?;
+        if ns >= to || c.end.is_some_and(|e| ns >= e) {
+            return Ok(out);
+        }
+        let cs = ns.max(c.start);
+        let ce = c.end.map_or(ne, |e| ne.min(e));
+        if ce > to {
+            return Ok(out);
+        }
+        if cs < ce {
+            out.push(Period { ns, ne, cs, ce });
+        }
+    }
+    Err(Error::Invalid("more than 200 years of periods".into()))
+}
+
+/// the parts of a period with one price each: cut where an override starts or ends and where a contract year ends
+fn segments(c: &Contract, p: Period) -> Result<Vec<(NaiveDate, NaiveDate)>, Error> {
+    let mut cuts = vec![p.cs, p.ce];
+    for o in &c.overrides {
+        cuts.extend(o.window().from);
+        cuts.extend(o.window().until);
+    }
+    let mut y = 2;
+    loop {
+        let ys = c.year_start(y)?;
+        if ys >= p.ce {
+            break;
+        }
+        cuts.push(ys);
+        y += 1;
+    }
+    cuts.retain(|d| *d >= p.cs && *d <= p.ce);
+    cuts.sort_unstable();
+    cuts.dedup();
+    Ok(cuts.windows(2).map(|w| (w[0], w[1])).collect())
+}
+
+fn unit_name(plan: &Plan, ch: &Charge) -> String {
+    ch.unit
+        .as_deref()
+        .and_then(|u| plan.unit(u))
+        .map_or_else(String::new, |u| u.name.clone())
+}
+
+fn period(
+    con: &Contract,
+    ledger: &Ledger,
+    per: Period,
+    idx: usize,
+    run: &mut Run,
+) -> Result<Group, Error> {
+    let segs = segments(con, per)?;
+    let mut fixed = fixed_lines(con, ledger, per, &segs)?;
+    let mut credits = None;
+    if let Some(cr) = &con.credits {
+        let (line, state) = open_credits(cr, per, idx, run);
+        fixed.push(line);
+        credits = Some(state);
+    }
+    let mut usage = vec![];
+    for ch in con.list.charges.iter().filter(|ch| !con.list.is_fixed(ch)) {
+        usage.extend(usage_lines(
+            con,
+            ledger,
+            per,
+            &segs,
+            ch,
+            run,
+            credits.as_mut(),
+        )?);
+    }
+    if let Some(state) = credits.as_mut() {
+        state.balance = Qty(run.grants.iter().map(|gr| gr.left.0).sum());
+    }
+    let counted = |line: &Line| match con.commit.as_ref().map(|cm| cm.counts) {
+        Some(Counts::All) => line.kind != LineKind::TrueUp,
+        _ => matches!(line.kind, LineKind::Usage | LineKind::Cap),
+    };
+    for line in fixed
+        .iter()
+        .chain(usage.iter())
+        .filter(|line| counted(line))
+    {
+        *run.spend.entry(con.year_of(line.start)?).or_default() += line.amount;
+    }
+    let mut notes = vec![];
+    if let Some(cm) = &con.commit {
+        trueups(con, cm, per, run, &mut usage, &mut notes)?;
+    }
+    if let Some(note) = band_note(con, ledger, per)? {
+        notes.push(note);
+    }
+    Ok(Group {
+        fixed,
+        usage,
+        notes,
+        credits,
+    })
+}
+
+/// open a period of prepaid credits: expire old grants, add this one, cut it to the most a customer may hold
+fn open_credits(
+    cr: &crate::contract::Credits,
+    per: Period,
+    idx: usize,
+    run: &mut Run,
+) -> (Line, CreditState) {
+    let mut state = CreditState::default();
+    run.grants.retain(|gr| {
+        if gr.last_period < idx {
+            state.expired.0 += gr.left.0;
+            false
+        } else {
+            true
+        }
+    });
+    let mut grant = Grant {
+        left: cr.grant,
+        last_period: idx.saturating_add(usize::try_from(cr.rollover).unwrap_or(usize::MAX)),
+    };
+    if let Some(max) = cr.max_balance {
+        let held: i64 = run.grants.iter().map(|gr| gr.left.0).sum();
+        let room = (max.0 - held).max(0);
+        state.forfeited = Qty((grant.left.0 - room).max(0));
+        grant.left = qmin(grant.left, Qty(room));
+    }
+    state.granted = grant.left;
+    run.grants.push(grant);
+    let line = Line {
+        kind: LineKind::Credits,
+        charge: cr.charge.clone(),
+        label: "Prepaid credits".into(),
+        tenant: None,
+        start: per.cs,
+        end: per.ce,
+        quantity: cr.grant,
+        amount: cr.price,
+        how: format!(
+            "a pack of {} units for {}",
+            fmt_qty(cr.grant),
+            fmt_cents(cr.price)
+        ),
+    };
+    (line, state)
+}
+
+/// a true-up line for every contract year that ends in this period and fell short of its commit
+fn trueups(
+    con: &Contract,
+    cm: &crate::contract::Commit,
+    per: Period,
+    run: &Run,
+    usage: &mut Vec<Line>,
+    notes: &mut Vec<String>,
+) -> Result<(), Error> {
+    let mut year = 1;
+    loop {
+        let ys = con.year_start(year)?;
+        if ys >= per.ce {
+            return Ok(());
+        }
+        let nominal = con.year_start(year + 1)?;
+        let ye = con.end.map_or(nominal, |end| end.min(nominal));
+        if ye > per.cs && ye <= per.ce {
+            let slot = usize::try_from(year - 1)
+                .unwrap_or(usize::MAX)
+                .min(cm.years.len().saturating_sub(1));
+            let full = cm.years.get(slot).copied().unwrap_or(0);
+            let commit = if ye < nominal {
+                share(
+                    exact_cents(full),
+                    days(ys, ye),
+                    days(ys, nominal),
+                    con.billing.rounding,
+                )?
+            } else {
+                full
+            };
+            let spend = run.spend.get(&year).copied().unwrap_or(0);
+            let short = (commit - spend).max(0);
+            let cut = if ye < nominal {
+                format!(
+                    " ({} of {} days of {})",
+                    days(ys, ye),
+                    days(ys, nominal),
+                    fmt_cents(full)
+                )
+            } else {
+                String::new()
+            };
+            let what = format!(
+                "year {year} commit {}{cut}, spend {}",
+                fmt_cents(commit),
+                fmt_cents(spend)
+            );
+            if short > 0 {
+                usage.push(Line {
+                    kind: LineKind::TrueUp,
+                    charge: "commit".into(),
+                    label: format!("Commit true-up, year {year}"),
+                    tenant: None,
+                    start: ys,
+                    end: ye,
+                    quantity: Qty(0),
+                    amount: short,
+                    how: format!("{what}: true-up {}", fmt_cents(short)),
+                });
+            } else {
+                notes.push(format!("The {what}: the commit is met."));
+            }
+        }
+        year += 1;
+    }
+}
+
+/// the rate a priced band sets for `charge` this period: the band the contract year to date reaches at the period's end
+fn band_rate(
+    con: &Contract,
+    ledger: &Ledger,
+    per: Period,
+    charge: &str,
+) -> Result<Option<crate::money::Rate>, Error> {
+    let Some(bands) = &con.bands else {
+        return Ok(None);
+    };
+    let crate::contract::BandPricing::Priced {
+        charge: priced,
+        rates,
+    } = &bands.pricing
+    else {
+        return Ok(None);
+    };
+    if priced != charge {
+        return Ok(None);
+    }
+    let Some(unit) = con.list.unit(&bands.unit) else {
+        return Ok(None);
+    };
+    let last_day = per.ce.pred_opt().ok_or(Error::Date)?;
+    let ys = con.year_start(con.year_of(last_day)?)?;
+    Ok(rates
+        .get(bands.band(ledger.qty(unit, None, ys, per.ce)))
+        .copied())
+}
+
+/// where the contract year so far stands against the bands
+fn band_note(con: &Contract, ledger: &Ledger, per: Period) -> Result<Option<String>, Error> {
+    let Some(bands) = &con.bands else {
+        return Ok(None);
+    };
+    let Some(unit) = con.list.unit(&bands.unit) else {
+        return Ok(None);
+    };
+    let last_day = per.ce.pred_opt().ok_or(Error::Date)?;
+    let ys = con.year_start(con.year_of(last_day)?)?;
+    let ytd = ledger.qty(unit, None, ys, per.ce);
+    let idx = bands.band(ytd);
+    let band = match bands.edges.get(idx) {
+        Some(edge) => format!("in the {} {}s a year band", fmt_qty(*edge), unit.name),
+        None => format!(
+            "past the top band ({}+ {}s a year)",
+            bands
+                .edges
+                .last()
+                .map_or_else(String::new, |edge| fmt_qty(*edge)),
+            unit.name
+        ),
+    };
+    let tail = match &bands.pricing {
+        crate::contract::BandPricing::Illustrative => {
+            "Bands are a guide, not a minimum: the bill is the actual units.".to_string()
+        }
+        crate::contract::BandPricing::Priced { rates, .. } => format!(
+            "This band sets this period's rate: {} per {}. Bands are not a minimum: the bill is the actual units.",
+            rates
+                .get(idx)
+                .map_or_else(String::new, |r| crate::money::fmt_rate(*r)),
+            unit.name
+        ),
+    };
+    Ok(Some(format!(
+        "Contract year to date: {} {}s, {band}. {tail}",
+        fmt_qty(ytd),
+        unit.name
+    )))
+}
+
+fn fixed_lines(
+    c: &Contract,
+    ledger: &Ledger,
+    p: Period,
+    segs: &[(NaiveDate, NaiveDate)],
+) -> Result<Vec<Line>, Error> {
+    let r = c.billing.rounding;
+    let full = days(p.ns, p.ne);
+    let mut out = vec![];
+    for ch in c.list.charges.iter().filter(|ch| c.list.is_fixed(ch)) {
+        let unit = ch.unit.as_deref().and_then(|u| c.list.unit(u));
+        for (a, b) in segs {
+            let price = c.price_on(&ch.id, *a)?;
+            let q = match unit {
+                None => Qty::units(1),
+                Some(u) => match (&u.source, c.billing.fixed_fees) {
+                    (Source::Seats { meter }, Timing::Advance) => {
+                        Qty(ledger.at(meter, *a).saturating_mul(MICRO))
+                    }
+                    _ => ledger.qty(u, None, *a, *b),
+                },
+            };
+            let select = select_qty(c, ledger, &price, None, p);
+            let used = days(*a, *b);
+            let amount = share(price.fixed(q, select), used, full, r)?;
+            let what = if unit.is_some() {
+                format!(
+                    "{} {}s at {}",
+                    fmt_qty(q),
+                    unit_name(&c.list, ch),
+                    price_words(&price)
+                )
+            } else {
+                price_words(&price)
+            };
+            let how = if used == full {
+                what
+            } else {
+                format!("{what}, for {used} of {full} days")
+            };
+            out.push(Line {
+                kind: LineKind::Fixed,
+                charge: ch.id.clone(),
+                label: ch.label.clone(),
+                tenant: None,
+                start: *a,
+                end: *b,
+                quantity: q,
+                amount,
+                how,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn select_qty(
+    c: &Contract,
+    ledger: &Ledger,
+    price: &Price,
+    tenant: Option<&str>,
+    p: Period,
+) -> Option<Qty> {
+    match price {
+        Price::Tiered {
+            select_by: Some(u), ..
+        } => c.list.unit(u).map(|u| ledger.qty(u, tenant, p.cs, p.ce)),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn usage_lines(
+    con: &Contract,
+    ledger: &Ledger,
+    per: Period,
+    segs: &[(NaiveDate, NaiveDate)],
+    ch: &Charge,
+    run: &mut Run,
+    mut credits: Option<&mut CreditState>,
+) -> Result<Vec<Line>, Error> {
+    let rnd = con.billing.rounding;
+    let Some(unit) = ch.unit.as_deref().and_then(|u| con.list.unit(u)) else {
+        return Ok(vec![]);
+    };
+    let draws = con.credits.as_ref().is_some_and(|cr| cr.charge == ch.id);
+    let band_rate = band_rate(con, ledger, per, &ch.id)?;
+    let groups: Vec<Option<String>> = if ch.per_tenant {
+        ledger
+            .tenants(&unit.meters(), per.cs, per.ce)
+            .into_iter()
+            .map(Some)
+            .collect()
+    } else {
+        vec![None]
+    };
+    let mut out = vec![];
+    for group in groups {
+        let gt = group.as_deref();
+        // each part's units: the period's running total at the part's end, less the total before it
+        let mut qs = Vec::with_capacity(segs.len());
+        let mut before = Qty(0);
+        for (_, b) in segs {
+            let cum = ledger.qty(unit, gt, per.cs, *b);
+            qs.push(Qty(cum.0 - before.0));
+            before = cum;
+        }
+        let allowance = match &ch.included {
+            None => Qty(0),
+            Some(a) => match a.times.as_deref().and_then(|t| con.list.unit(t)) {
+                None => a.units,
+                Some(t) => {
+                    let n = ledger.qty(t, gt, per.cs, per.ce);
+                    Qty(
+                        i64::try_from(i128::from(a.units.0) * i128::from(n.0) / i128::from(MICRO))
+                            .map_err(|_| Error::Overflow)?,
+                    )
+                }
+            },
+        };
+        let mut left_in_period = allowance;
+        let mut parts = Vec::with_capacity(segs.len());
+        for ((a, _), q) in segs.iter().zip(&qs) {
+            let included = match ch.included.as_ref().map(|x| x.per) {
+                None => Qty(0),
+                Some(AllowancePer::Period) => {
+                    let take = qmin(left_in_period, *q);
+                    left_in_period.0 -= take.0;
+                    take
+                }
+                Some(AllowancePer::Year) => {
+                    let key = (
+                        ch.id.clone(),
+                        con.year_of(*a)?,
+                        group.clone().unwrap_or_default(),
+                    );
+                    let used = run.year_allowance.entry(key).or_default();
+                    let take = qmin(Qty((allowance.0 - used.0).max(0)), *q);
+                    used.0 += take.0;
+                    take
+                }
+            };
+            let mut covered = Qty(0);
+            if draws {
+                let mut want = q.0 - included.0;
+                for gr in &mut run.grants {
+                    let take = want.min(gr.left.0);
+                    gr.left.0 -= take;
+                    covered.0 += take;
+                    want -= take;
+                }
+                if let Some(st) = credits.as_deref_mut() {
+                    st.used.0 += covered.0;
+                }
+            }
+            parts.push((included, covered, Qty(q.0 - included.0 - covered.0)));
+        }
+        let total = Qty(parts.iter().map(|x| x.2.0).sum());
+        let all = Qty(qs.iter().map(|q| q.0).sum());
+        let mut sofar = Qty(0);
+        let mut lines = vec![];
+        let n = segs.len();
+        for (i, ((a, b), (q, (included, covered, over)))) in
+            segs.iter().zip(qs.iter().zip(parts)).enumerate()
+        {
+            let price = con.price_with(&ch.id, *a, band_rate)?;
+            let select = select_qty(con, ledger, &price, gt, per);
+            let last = i + 1 == n;
+            let ex = if total.is_zero() {
+                0
+            } else {
+                price.slice(sofar, over, total, select, last)
+            };
+            let amount = to_cents(ex, rnd)?;
+            sofar.0 += over.0;
+            if q.is_zero() && amount == 0 && !(last && lines.is_empty() && group.is_none()) {
+                continue;
+            }
+            let mut how = format!("{} {}s", fmt_qty(*q), unit.name);
+            if !included.is_zero() {
+                let _ = write!(how, ", {} included", fmt_qty(included));
+            }
+            if !covered.is_zero() {
+                let _ = write!(how, ", {} from prepaid credits", fmt_qty(covered));
+            }
+            if included.0 + covered.0 > 0 || total.0 != all.0 {
+                let _ = write!(how, ", {} billed", fmt_qty(over));
+            }
+            let _ = write!(how, " at {} = {}", price_words(&price), fmt_cents(amount));
+            if let Some(s) = select {
+                let _ = write!(
+                    how,
+                    " (tier picked by {} {})",
+                    fmt_qty(s),
+                    select_name(con, &price)
+                );
+            }
+            lines.push(Line {
+                kind: LineKind::Usage,
+                charge: ch.id.clone(),
+                label: ch.label.clone(),
+                tenant: group.clone(),
+                start: *a,
+                end: *b,
+                quantity: over,
+                amount,
+                how,
+            });
+        }
+        if let Some(cap) = ch.cap {
+            let sum: Cents = lines.iter().map(|l| l.amount).sum();
+            if sum > cap {
+                lines.push(Line {
+                    kind: LineKind::Cap,
+                    charge: ch.id.clone(),
+                    label: format!("{} cap", ch.label),
+                    tenant: group.clone(),
+                    start: per.cs,
+                    end: per.ce,
+                    quantity: Qty(0),
+                    amount: cap - sum,
+                    how: format!(
+                        "{} is capped at {} a period",
+                        fmt_cents(sum),
+                        fmt_cents(cap)
+                    ),
+                });
+            }
+        }
+        out.extend(lines);
+    }
+    Ok(out)
+}
+
+fn select_name(c: &Contract, price: &Price) -> String {
+    match price {
+        Price::Tiered {
+            select_by: Some(u), ..
+        } => c
+            .list
+            .unit(u)
+            .map_or_else(|| u.clone(), |u| format!("{}s", u.name)),
+        _ => String::new(),
+    }
+}

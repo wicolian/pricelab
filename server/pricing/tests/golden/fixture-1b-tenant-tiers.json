@@ -1,0 +1,335 @@
+{
+  "billed_through": "2026-05-01",
+  "contract": {
+    "account": {
+      "id": "acct_fernhill",
+      "name": "Fernhill Systems",
+      "tenants": [
+        {
+          "id": "t01",
+          "name": "Tenant 1"
+        },
+        {
+          "id": "t02",
+          "name": "Tenant 2"
+        },
+        {
+          "id": "t03",
+          "name": "Tenant 3"
+        }
+      ]
+    },
+    "bands": {
+      "edges": [
+        "500",
+        "2000",
+        "5000",
+        "10000"
+      ],
+      "pricing": {
+        "kind": "illustrative"
+      },
+      "unit": "unit"
+    },
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "customer": "Fernhill Systems",
+    "id": "fixture-1b-tenant-tiers",
+    "initial_term_end": "2027-04-01",
+    "list": {
+      "charges": [
+        {
+          "id": "units",
+          "label": "Usage units",
+          "price": {
+            "kind": "per_unit",
+            "rate": "0.90"
+          },
+          "unit": "unit"
+        }
+      ],
+      "currency": "usd",
+      "id": "embedded-analytics-list",
+      "name": "the embedded analytics list price",
+      "units": [
+        {
+          "about": "about 750 dashboard views",
+          "id": "unit",
+          "name": "unit",
+          "over_time": "sum",
+          "source": {
+            "decimals": 4,
+            "kind": "derived",
+            "meter": "api_requests",
+            "per": 15000,
+            "rounding": "exact",
+            "tenants": "roll_up"
+          }
+        },
+        {
+          "id": "tenants",
+          "name": "active tenant",
+          "over_time": "sum",
+          "source": {
+            "kind": "active_tenants",
+            "meter": "api_requests"
+          }
+        }
+      ]
+    },
+    "overrides": [
+      {
+        "charge": "units",
+        "kind": "price",
+        "price": {
+          "kind": "tiered",
+          "mode": "volume",
+          "select_by": "tenants",
+          "tiers": [
+            {
+              "flat": 0,
+              "rate": "0.81",
+              "up_to": "25"
+            },
+            {
+              "flat": 0,
+              "rate": "0.75",
+              "up_to": "100"
+            },
+            {
+              "flat": 0,
+              "rate": "0.70"
+            }
+          ]
+        }
+      }
+    ],
+    "start": "2026-04-01"
+  },
+  "statement": {
+    "contract": "fixture-1b-tenant-tiers",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-05-01",
+        "lines": [
+          {
+            "amount": 7500,
+            "charge": "units",
+            "end": "2026-05-01",
+            "how": "100 units at volume tiers (up to 25 at $0.81, up to 100 at $0.75, above at $0.70) = $75.00 (tier picked by 30 active tenants)",
+            "kind": "usage",
+            "label": "Usage units",
+            "quantity": "100",
+            "start": "2026-04-01"
+          }
+        ],
+        "notes": [
+          "Contract year to date: 100 units, in the 500 units a year band. Bands are a guide, not a minimum: the bill is the actual units."
+        ],
+        "total": 7500
+      }
+    ],
+    "total": 7500
+  },
+  "usage": [
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t01"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t02"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t03"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t04"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t05"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t06"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t07"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t08"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t09"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t10"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t11"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t12"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t13"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t14"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t15"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t16"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t17"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t18"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t19"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t20"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t21"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t22"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t23"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t24"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t25"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t26"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t27"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t28"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t29"
+    },
+    {
+      "day": "2026-04-12",
+      "meter": "api_requests",
+      "quantity": 50000,
+      "tenant": "t30"
+    }
+  ],
+  "words": [
+    "Fernhill Systems is on the embedded analytics list price from 2026-04-01, running until cancelled.",
+    "The initial term ends on 2027-03-31.",
+    "1 unit = 15,000 api requests (about 750 dashboard views), counted across all tenants together, billed on actual units, to 4 decimal places of a unit.",
+    "active tenants = tenants with any api requests in the period.",
+    "List price, Usage units: $0.90 per unit.",
+    "Custom price for units, agreed for this contract: volume tiers (up to 25 at $0.81, up to 100 at $0.75, above at $0.70), for the whole contract.",
+    "Billed monthly on calendar periods (from the 1st), in arrears, on actual usage at period end.",
+    "No minimum: they pay only for what they use.",
+    "Illustrative tiers: 500, 2,000, 5,000, 10,000+ units a year. They are not a minimum commitment and do not change the price: the bill is the actual units.",
+    "Fernhill Systems embeds the product for 3 tenants; usage is rolled up into one bill.",
+    "Invoice of 2026-05-01: Usage units, 2026-04-01 to 2026-04-30: 100 units at volume tiers (up to 25 at $0.81, up to 100 at $0.75, above at $0.70) = $75.00 (tier picked by 30 active tenants); Contract year to date: 100 units, in the 500 units a year band. Bands are a guide, not a minimum: the bill is the actual units. Total $75.00.",
+    "All invoices: $75.00."
+  ]
+}
