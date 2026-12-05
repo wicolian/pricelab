@@ -53,10 +53,18 @@ pub struct Draft {
     pub source: String,
 }
 
+/// up to 4 decimals, never fewer than 2: 0.58, 0.095, 0.0015
+fn small_dollars(d: f64) -> String {
+    let t = format!("{d:.4}");
+    let t = t.trim_end_matches('0');
+    let dot = t.find('.').unwrap_or(t.len());
+    if t.len() - dot < 3 { format!("{d:.2}") } else { t.to_string() }
+}
+
 pub fn money(cents: f64) -> String {
     if cents.abs() < 100.0 && cents != 0.0 {
-        // under a dollar: 13c
-        return format!("{}c", trim(cents));
+        // under a dollar, still in dollars: $0.58, $0.095, $0.0015 (people read prices in dollars, not cents)
+        return format!("${}", small_dollars(cents / 100.0));
     }
     let d = cents / 100.0;
     let whole = d.fract().abs() < 1e-9;
@@ -72,11 +80,6 @@ pub fn money(cents: f64) -> String {
         out.push(*ch);
     }
     format!("{}${}{}", if neg { "-" } else { "" }, out, frac.map(|f| format!(".{f}")).unwrap_or_default())
-}
-
-fn trim(v: f64) -> String {
-    let s = format!("{v:.2}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// the facts for each picked customer that has a replay row for the model
