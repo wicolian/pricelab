@@ -241,7 +241,18 @@ pub fn money_found(report: &Report, marks: &BTreeMap<String, Mark>) -> Result<Mo
     let headline = if !looked {
         "pricelab has not checked anything yet: no lever has data. Each lever says what it needs.".to_string()
     } else if trailing == 0 {
-        format!("Every checked lever is clean. {} not checked yet.", if not_looked.is_empty() { "Nothing".to_string() } else { not_looked.join(", ") })
+        let not_checked = if not_looked.is_empty() { "Nothing".to_string() } else { not_looked.join(", ") };
+        // customers below target but none losing: no money lost, but not "clean" either
+        match levers.iter().find_map(|l| l.short_of_target).filter(|st| st.customers > 0) {
+            Some(st) => format!(
+                "No money lost found. {} below your {}% target: {} a month to reach it, not counted.{}",
+                if st.customers == 1 { "1 customer is".to_string() } else { format!("{} customers are", st.customers) },
+                f64::from(report.target_bps) / 100.0,
+                super::money(st.monthly_cents),
+                if not_looked.is_empty() { String::new() } else { format!(" {} not checked yet.", not_looked.join(", ")) }
+            ),
+            None => format!("Every checked lever is clean. {not_checked} not checked yet."),
+        }
     } else {
         format!("pricelab found {} a month. {} recovered so far.", super::money(month), super::money(recovered))
     };
