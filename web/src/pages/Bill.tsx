@@ -123,7 +123,7 @@ export default function Bill() {
         <div className="figures three">
           <div className="card figure">
             <div className="label">Your Stripe revenue</div>
-            <div className={'value' + (r ? '' : ' faint')}>{r ? usd(r.cents) : 'None yet'}</div>
+            <div className={'value' + (r ? '' : ' faint')}>{r ? usd(r.cents) : 'Not yet'}</div>
             <div className="note">{r ? `${r.label}, ${r.invoices} paid ${r.invoices === 1 ? 'invoice' : 'invoices'}` : 'No paid invoices in the last 30 days'}</div>
           </div>
           <div className="card figure">
@@ -133,7 +133,7 @@ export default function Bill() {
           </div>
           <div className="card figure">
             <div className="label">Next pricelab invoice</div>
-            <div className={'value' + (b.next ? '' : ' faint')}>{b.next ? money(b.next.total, b.next.currency) : 'None'}</div>
+            <div className={'value' + (b.next ? '' : ' faint')}>{b.next ? money(b.next.total, b.next.currency) : 'Not yet'}</div>
             <div className="note">{b.next ? `Stripe preview, due ${day(b.next.period_end)}` : b.state?.has_card ? 'After the month is sent to the meter' : 'After you start the plan'}</div>
           </div>
         </div>

@@ -1382,6 +1382,72 @@ body:has(.cinv) { background: var(--canvas); }
 @media (max-width: 760px) { .why-dl { grid-template-columns: 1fr; gap: 2px; } .why-dl dd { margin-bottom: 8px; } }
 @media (max-width: 760px) { .meta .where { display: block; margin-left: 0; } .meta .where::before { content: none; } }
 
+/* charts: billed vs AI cost by month (margin), margin by pricing model (replay) */
+.mchart { margin: 0; }
+.mchart-legend { display: flex; gap: 16px; font-size: 12px; color: var(--ink-3); margin-bottom: 14px; }
+.mchart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.sw.billed { background: var(--blue); }
+.sw.cost { background: var(--bar-cost); }
+.mchart-plot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.mchart-col { min-width: 0; }
+.mchart-bars { height: 150px; display: flex; align-items: flex-end; justify-content: center; gap: 4px; border-bottom: 1px solid var(--hairline); }
+.mchart-bar { position: relative; width: min(44px, 40%); border-radius: 4px 4px 0 0; animation: rise-bar var(--slow) var(--ease-out) both; transform-origin: bottom; }
+.mchart-bar.billed { background: var(--blue); }
+.mchart-bar.cost { background: var(--bar-cost); }
+.mchart-bar.cost.over { background: var(--bar-loss); }
+.mchart-bar .v { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mchart-x { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-top: 8px; font-size: 12px; text-align: center; }
+.mchart-x .l { color: var(--ink-2); }
+.mchart-x .m { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+@keyframes rise-bar { from { transform: scaleY(0.2); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.mm { margin: 0; display: grid; gap: 2px; }
+.mm-head, .mm-row, .mm-foot { display: grid; grid-template-columns: minmax(0, 170px) minmax(0, 1fr) 64px 110px; align-items: center; gap: 14px; }
+.mm-head { font-size: 12px; color: var(--ink-3); padding: 0 10px 6px; }
+.mm-head .mm-loss-h { grid-column: 4; text-align: right; }
+.mm-row { width: 100%; min-height: 44px; padding: 6px 10px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background var(--quick) var(--ease); }
+.mm-row.now { cursor: default; }
+@media (hover: hover) and (pointer: fine) { button.mm-row:hover { background: var(--hover); } }
+button.mm-row:active { transform: scale(0.99); }
+.mm-row.on { background: var(--blue-wash); }
+.mm-name { font-weight: 600; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.mm-sub { display: block; font-weight: 400; font-size: 12px; color: var(--ink-3); }
+.mm-track { position: relative; height: 14px; border-radius: 4px; background: var(--inset); }
+.mm-bar { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--blue); opacity: 0.35; animation: grow var(--slow) var(--ease-out) both; transform-origin: left center; }
+.mm-bar.on { opacity: 1; }
+.mm-bar.now { background: var(--bar-cost); opacity: 1; }
+.mm-norm { position: absolute; top: -4px; bottom: -4px; width: 0; border-left: 1.5px dashed var(--ink-3); }
+.mm-v { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.mm-loss { text-align: right; font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.mm-foot { padding: 4px 10px 0; }
+.mm-axis { background: none; height: 16px; font-size: 11px; color: var(--ink-4); }
+.mm-axis > span { position: absolute; top: 0; white-space: nowrap; }
+.mm-axis .mm-norm-l { transform: translateX(-50%); color: var(--ink-3); }
+@media (max-width: 760px) {
+  .mm-head, .mm-row, .mm-foot { grid-template-columns: minmax(0, 1fr) 56px; row-gap: 6px; column-gap: 10px; }
+  .mm-head .mm-loss-h { display: none; }
+  .mm-name { grid-column: 1; grid-row: 1; }
+  .mm-v { grid-column: 2; grid-row: 1; }
+  .mm-track { grid-column: 1 / -1; grid-row: 2; }
+  .mm-loss { grid-column: 1 / -1; grid-row: 3; text-align: left; font-size: 12px; }
+  .mm-loss::before { content: 'Losing money: '; }
+  .mm-foot .mm-name { display: none; }
+  .mm-foot .mm-axis { grid-column: 1 / -1; }
+  .mchart-plot { gap: 10px; }
+  .mchart-bar { width: 42%; }
+  .mchart-bar .v { font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) { .mchart-bar, .mm-bar { animation: none; } }
+
+/* a table that scrolls inside its card says so: a fade at the bottom edge */
+.table-wrap.scrolls { mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+.replay-note { margin: 16px 0 0; padding: 12px 14px; border-radius: 12px; background: var(--inset); color: var(--ink-2); font-size: 14px; line-height: 1.45; }
+.replay-note b { color: var(--ink); }
+.num-cap { display: block; font-size: 12px; font-weight: 400; color: var(--ink-3); white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+@media (max-width: 760px) { .num-cap { display: none; } }
+
 /* target margin on the pricing page: what the drafts aim for */
 .margin-card { margin-top: 24px; display: grid; grid-template-columns: 1fr auto; gap: 12px 24px; align-items: center; }
 .margin-card h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
