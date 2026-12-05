@@ -551,7 +551,7 @@ impl CostStore for Db {
     }
 
     fn costs_between(&self, from: i64, to: i64) -> Result<Vec<CostRow>> {
-        Db::costs_between(self, from, to)
+        Db::costs_with_policy(self, from, to, &self.spend_policy()?)
     }
 
     fn replace_source_costs(&self, provider: &str, from: i64, to: i64, events: &[CostEvent]) -> Result<usize> {
@@ -559,7 +559,7 @@ impl CostStore for Db {
     }
 
     fn cost_sources(&self) -> Result<BTreeMap<String, SpendFeed>> {
-        Db::cost_sources(self)
+        Db::cost_sources(self, &self.spend_policy()?)
     }
 }
 

@@ -3022,10 +3022,14 @@ mod spend_tests {
 
         let cfg = Config::from_env().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
+        let st = Stripe::new(String::new(), None).unwrap();
         let ws = Ws {
             id: id.clone(),
             cfg: cfg.clone(),
-            st: Stripe::new(String::new(), None).unwrap(),
+            billing: Arc::new(sync::stripe_billing(&st.clone().read_only(), &cfg)),
+            usage: None,
+            cost_sources: crate::sources::workspace_sources(&id, &cfg),
+            st,
             db: db.clone(),
             metronome: None,
             replay: Default::default(),
