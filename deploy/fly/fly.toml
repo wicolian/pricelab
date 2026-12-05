@@ -1,0 +1,62 @@
+# pricelab on fly.io: the hosted plan (deploy/fly/README.md). NOT applied.
+# nothing in this folder has been run against fly.io or neon. the owner approves first.
+#
+# deploy from the repo root (the build context is the repo root, the image is the
+# repo's own Dockerfile):
+#   fly deploy . --config deploy/fly/fly.toml --dockerfile Dockerfile
+#
+# secrets (fly secrets set, never in this file): see setup.sh
+
+app = "pricelab"
+primary_region = "iad"   # ashburn, next to neon aws-us-east-1
+kill_timeout = 30        # finish in-flight requests on deploy
+
+[build]
+  # the Dockerfile and build context come from the deploy command above
+
+[deploy]
+  # runs once per deploy, before any machine gets the new image: `pricelab migrate`
+  # as the database owner (PRICELAB_MIGRATE_URL). forward-only migrations; a failed
+  # migration stops the deploy and the old machines keep serving.
+  release_command = "migrate"
+  # new machines boot next to the old ones and take traffic only after /healthz passes
+  strategy = "bluegreen"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  PRICELAB_LOG_FORMAT = "json"
+  RUST_LOG = "info"
+  # seven days between a workspace delete request and the hard delete (the default, said out loud)
+  PRICELAB_DELETE_GRACE_SECS = "604800"
+  PRICELAB_DATABASE_POOL = "10"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # always on: the purge job and the weekly job run between requests
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 2
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 250
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "15s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"   # 503 when postgres does not answer
+
+# fly scrapes this over the private network into its hosted prometheus
+[metrics]
+  port = 8080
+  path = "/metrics"
+
+# 10 tenants: two of these. 1,000 tenants: four machines of size = "performance-1x" (2 GB)
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "512mb"
