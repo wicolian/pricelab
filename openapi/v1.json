@@ -702,7 +702,7 @@
         "security": [
           {
             "api_key": [
-              "write"
+              "switch:write"
             ]
           }
         ]

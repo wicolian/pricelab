@@ -2,7 +2,7 @@
 //! drafts come from `pricing::generate`, replays from `replay::run`, the same code the app runs.
 
 use super::super::{App, make_proposals_for, replay_now, start_replay_for};
-use super::{Ctx, Meta, Out, ReadScope, V1Error, WriteScope, audit, meta, need_writable};
+use super::{Ctx, Meta, Out, ReadScope, SwitchScope, V1Error, WriteScope, audit, meta, need_writable};
 use crate::replay::{ModelResult, Replay};
 use axum::{
     Json,
@@ -167,8 +167,8 @@ pub(super) fn replay_out(ws: &super::Ws, r: &Replay) -> ReplayOut {
 #[utoipa::path(post, path = "/v1/replays", tag = "decide",
     params(("Idempotency-Key" = Option<String>, Header, description = "same key and body give the same answer")),
     responses((status = 202, body = ReplayOut), (status = 409, description = "No drafts, or a replay is already running", body = super::error::ErrorBody)),
-    security(("api_key" = ["write"])))]
-pub async fn start_replay(State(app): State<App>, c: Ctx<WriteScope>) -> Result<(StatusCode, Json<ReplayOut>), V1Error> {
+    security(("api_key" = ["switch:write"])))]
+pub async fn start_replay(State(app): State<App>, c: Ctx<SwitchScope>) -> Result<(StatusCode, Json<ReplayOut>), V1Error> {
     need_writable(c.demo, "run a new replay")?;
     let r = start_replay_for(&app, &c.ws)?;
     audit(&app, &c.ws, &c.who, "replay.started", "replay", &replay_id(&r), json!({})).await;

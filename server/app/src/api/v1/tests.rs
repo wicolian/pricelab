@@ -364,6 +364,44 @@ async fn a_stored_answer_goes_back_only_to_the_caller_that_made_it() {
 }
 
 #[tokio::test]
+async fn a_key_never_opens_more_than_its_makers_role_does() {
+    let fx = Fx::start(Opts::default()).await;
+    let developer = member(&fx, Role::Developer).await;
+    let finance = member(&fx, Role::Finance).await;
+    let admin = member(&fx, Role::Admin).await;
+    let make = |tok: &str, scope: &str| {
+        let body = json!({"name": "t", "scopes": [scope]});
+        fx.req(M::POST, "/v1/keys", Some(tok)).json(&body)
+    };
+    // a developer may make keys, but only for what a developer does in the app
+    for (tok, scope, want) in [
+        (&developer, "read", Http::OK),
+        (&developer, "write", Http::OK),
+        (&developer, "switch:write", Http::FORBIDDEN),
+        (&developer, "webhooks:write", Http::FORBIDDEN),
+        (&developer, "quote:write", Http::FORBIDDEN),
+        (&developer, "switch:approve", Http::FORBIDDEN),
+        (&finance, "switch:write", Http::FORBIDDEN),
+        (&finance, "webhooks:write", Http::FORBIDDEN),
+        (&admin, "switch:write", Http::OK),
+        (&admin, "webhooks:write", Http::OK),
+        (&admin, "switch:approve", Http::OK),
+    ] {
+        let (s, b) = send(make(tok, scope)).await;
+        assert_eq!(s, want, "{scope}: {b}");
+        if want == Http::FORBIDDEN {
+            assert_eq!(code(&b), "forbidden_role", "{scope}");
+        }
+    }
+
+    // a replay makes shadow prices in Stripe: a money action, so a plain write key cannot start one
+    seed(&fx).await;
+    let write = key(&fx, &["read", "write"]).await;
+    let (s, b) = send(fx.req(M::POST, "/v1/replays", Some(&write)).header("idempotency-key", "r1")).await;
+    assert_eq!((s, code(&b)), (Http::FORBIDDEN, "missing_scope"));
+}
+
+#[tokio::test]
 async fn an_owner_cannot_be_the_second_pair_of_eyes_with_their_own_key() {
     let fx = Fx::start(Opts::default()).await;
     let p = seed(&fx).await;

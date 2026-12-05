@@ -2756,10 +2756,21 @@ async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Exte
             }
         }
     };
-    // a key that confirms price switches moves money: only an owner or admin makes one
-    let approver = caller.as_ref().and_then(|c| c.role).is_some_and(|r| matches!(r, crate::platform::roles::Role::Owner | crate::platform::roles::Role::Admin));
-    if scopes.contains(&Scope::SwitchApprove) && !approver {
-        return Err(refusal(StatusCode::FORBIDDEN, "forbidden_role", "Only an owner or admin can make a key with switch:approve"));
+    // a key never does more than its maker's role does in the app: each scope past the harness
+    // and read ones needs the role set of the routes it opens
+    let role = caller.as_ref().and_then(|c| c.role);
+    for s in &scopes {
+        let (need, who): (Option<crate::platform::roles::Roles>, &str) = match s {
+            Scope::IngestWrite | Scope::PolicyRead | Scope::OntologyRead | Scope::Read => (None, ""),
+            Scope::Write => (Some(crate::platform::roles::EDITORS), "an owner, admin, finance or developer member"),
+            Scope::SwitchWrite | Scope::QuoteWrite => (Some(crate::platform::roles::MONEY), "an owner, admin or finance member"),
+            Scope::SwitchApprove | Scope::WebhooksWrite => (Some(crate::platform::roles::ADMINS), "an owner or admin"),
+        };
+        if let Some(need) = need
+            && !role.is_some_and(|r| need.has(r))
+        {
+            return Err(refusal(StatusCode::FORBIDDEN, "forbidden_role", format!("Only {who} can make a key with {}", s.as_str())));
+        }
     }
     let env = ws_env(&ws);
     if let Some(asked) = req.environment.as_deref() {
