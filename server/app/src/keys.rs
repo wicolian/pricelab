@@ -38,6 +38,10 @@ impl Keyring {
                 bail!("{PEPPER_ENV} must be at least {MIN_PEPPER} characters (for example: openssl rand -base64 48)");
             }
         }
+        if db.postgres().is_some() {
+            // the tables come from the postgres migrations
+            return Ok(Self { db, pepper: pepper.map(String::into_bytes) });
+        }
         db.conn().execute_batch(
             "create table if not exists api_keys(
                id text primary key, org_id text not null, workspace_id text not null, name text not null,
@@ -77,11 +81,14 @@ impl Keyring {
         if account.is_empty() {
             bail!("this workspace has no Stripe account id, so a key cannot be bound to it");
         }
-        let active: i64 = self.db.conn().query_row(
-            "select count(*) from api_keys where workspace_id = ?1 and revoked_at is null",
-            params![ws.as_str()],
-            |r| r.get(0),
-        )?;
+        let active: i64 = match self.db.postgres() {
+            Some(p) => crate::keys_pg::active_count(&p.pg, ws)?,
+            None => self.db.conn().query_row(
+                "select count(*) from api_keys where workspace_id = ?1 and revoked_at is null",
+                params![ws.as_str()],
+                |r| r.get(0),
+            )?,
+        };
         if active >= MAX_KEYS_PER_WORKSPACE {
             bail!("this workspace already has {MAX_KEYS_PER_WORKSPACE} active keys: revoke one first");
         }
@@ -102,6 +109,10 @@ impl Keyring {
             account: account.to_string(),
             minted_open: open,
         };
+        if let Some(p) = self.db.postgres() {
+            crate::keys_pg::insert(&p.pg, &rec, &key_hash(pepper, &key), &scopes_text(&rec.scopes))?;
+            return Ok((key, rec));
+        }
         self.db.conn().execute(
             "insert into api_keys(id, org_id, workspace_id, name, prefix, hash, environment, scopes, created_at, account, minted_open)
              values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -118,6 +129,9 @@ impl Keyring {
     /// constant-time HMAC compare. none when keys are off
     pub fn find(&self, key: &str) -> Result<Option<KeyRecord>> {
         let Some(pepper) = &self.pepper else { return Ok(None) };
+        if let Some(p) = self.db.postgres() {
+            return crate::keys_pg::find(&p.pg, pepper, key);
+        }
         let conn = self.db.conn();
         let mut stmt = conn.prepare(&format!("select hash, {COLS} from api_keys where prefix = ?1"))?;
         let rows = stmt.query_map(params![shown_prefix(key)], |r| Ok((r.get::<_, String>(0)?, row_to_record_at(r, 1)?)))?;
@@ -134,6 +148,9 @@ impl Keyring {
 
     /// every key of a workspace, newest first, revoked ones included
     pub fn list(&self, ws: &WorkspaceId) -> Result<Vec<KeyRecord>> {
+        if let Some(p) = self.db.postgres() {
+            return crate::keys_pg::list(&p.pg, ws);
+        }
         let conn = self.db.conn();
         let mut stmt = conn.prepare(&format!("select {COLS} from api_keys where workspace_id = ?1 order by created_at desc, id"))?;
         let rows = stmt.query_map(params![ws.as_str()], row_to_record)?;
@@ -148,6 +165,9 @@ impl Keyring {
 
     /// revoke a key of this workspace. false when the workspace has no such key
     pub fn revoke(&self, ws: &WorkspaceId, id: &str, now: i64) -> Result<bool> {
+        if let Some(p) = self.db.postgres() {
+            return crate::keys_pg::revoke(&p.pg, ws, id, now);
+        }
         let n = self.db.conn().execute(
             "update api_keys set revoked_at = coalesce(revoked_at, ?3) where id = ?1 and workspace_id = ?2",
             params![id, ws.as_str(), now],
@@ -157,6 +177,9 @@ impl Keyring {
 
     /// a workspace that is gone for good takes its keys with it
     pub fn forget_workspace(&self, ws: &WorkspaceId) -> Result<usize> {
+        if let Some(p) = self.db.postgres() {
+            return crate::keys_pg::forget_workspace(&p.pg, ws);
+        }
         Ok(self.db.conn().execute("delete from api_keys where workspace_id = ?1", params![ws.as_str()])?)
     }
 
@@ -165,7 +188,11 @@ impl Keyring {
         if rec.last_used_at.is_some_and(|t| now - t < TOUCH_EVERY_SECS) {
             return;
         }
-        if let Err(e) = self.db.conn().execute("update api_keys set last_used_at = ?2 where id = ?1", params![rec.id, now]) {
+        let done = match self.db.postgres() {
+            Some(p) => crate::keys_pg::touch(&p.pg, rec, now),
+            None => self.db.conn().execute("update api_keys set last_used_at = ?2 where id = ?1", params![rec.id, now]).map(|_| ()).map_err(Into::into),
+        };
+        if let Err(e) = done {
             tracing::warn!(target: "pricelab::keys", key = %rec.prefix, "could not note key use: {e}");
         }
     }
