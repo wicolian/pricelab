@@ -272,6 +272,7 @@ pub fn router(app: App) -> Router {
         .route("/api/ontology/approve", post(ontology_approve))
         .route("/api/sources", get(get_sources))
         .route("/api/sources/run", post(run_sources))
+        .route("/api/sources/spend", axum::routing::put(set_spend_sources))
         .route("/api/playground/data", get(playground_data))
         .route("/api/playground/check", post(playground_check))
         .route("/api/stripe/webhook", post(webhook))
@@ -1980,9 +1981,40 @@ struct SourcesRun {
 /// own run, or the demo's example
 async fn get_sources(W(ws): W) -> R<Value> {
     let report: Option<crate::sources::Report> = ws.db.get("sources_report")?;
-    Ok(Json(json!({"report": report, "providers": crate::sources::Provider::ALL.iter().map(|p| json!({
-        "id": p.id(), "name": p.name(), "key_env": p.key_envs().first(), "hint": p.key_hint(), "unsupported": p.unsupported(),
-    })).collect::<Vec<_>>()})))
+    let cost_sources = ws.db.cost_sources()?;
+    let report = report.map(|report| report.with_cost_sources(cost_sources.clone()));
+    Ok(Json(json!({
+        "report": report,
+        "cost_sources": cost_sources,
+        "audr_spend_sources": ws.db.get::<std::collections::BTreeSet<String>>("audr_spend_sources")?.unwrap_or_default(),
+        "providers": crate::sources::Provider::ALL.iter().map(|p| json!({
+            "id": p.id(), "name": p.name(), "key_env": p.key_envs().first(), "hint": p.key_hint(), "unsupported": p.unsupported(),
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct SpendSettings {
+    audr: std::collections::BTreeSet<String>,
+}
+
+async fn set_spend_sources(State(app): State<App>, W(ws): W, Json(input): Json<SpendSettings>) -> R<Value> {
+    writable(&app, &ws, "change the cost source")?;
+    if input.audr.len() > 100 || input.audr.iter().any(|id| !crate::audr::valid_billing_source(id)) {
+        return Err(bad(StatusCode::BAD_REQUEST, "Send up to 100 lowercase billing source IDs in audr."));
+    }
+    let _guard = ws.syncing.lock().await;
+    let previous = ws.db.get::<std::collections::BTreeSet<String>>("audr_spend_sources")?.unwrap_or_default();
+    let snapshot = ws.db.get::<Snapshot>("snapshot")?;
+    ws.db.put("audr_spend_sources", &input.audr)?;
+    if let Some(mut snapshot) = snapshot {
+        if let Err(err) = crate::sources::refresh_margin(&ws.db, &mut snapshot) {
+            ws.db.put("audr_spend_sources", &previous)?;
+            return Err(err.into());
+        }
+    }
+    tracing::info!(workspace = %ws.id, audr_sources = input.audr.len(), "updated margin cost sources");
+    Ok(Json(json!({"cost_sources": ws.db.cost_sources()?, "audr_spend_sources": input.audr})))
 }
 
 /// read the providers now and store their cost. a visitor workspace only uses the
@@ -2003,13 +2035,8 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
         if ws.visitor {
             continue;
         }
-        let names: Vec<&str> = match file.as_ref().and_then(|f| f.sources.iter().find(|s| s.provider == p)) {
-            Some(s) => vec![s.key_env.as_str()],
-            None => p.key_envs().to_vec(),
-        };
-        if let Some((from, key)) = crate::sources::env_key(&names) {
-            let base_url = file.as_ref().and_then(|f| f.sources.iter().find(|s| s.provider == p)).and_then(|s| s.base_url.clone());
-            creds.push(crate::sources::providers::Cred { provider: p, key, from, base_url });
+        if let Some(cred) = crate::sources::provider_cred_from_env(p, file.as_ref()) {
+            creds.push(cred);
         }
     }
     // a hosted server never calls an address a visitor typed: LiteLLM runs next to the app, so use pricelab init there
@@ -2031,7 +2058,7 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     let mut r = crate::sources::make_report(false, crate::sources::stripe_view(&snap), mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
     r.note = if ws.visitor { "Keys from this screen were used for this run only and were not stored.".into() } else { String::new() };
     ws.db.put("sources_report", &r)?;
-    Ok(Json(r))
+    Ok(Json(r.with_cost_sources(ws.db.cost_sources()?)))
 }
 
 /// the public demo: build the margin check, the pricing models and one replay once

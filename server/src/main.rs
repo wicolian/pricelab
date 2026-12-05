@@ -97,6 +97,13 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let db = db::Db::open(&cfg.db_path)?;
+    if !cfg.default_readonly {
+        let file = sources::load_config(&sources::config_path()).ok().flatten();
+        let configured = sources::Provider::ALL.into_iter().filter(|&provider| {
+            provider.unsupported().is_none() && sources::provider_cred_from_env(provider, file.as_ref()).is_some()
+        });
+        db.register_cost_collectors(configured.map(sources::Provider::id))?;
+    }
     let metronome = cfg.metronome_key.clone().map(metronome::Metronome::new);
     if cmd == "serve" {
         return serve(cfg, db).await;

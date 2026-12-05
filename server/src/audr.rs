@@ -87,19 +87,21 @@ fn count(v: &Value, path: &str) -> Result<i64, String> {
     }
 }
 
+pub fn valid_billing_source(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
 fn billing_source<'a>(v: &'a Value, component: &str) -> &'a str {
-    // AUDR names the executing provider in resource.provider, which may differ from the biller.
-    let emitter = s(v, "emitter.name").unwrap_or("");
-    let name = emitter.strip_prefix("@audr/").unwrap_or(emitter);
-    match (component, name) {
-        ("router", "openrouter") => Provider::Openrouter.id(),
-        ("router", "gateway" | "vercel-ai-gateway" | "vercel_ai_gateway" | "@ai-sdk/gateway") => Provider::VercelAiGateway.id(),
-        ("router", "litellm") => Provider::Litellm.id(),
-        _ => match s(v, "resource.provider") {
-            Some("gateway" | "vercel-ai-gateway") => Provider::VercelAiGateway.id(),
-            Some(provider) => provider,
-            None => "",
-        },
+    let source = if component == "router" {
+        s(v, "emitter.name").and_then(|name| name.rsplit('/').next()).filter(|id| valid_billing_source(id))
+    } else {
+        None
+    };
+    match source.or_else(|| s(v, "resource.provider").filter(|id| valid_billing_source(id))) {
+        Some("gateway" | "vercel-ai-gateway") => Provider::VercelAiGateway.id(),
+        Some(id) => id,
+        None => "",
     }
 }
 
@@ -403,6 +405,8 @@ mod tests {
         let db = Db::open(":memory:").unwrap();
         let mut value = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now);
         value["emitter"]["name"] = "@pricelab/harness".into();
+        value["resource"]["name"] = "anthropic/claude-sonnet-4-20250514".into();
+        value["attribution"]["labels"]["feature"] = "Anthropic".into();
         let call = keep(&value, now);
         let day = call.ts / 86_400 * 86_400;
         let collector_event = |key: &str, model: &str, cost_micros| crate::db::CostEvent {
@@ -424,6 +428,81 @@ mod tests {
         let costs = db.costs_between(day, now).unwrap();
         assert_eq!(costs.iter().map(|r| (r.model.as_str(), r.cost_micros)).collect::<Vec<_>>(),
             vec![("another-model", 5_000), ("anthropic/claude-sonnet-4-20250514", 10_000)]);
+    }
+
+    fn collected(id: &str, call: &AudrRec, day: i64, cost_micros: i64) -> crate::db::CostEvent {
+        crate::db::CostEvent {
+            id: id.into(),
+            customer: call.customer.clone(),
+            feature: "Collector".into(),
+            model: call.model.clone(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_micros,
+            ts: day,
+        }
+    }
+
+    #[test]
+    fn audr_spend_uses_router_billing_with_a_priced_provider_observation() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let router = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.0084, now), now);
+        let provider = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5P1", "provider", 0.0084, now), now);
+        let day = now / 86_400 * 86_400;
+        let bill = collected("src:openrouter:fixture", &router, day, 8_400);
+        db.replace_source_costs("openrouter", day, now, &[bill]).unwrap();
+        db.ingest_audr(&[router, provider]).unwrap().unwrap();
+        let spend: i64 = db.costs_between(day, now).unwrap().iter().map(|r| r.cost_micros).sum();
+        assert_eq!(spend, 8_400);
+    }
+
+    #[test]
+    fn audr_spend_keeps_usage_with_a_cost_only_bill() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let mut raw = rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now);
+        let call = keep(&raw, now);
+        let day = now / 86_400 * 86_400;
+        let bill = collected("src:anthropic:fixture", &call, day, 15_000);
+        db.replace_source_costs("anthropic", day, now, &[bill]).unwrap();
+        raw.as_object_mut().unwrap().remove("cost");
+        db.ingest_audr(&[keep(&raw, now)]).unwrap().unwrap();
+        let rows = db.costs_between(day, now).unwrap();
+        assert_eq!(rows.iter().map(|r| r.cost_micros).sum::<i64>(), 15_000);
+        assert_eq!(rows.iter().map(|r| (r.tokens, r.events)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)), (2_300, 1));
+    }
+
+    #[test]
+    fn audr_spend_defaults_by_workspace_source_even_with_empty_coverage() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let router = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.0084, now), now);
+        let mut raw = rec("01K4N8D2J4P7Q9R3S6T8V1W5X2", "harness", 0.004, now);
+        raw["run"]["span_id"] = "model-call-2".into();
+        let direct = keep(&raw, now);
+        let day = now / 86_400 * 86_400;
+        db.replace_source_costs("openrouter", day - 86_400, day, &[]).unwrap();
+        db.ingest_audr(&[router, direct]).unwrap().unwrap();
+        let spend: i64 = db.costs_between(day, now).unwrap().iter().map(|r| r.cost_micros).sum();
+        assert_eq!(spend, 4_000);
+    }
+
+    #[test]
+    fn audr_spend_setting_replaces_the_bill_for_one_source() {
+        let now = 20_000 * 86_400 + 7_200;
+        let db = Db::open(":memory:").unwrap();
+        let call = keep(&rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "harness", 0.004, now), now);
+        let day = now / 86_400 * 86_400;
+        let bill = collected("src:anthropic:fixture", &call, day, 15_000);
+        db.replace_source_costs("anthropic", day, now, &[bill]).unwrap();
+        db.ingest_audr(&[call]).unwrap().unwrap();
+        let spend = || db.costs_between(day, now).unwrap().iter().map(|r| r.cost_micros).sum::<i64>();
+        assert_eq!(spend(), 15_000);
+        db.put("audr_spend_sources", &["anthropic"]).unwrap();
+        assert_eq!(spend(), 4_000);
+        db.put("audr_spend_sources", &Vec::<String>::new()).unwrap();
+        assert_eq!(spend(), 15_000);
     }
 
     #[test]

@@ -83,6 +83,8 @@ pub struct Analysis {
     pub as_of: i64,
     pub windows: Vec<crate::sync::Window>,
     pub totals: Totals,
+    #[serde(default)]
+    pub cost_sources: BTreeMap<String, crate::db::SpendFeed>,
     pub customers: Vec<CustomerMargin>,
     pub by_feature: Vec<FeatureLeak>,
     pub by_plan: Vec<PlanLeak>,
@@ -271,6 +273,7 @@ pub fn analyse(snap: &Snapshot, db: &Db) -> Result<Analysis> {
     Ok(Analysis {
         as_of: snap.as_of,
         windows: snap.windows.clone(),
+        cost_sources: db.cost_sources()?,
         totals: Totals {
             customers: customers.len(),
             mrr_cents: snap.customers.iter().filter(|c| c.sub_status != "canceled").map(|c| c.mrr_cents).sum(),

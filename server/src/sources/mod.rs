@@ -342,6 +342,17 @@ pub fn load_config(path: &std::path::Path) -> Result<Option<FileConfig>> {
     }
 }
 
+pub fn provider_cred_from_env(provider: Provider, file: Option<&FileConfig>) -> Option<providers::Cred> {
+    let cfg = file.and_then(|file| file.sources.iter().find(|source| source.provider == provider));
+    let names: Vec<&str> = match cfg {
+        Some(source) => vec![source.key_env.as_str()],
+        None => provider.key_envs().to_vec(),
+    };
+    let (from, key) = env_key(&names)?;
+    let base_url = cfg.and_then(|source| source.base_url.clone());
+    Some(providers::Cred { provider, key, from, base_url })
+}
+
 pub fn env_key(names: &[&str]) -> Option<(String, String)> {
     names.iter().find_map(|n| {
         std::env::var(n).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(|v| (n.to_string(), v))
@@ -422,6 +433,8 @@ pub struct Report {
     pub stripe: SourceView,
     pub metronome: SourceView,
     pub providers: Vec<SourceView>,
+    #[serde(default)]
+    pub cost_sources: BTreeMap<String, crate::db::SpendFeed>,
     /// last 30 days
     pub coverage: Coverage,
     /// the whole collected range
@@ -442,6 +455,34 @@ pub struct Report {
     pub config: Option<String>,
     #[serde(default)]
     pub note: String,
+}
+
+impl Report {
+    pub fn with_cost_sources(mut self, picks: BTreeMap<String, crate::db::SpendFeed>) -> Self {
+        use crate::db::SpendFeed;
+        for provider in &mut self.providers {
+            let id = &provider.id;
+            let detail = match picks.get(id) {
+                Some(SpendFeed::Collector) => format!(
+                    "The {id} collector supplies all {id} spend for margin, even with partial coverage. To use AUDR spend for {id}, switch its cost source in workspace settings."
+                ),
+                Some(SpendFeed::Audr) => format!("AUDR supplies {id} spend for margin."),
+                None => continue,
+            };
+            if !provider.detail.is_empty() {
+                provider.detail.push(' ');
+            }
+            provider.detail.push_str(&detail);
+        }
+        if !picks.is_empty() {
+            if !self.note.is_empty() {
+                self.note.push(' ');
+            }
+            self.note.push_str("Coverage measures collector attribution. The cost sources show which feed supplies margin spend.");
+        }
+        self.cost_sources = picks;
+        self
+    }
 }
 
 /// read cost from every configured provider for [from, to)
@@ -481,6 +522,12 @@ pub async fn collect_all(
     (views, lines)
 }
 
+pub fn refresh_margin(db: &Db, snap: &mut Snapshot) -> Result<()> {
+    crate::sync::attach_costs(&mut snap.customers, &snap.windows, db)?;
+    let analysis = margin::analyse(snap, db)?;
+    db.put_margin(snap, &analysis)
+}
+
 /// cost lines to cost events, then the margin analysis again from the saved
 /// snapshot (local only: no stripe call). returns the attribution result.
 pub fn apply(
@@ -495,6 +542,9 @@ pub fn apply(
 ) -> Result<mapping::Attributed> {
     let att = mapping::attribute(lines, cfg, snap, to);
     if write {
+        db.register_cost_collectors(views.iter()
+            .filter(|view| matches!(view.state.as_str(), "connected" | "denied" | "error"))
+            .map(|view| view.id.as_str()))?;
         let mut by_provider: BTreeMap<Provider, Vec<crate::db::CostEvent>> = BTreeMap::new();
         for e in &att.events {
             let p = e.id.split(':').nth(1).and_then(Provider::from_id).unwrap_or(Provider::Openai);
@@ -506,10 +556,7 @@ pub fn apply(
             let start = views.iter().find(|v| v.id == p.id()).and_then(|v| v.covers_from).unwrap_or(from);
             db.replace_source_costs(p.id(), start, to, by_provider.get(&p).map(|v| v.as_slice()).unwrap_or(&[]))?;
         }
-        crate::sync::attach_costs(&mut snap.customers, &snap.windows, db)?;
-        db.put("snapshot", &*snap)?;
-        let a = margin::analyse(snap, db)?;
-        db.put("analysis", &a)?;
+        refresh_margin(db, snap)?;
     }
     Ok(att)
 }
@@ -584,6 +631,7 @@ pub fn make_report(
         stripe,
         metronome,
         providers,
+        cost_sources: BTreeMap::new(),
         coverage: att.coverage.clone(),
         coverage_all: att.coverage_all.clone(),
         by_how: att.by_how.clone(),

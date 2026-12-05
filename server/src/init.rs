@@ -572,6 +572,16 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
     let connected: Vec<&str> = report.providers.iter().filter(|v| v.state == "connected").map(|v| v.name.as_str()).collect();
     t.note(&format!("Sources: Stripe, {}{}", if report.metronome.state == "connected" { "Metronome, " } else { "" }, if connected.is_empty() { "no AI provider yet".to_string() } else { connected.join(", ") }));
     t.note(&format!("Coverage: {}", report.coverage.sentence()));
+    if !o.dry_run {
+        let cost_sources = db.cost_sources()?;
+        for (source, feed) in cost_sources {
+            let detail = match feed {
+                crate::db::SpendFeed::Collector => "collector spend, including when coverage is partial. Switch to AUDR in workspace settings if needed.",
+                crate::db::SpendFeed::Audr => "AUDR spend.",
+            };
+            t.note(&format!("{source} uses {detail}"));
+        }
+    }
     if report.coverage.allocated_micros + report.coverage.name_micros > 0 {
         t.note("Estimated: shared cost split by usage, and matches made on a name. The app labels both.");
     }

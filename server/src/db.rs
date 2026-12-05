@@ -4,6 +4,7 @@
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -42,6 +43,36 @@ pub struct CostRow {
     pub events: i64,
 }
 
+/// The workspace selects one spend feed for each billing source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpendFeed {
+    Collector,
+    Audr,
+}
+
+fn collector_spend_sources(conn: &Connection) -> Result<BTreeSet<String>> {
+    // Old databases can already contain imported bills without a registration.
+    let mut stmt = conn.prepare(
+        "select substr(key, 16) from kv where substr(key, 1, 15) = 'cost_collector:'
+         union
+         select substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1)
+           from cost_events where id glob 'src:*'
+         except
+         select value from json_each((select value from kv where key = 'audr_spend_sources'))",
+    )?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+fn register_cost_collector(conn: &Connection, source: &str) -> Result<()> {
+    conn.execute(
+        "insert or ignore into kv(key, value, updated) values (?1, 'true', unixepoch())",
+        [format!("cost_collector:{source}")],
+    )?;
+    Ok(())
+}
+
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
         if let Some(dir) = std::path::Path::new(path).parent() {
@@ -76,6 +107,29 @@ impl Db {
                  ) as choice
                  from audr_live_records r where cost_micros is not null
                ) where choice = 1 and (cost_micros > 0 or input_tokens > 0 or output_tokens > 0);
+             create view if not exists audr_operations as
+               select customer, feature, model, billing_source, tokens, cost_micros, ts
+               from (
+                 select r.*,
+                   first_value(provider) over (
+                     partition by customer, merge_key
+                     order by case when component = 'router' and provider <> '' then 0 else 1 end,
+                              case when provider = '' then 1 else 0 end, ts desc, record_id desc
+                   ) as billing_source,
+                   first_value(input_tokens + output_tokens) over (
+                     partition by customer, merge_key
+                     order by case when input_tokens > 0 or output_tokens > 0 then 0 else 1 end,
+                              case component when 'provider' then 0 when 'router' then 1 else 2 end,
+                              ts desc, record_id desc
+                   ) as tokens,
+                   row_number() over (
+                     partition by customer, merge_key
+                     order by cost_micros is null,
+                              case component when 'provider' then 0 when 'router' then 1 else 2 end,
+                              ts desc, record_id desc
+                   ) as choice
+                 from audr_live_records r
+               ) where choice = 1 and (cost_micros is null or cost_micros > 0 or tokens > 0);
              create table if not exists kv(key text primary key, value text not null, updated integer not null);",
         )?;
         Ok(Self(Arc::new(Mutex::new(conn))))
@@ -100,12 +154,47 @@ impl Db {
         Ok(n)
     }
 
-    /// Keep legacy app precedence. Count the collected bill for each customer,
-    /// billing source and UTC day it covers. AUDR contributes spend in the gaps.
+    /// Return the actual spend choice and the sources with observations or an override.
+    pub fn cost_sources(&self) -> Result<BTreeMap<String, SpendFeed>> {
+        let conn = self.0.lock().unwrap();
+        let collectors = collector_spend_sources(&conn)?;
+        let mut stmt = conn.prepare(
+            "select distinct billing_source from audr_operations
+             union
+             select value from json_each((select value from kv where key = 'audr_spend_sources'))",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut sources = BTreeMap::new();
+        for source in rows {
+            let source = source?;
+            if !source.is_empty() {
+                sources.insert(source, SpendFeed::Audr);
+            }
+        }
+        sources.extend(collectors.into_iter().map(|source| (source, SpendFeed::Collector)));
+        Ok(sources)
+    }
+
+    pub fn register_cost_collectors<'a>(&self, sources: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        for source in sources {
+            register_cost_collector(&tx, source)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Spend follows the workspace's selection across the whole range. Keep the
+    /// legacy app-cost precedence and prefer observed AUDR usage when present.
     pub fn costs_between(&self, from: i64, to: i64) -> Result<Vec<CostRow>> {
         let conn = self.0.lock().unwrap();
+        let collectors = serde_json::to_string(&collector_spend_sources(&conn)?)?;
         let mut stmt = conn.prepare(
-            "with existing as (
+            "with collectors as (select value as id from json_each(?3)),
+             audr as (
+               select * from audr_operations where ts >= ?1 and ts < ?2
+             ), existing as (
                select e.*, substr(id, 1, 4) = 'src:' as source,
                       substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1) as billing_source
                from cost_events e where ts >= ?1 and ts < ?2
@@ -113,18 +202,31 @@ impl Db {
                    select 1 from cost_events a where a.customer = e.customer and substr(a.id, 1, 4) != 'src:'
                      and a.ts >= ?1 and a.ts < ?2 and a.ts / 86400 = e.ts / 86400))
              ), costs as (
-               select customer, feature, model, cost_micros, input_tokens + output_tokens as tokens from existing
+               select e.customer, e.feature, e.model,
+                      case when not e.source or e.billing_source in (select id from collectors)
+                           then e.cost_micros else 0 end as cost_micros,
+                      case when not e.source or not exists (
+                        select 1 from audr a where a.customer = e.customer and a.billing_source = e.billing_source
+                          and a.ts / 86400 = e.ts / 86400)
+                      then e.input_tokens + e.output_tokens else 0 end as tokens,
+                      case when not e.source or not exists (
+                        select 1 from audr a where a.customer = e.customer and a.billing_source = e.billing_source
+                          and a.ts / 86400 = e.ts / 86400)
+                      then 1 else 0 end as events
+                 from existing e
                union all
-               select a.customer, a.feature, a.model, a.cost_micros, a.input_tokens + a.output_tokens
-               from audr_cost_events a where a.ts >= ?1 and a.ts < ?2 and not exists (
-                 select 1 from existing e where e.source and e.customer = a.customer
-                   and e.billing_source = a.provider and e.ts / 86400 = a.ts / 86400)
+               select customer, feature, model,
+                      case when billing_source in (select id from collectors)
+                           then 0 else coalesce(cost_micros, 0) end,
+                      tokens, 1
+                 from audr
              )
-             select customer, feature, model, sum(cost_micros), sum(tokens), count(*)
-             from costs group by customer, feature, model",
+             select customer, feature, model, sum(cost_micros), sum(tokens), sum(events)
+             from costs group by customer, feature, model
+             having sum(cost_micros) <> 0 or sum(tokens) <> 0 or sum(events) <> 0",
         )?;
         let rows = stmt
-            .query_map(params![from, to], |r| {
+            .query_map(params![from, to, collectors], |r| {
                 Ok(CostRow {
                     customer: r.get(0)?,
                     feature: r.get(1)?,
@@ -187,6 +289,7 @@ impl Db {
                 ])?;
             }
         }
+        register_cost_collector(&tx, provider)?;
         tx.commit()?;
         Ok(n)
     }
@@ -330,6 +433,17 @@ impl Db {
         tx.execute("delete from kv where key = ?1", [draft])?;
         tx.commit()?;
         Ok(Ok(value))
+    }
+
+    pub fn put_margin(&self, snap: &crate::sync::Snapshot, analysis: &crate::margin::Analysis) -> Result<()> {
+        let snapshot = serde_json::to_string(snap)?;
+        let analysis = serde_json::to_string(analysis)?;
+        self.0.lock().unwrap().execute(
+            "insert into kv(key, value, updated) values ('snapshot', ?1, unixepoch()), ('analysis', ?2, unixepoch())
+             on conflict(key) do update set value=excluded.value, updated=excluded.updated",
+            params![snapshot, analysis],
+        )?;
+        Ok(())
     }
 
     pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
