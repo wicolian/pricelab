@@ -411,6 +411,16 @@ impl PgDb {
                 tx.rollback().await?;
                 return Ok(false);
             }
+            if now.is_none() {
+                // SELECT FOR UPDATE cannot lock an absent row. The insert must
+                // lose if another transaction created the key in the meantime.
+                let changed = sqlx::query(
+                    "insert into pricelab.kv(tenant_id, key, value, updated) values ($1, $2, $3, $4) on conflict do nothing",
+                ).bind(self.t()).bind(key).bind(json).bind(chrono::Utc::now().timestamp())
+                    .execute(&mut *tx).await?.rows_affected();
+                tx.commit().await?;
+                return Ok(changed == 1);
+            }
             put_in(&mut tx, self.t(), key, json).await?;
             tx.commit().await?;
             Ok(true)

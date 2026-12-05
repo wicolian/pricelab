@@ -1,4 +1,5 @@
 //! margin alarm: who costs more than they pay, and where the margin leaks.
+#![forbid(unsafe_code)]
 
 use crate::cost::CostRow;
 use crate::snapshot::{Snapshot, DAY};
@@ -17,6 +18,8 @@ pub struct CustomerMargin {
     pub billed_cents: i64,
     pub paid_cents: i64,
     pub cost_cents: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_cost_cents: Option<i64>,
     pub margin_cents: i64,
     pub margin_pct: f64,
     pub loss: bool,
@@ -49,6 +52,8 @@ pub struct PlanLeak {
     pub customers: usize,
     pub billed_cents: i64,
     pub cost_cents: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_cost_cents: Option<i64>,
     pub margin_pct: f64,
     pub loss_customers: usize,
 }
@@ -72,6 +77,8 @@ pub struct Totals {
     pub billed_cents: i64,
     pub paid_cents: i64,
     pub cost_cents: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_cost_cents: Option<i64>,
     pub margin_pct: f64,
     pub loss_customers: usize,
     pub failed_payments: usize,
@@ -110,6 +117,23 @@ pub fn week_range(snap: &Snapshot) -> (i64, i64) {
 /// the margin analysis of a snapshot whose months already carry their ai cost.
 /// `week` is the cost rows for [`week_range`]; `now` is when the check ran
 pub fn analyse(snap: &Snapshot, week: &[CostRow], now: i64) -> Analysis {
+    analyse_with_infrastructure(snap, week, now, &BTreeMap::new())
+}
+
+pub struct InfrastructureCost {
+    /// Signed infrastructure cost in cents for each of the snapshot's windows.
+    pub by_window: Vec<i64>,
+    pub week_cents: i64,
+}
+
+#[must_use]
+#[allow(clippy::too_many_lines, reason = "Build both margin modes from the same aggregation")]
+pub fn analyse_with_infrastructure(
+    snap: &Snapshot,
+    week: &[CostRow],
+    now: i64,
+    infrastructure: &BTreeMap<String, InfrastructureCost>,
+) -> Analysis {
     let (week_start, _) = week_range(snap);
     let mut customers = vec![];
     let mut by_feature_cost: BTreeMap<String, i64> = BTreeMap::new();
@@ -144,7 +168,9 @@ pub fn analyse(snap: &Snapshot, week: &[CostRow], now: i64) -> Analysis {
                 *by_model.entry(k.clone()).or_default() += v;
             }
         }
-        let loss = cost > billed;
+        let cloud_cost_cents = infrastructure.get(&c.id).map(|infra| infra.by_window.iter().sum::<i64>());
+        let margin = billed - cost - cloud_cost_cents.unwrap_or_default();
+        let loss = margin < 0;
         if loss {
             for (k, v) in &feat {
                 *by_feature_loss.entry(k.clone()).or_default() += v;
@@ -164,8 +190,9 @@ pub fn analyse(snap: &Snapshot, week: &[CostRow], now: i64) -> Analysis {
             billed_cents: billed,
             paid_cents: paid,
             cost_cents: cost,
-            margin_cents: billed - cost,
-            margin_pct: pct(billed - cost, billed),
+            cloud_cost_cents,
+            margin_cents: margin,
+            margin_pct: pct(margin, billed),
             loss,
             failed_payment: c.months.iter().any(|m| m.failed) || c.sub_status == "past_due",
             week_cost_cents: week_cost,
@@ -211,35 +238,45 @@ pub fn analyse(snap: &Snapshot, week: &[CostRow], now: i64) -> Analysis {
             customers: 0,
             billed_cents: 0,
             cost_cents: 0,
+            cloud_cost_cents: None,
             margin_pct: 0.0,
             loss_customers: 0,
         });
         p.customers += 1;
         p.billed_cents += c.billed_cents;
         p.cost_cents += c.cost_cents;
+        if let Some(cost) = c.cloud_cost_cents {
+            *p.cloud_cost_cents.get_or_insert(0) += cost;
+        }
         p.loss_customers += c.loss as usize;
     }
     let mut by_plan: Vec<PlanLeak> = plans
         .into_values()
         .map(|mut p| {
-            p.margin_pct = pct(p.billed_cents - p.cost_cents, p.billed_cents);
+            p.margin_pct = pct(p.billed_cents - p.cost_cents - p.cloud_cost_cents.unwrap_or_default(), p.billed_cents);
             p
         })
         .collect();
-    by_plan.sort_by(|a, b| a.margin_pct.partial_cmp(&b.margin_pct).unwrap());
+    by_plan.sort_by(|a, b| a.margin_pct.partial_cmp(&b.margin_pct).unwrap_or(std::cmp::Ordering::Equal));
 
     let billed: i64 = customers.iter().map(|c| c.billed_cents).sum();
     let paid: i64 = customers.iter().map(|c| c.paid_cents).sum();
+    let cloud_total = (!infrastructure.is_empty()).then(|| customers.iter().filter_map(|c| c.cloud_cost_cents).sum::<i64>());
     let loss_ids: Vec<String> = customers.iter().filter(|c| c.loss).map(|c| c.id.clone()).collect();
     let week_flagged: Vec<String> = customers
         .iter()
-        .filter(|c| c.week_cost_cents > c.week_revenue_cents && c.week_revenue_cents > 0)
+        .filter(|c| {
+            let cloud = infrastructure.get(&c.id).map_or(0, |infra| infra.week_cents);
+            c.week_cost_cents + cloud > c.week_revenue_cents && c.week_revenue_cents > 0
+        })
         .map(|c| c.id.clone())
         .collect();
-    let leak_month: i64 = customers.iter().filter(|c| c.loss).map(|c| (c.cost_cents - c.billed_cents) / 3).sum();
+    let leak_month: i64 = customers.iter().filter(|c| c.loss).map(|c| -c.margin_cents / 3).sum();
     let level = if loss_ids.len() >= 3 { "red" } else if !loss_ids.is_empty() { "amber" } else { "ok" };
     let headline = if loss_ids.is_empty() {
         "Every customer pays more than they cost".to_string()
+    } else if cloud_total.is_some() {
+        format!("{} customers cost more than they pay", loss_ids.len())
     } else {
         format!(
             "{} customers cost more in AI than they pay",
@@ -259,6 +296,8 @@ pub fn analyse(snap: &Snapshot, week: &[CostRow], now: i64) -> Analysis {
         .unwrap_or_default();
     let detail = if loss_ids.is_empty() {
         "No action needed this week".into()
+    } else if cloud_total.is_some() {
+        format!("{} of them crossed the line again this week.", week_flagged.len())
     } else {
         format!(
             "{} of them crossed the line again this week. Most of the leak is {}.",
@@ -286,7 +325,8 @@ pub fn analyse(snap: &Snapshot, week: &[CostRow], now: i64) -> Analysis {
             billed_cents: billed,
             paid_cents: paid,
             cost_cents: total_cost,
-            margin_pct: pct(billed - total_cost, billed),
+            cloud_cost_cents: cloud_total,
+            margin_pct: pct(billed - total_cost - cloud_total.unwrap_or_default(), billed),
             loss_customers: loss_ids.len(),
             failed_payments: customers.iter().filter(|c| c.failed_payment).count(),
             tokens,
