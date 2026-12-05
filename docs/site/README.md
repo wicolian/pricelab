@@ -18,4 +18,50 @@ python3 -m http.server -d docs/site/dist 8000                         # look at 
 - write samples run against your own pricelab, never the demo. no keys in pages: the build fails on a key-shaped string.
 - not built yet (sdk, embed, engine, levers): the page says `<span class="soon">coming</span>` and has no code sample.
 
-`dist/` is not committed. nothing deploys it yet; it is plain files for any static host.
+`dist/` is not committed. it is plain files for any static host.
+
+## hosted with the landing site, at /docs
+
+the docs live on the landing site's host, under `/docs`. the landing build runs this after its own build:
+
+```
+node docs/site/build.mjs --out site/dist/docs
+```
+
+every link in the docs is relative, so the folder name is the only thing that sets the path. `--out` replaces the
+folder only if an earlier docs build made it (it holds a `.pricelab-docs` file) or it is empty; any other folder is
+refused and left as it is, so a wrong path cannot wipe the landing build. the host should send `/docs` to `/docs/`.
+
+## ci
+
+| step | blocks a pull request |
+|---|---|
+| build the docs | yes |
+| `node --test docs/site/ci.test.mjs` (the `--out` rule and the sandbox key gate) | yes |
+| offline samples | yes |
+| live demo samples, retried once | no: a failure is a warning on the run and in the job summary |
+| sandbox samples (the `run=local` ones, through `scripts/local-stack.sh`) | no: same warning. they run only when the secret below is set |
+
+`scripts/ci-samples.sh` holds the two steps that do not block.
+
+### the sandbox key secret: PRICELAB_DOCS_SANDBOX_KEY
+
+an optional GitHub Actions secret. not set (and in pull requests from forks, which never get secrets): the sandbox
+samples are skipped with a message. set: it must be a Stripe **restricted** key made in a **sandbox** (`rk_test_`).
+a live key or a full secret key (`sk_test_`) is refused, never used, and the step fails so someone fixes the secret.
+
+give the key these permissions, all **Read**, and every other permission **None**:
+
+| Stripe permission | what pricelab reads with it |
+|---|---|
+| Customers | customers, and customers on test clocks |
+| Subscriptions | subscriptions with their items and discounts |
+| Invoices | invoices of the last 90 days |
+| Products | products, to keep the read to the workspace's own business |
+| Meters (billing meters) | active meters and their event summaries |
+| Test clocks | the sandbox clocks, so a customer on a clock is read at the clock's time |
+| Coupons | the coupons inside a subscription's discounts |
+
+pricelab also asks for the account name (`GET /v1/account`); a restricted key may be refused that, and pricelab goes on
+without it. no sample writes to Stripe: none starts a replay (which makes shadow prices and invoice previews), drafts
+prices or switches anyone. if Stripe answers that a permission is missing, the failed sample's log names it.

@@ -113,10 +113,14 @@ jobs:
             exit 1
           fi
   docs:
-    # builds the developer docs (fails on a broken link, an em dash or a key-shaped string), then runs the
-    # offline samples (both block). the samples that call the live demo run in their own step, retried once,
-    # and do not block: a demo restart is not a reason to fail a pull request.
-    # the local-stack samples need a Stripe sandbox key: docs/site/scripts/local-stack.sh runs them.
+    # builds the developer docs (fails on a broken link, an em dash or a key-shaped string), checks the docs
+    # tooling, then runs the offline samples. those three block.
+    # the samples that need something outside the repo do not block (decision 14): a demo restart or a Stripe
+    # hiccup is not a reason to fail a pull request. a failure shows as a warning and in the job summary.
+    #   - live demo samples: every run, retried once.
+    #   - sandbox samples (the local ones): only when the PRICELAB_DOCS_SANDBOX_KEY secret holds a Stripe
+    #     restricted sandbox key (rk_test_) with read permissions only; docs/site/README.md lists them. no secret
+    #     (forks never get one): skipped with a message. a live or full secret key: refused, never used.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -125,8 +129,31 @@ jobs:
           node-version: 24
       - name: build the docs
         run: node docs/site/build.mjs
+      - name: check the docs tooling
+        run: node --test docs/site/ci.test.mjs
       - name: run the offline samples
         run: node docs/site/run-samples.mjs --offline
       - name: run the live demo samples (does not block)
         continue-on-error: true
-        run: node docs/site/run-samples.mjs --demo || node docs/site/run-samples.mjs --demo
+        run: bash docs/site/scripts/ci-samples.sh demo
+      - name: is there a sandbox key for the sandbox samples
+        id: sandbox
+        env:
+          PRICELAB_DOCS_SANDBOX_KEY: ${{ secrets.PRICELAB_DOCS_SANDBOX_KEY }}
+        run: bash docs/site/scripts/ci-samples.sh sandbox-gate
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.sandbox.outputs.run == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.sandbox.outputs.run == 'true'
+        with:
+          workspaces: server
+      - name: build the server for the sandbox samples
+        if: steps.sandbox.outputs.run == 'true'
+        working-directory: server
+        run: cargo build --locked -p pricelab
+      - name: run the sandbox samples (does not block)
+        if: steps.sandbox.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          PRICELAB_DOCS_SANDBOX_KEY: ${{ secrets.PRICELAB_DOCS_SANDBOX_KEY }}
+        run: bash docs/site/scripts/ci-samples.sh sandbox

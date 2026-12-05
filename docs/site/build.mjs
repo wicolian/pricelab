@@ -2,14 +2,18 @@
 // builds the pricelab developer docs: pages/*.md to dist/*.html, plus the api reference made from
 // openapi/v1.json, the mcp tool list read from the server source and the cli help read from npm/cli.mjs.
 // no dependencies. `node build.mjs` writes dist/ and fails when a check fails (see checks() at the end).
+// `node build.mjs --out <folder>` writes there instead, for example into the landing site's build as
+// site/dist/docs, so the docs are served at /docs. every link is relative, so any folder works.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..', '..')
-const out = join(here, 'dist')
+const DIST = join(here, 'dist')
+// a docs build leaves this file in its folder; --out only replaces a folder that has it (or is empty)
+const MARK = '.pricelab-docs'
 export const DEMO = 'https://pricelab.kelashik.workers.dev'
 export const REPO = 'https://github.com/wicolian/pricelab'
 
@@ -352,10 +356,14 @@ function checks(built) {
 }
 
 // ---------- build ----------
-export function build() {
+export function build(out = DIST) {
   const all = pages()
+  if (out !== DIST && existsSync(out) && readdirSync(out).length && !existsSync(join(out, MARK))) {
+    throw new Error(`${out} is not a docs build (no ${MARK} in it) and is not empty: pick an empty or new folder, for example site/dist/docs`)
+  }
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
+  writeFileSync(join(out, MARK), 'written by docs/site/build.mjs; the next build replaces this folder\n')
   const built = []
   const index = []
   for (const p of all) {
@@ -372,10 +380,23 @@ export function build() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { pages: n, errors } = build()
-  if (errors.length) {
-    console.error(errors.map((e) => `docs: ${e}`).join('\n'))
+  const args = process.argv.slice(2)
+  const at = args.indexOf('--out')
+  if (at >= 0 && !args[at + 1]) {
+    console.error('docs: --out needs a folder, for example --out site/dist/docs')
+    process.exit(2)
+  }
+  const out = at >= 0 ? resolve(args[at + 1]) : DIST
+  let result
+  try {
+    result = build(out)
+  } catch (e) {
+    console.error(`docs: ${e.message}`)
     process.exit(1)
   }
-  console.log(`docs: built ${n} pages into docs/site/dist`)
+  if (result.errors.length) {
+    console.error(result.errors.map((e) => `docs: ${e}`).join('\n'))
+    process.exit(1)
+  }
+  console.log(`docs: built ${result.pages} pages into ${out === DIST ? 'docs/site/dist' : out}`)
 }
