@@ -46,12 +46,21 @@ fn margin_pct(billed: Cents, cost_cents: Cents) -> f64 {
     ((billed - cost_cents) as f64 / billed as f64 * 1000.0).round() / 10.0
 }
 
-/// the loss below zero, to the cent: cost minus billed, `None` when the cost is not higher
+/// AI cost in whole cents, cut down as the margin check does (`cost_micros / 10,000`), so
+/// L1 and the margin check's `leak_per_month` give the same number
+#[must_use]
+pub fn cost_cents(cost_micros: i64) -> Cents {
+    cost_micros.div_euclid(MICROS_PER_CENT)
+}
+
+/// the loss below zero: cost (in whole cents, see [`cost_cents`]) minus billed, `None` when
+/// the cost is not higher
 ///
 /// # Errors
 /// [`LeverError::Overflow`] for amounts that do not fit
 pub fn loss_cents(billed_cents: Cents, cost_micros: i64) -> Result<Option<Cents>, LeverError> {
-    gap_cents(billed_cents, cost_micros, 0)
+    let loss = cost_cents(cost_micros).checked_sub(billed_cents).ok_or(LeverError::Overflow)?;
+    Ok((loss > 0).then_some(loss))
 }
 
 /// the finding id of a customer's window: the lever, the customer and the window's bounds
@@ -92,11 +101,11 @@ pub fn detect(snap: &Snapshot, s: &Settings) -> Result<Out, LeverError> {
         if cost_micros <= 0 {
             continue;
         }
-        let Some(short) = gap_cents(billed, cost_micros, s.target_bps)? else { continue };
+        let cost = cost_cents(cost_micros);
+        let Some(short) = gap_cents(billed, cost.checked_mul(MICROS_PER_CENT).ok_or(LeverError::Overflow)?, s.target_bps)? else { continue };
         short_total = short_total.checked_add(short).ok_or(LeverError::Overflow)?;
         short_customers += 1;
         let loss = loss_cents(billed, cost_micros)?.unwrap_or(0);
-        let cost = micros_to_cents(i128::from(cost_micros))?;
         let pct = margin_pct(billed, cost);
         let mut top: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
         for m in &c.months {
@@ -180,6 +189,8 @@ mod tests {
         // the demo's worst customer: billed $5,700, AI cost $11,203.49
         assert_eq!(loss_cents(570_000, 11_203_490_000).unwrap(), Some(550_349));
         assert_eq!(loss_cents(570_000, 5_700_000_000).unwrap(), None);
+        // cost is cut to whole cents first, as the margin check does: $1.009999 is $1.00
+        assert_eq!(loss_cents(0, 1_009_999).unwrap(), Some(100));
     }
 
     #[test]

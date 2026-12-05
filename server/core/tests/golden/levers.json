@@ -257,6 +257,29 @@
     "levers": [
       {
         "checked": "found",
+        "code": "L1",
+        "customers": 2,
+        "findings": 2,
+        "fix": null,
+        "flag": "lever_margin",
+        "group": "margin",
+        "lever": "margin",
+        "monthly_cents": 0,
+        "name": "Customers below target margin",
+        "notes": [
+          "2 customers lose money. 2 customers are below your 67% target: $89.33 a month to reach it, shown, not added to money found"
+        ],
+        "reason": "2 customers below target, 2 of them losing money",
+        "recovered_cents": 0,
+        "short_of_target": {
+          "customers": 2,
+          "monthly_cents": 8933,
+          "trailing_cents": 26799
+        },
+        "trailing_cents": 0
+      },
+      {
+        "checked": "found",
         "code": "L4+L7",
         "customers": 1,
         "findings": 2,
@@ -302,29 +325,6 @@
         "reason": "1 customer month found",
         "recovered_cents": 0,
         "trailing_cents": 800
-      },
-      {
-        "checked": "found",
-        "code": "L1",
-        "customers": 2,
-        "findings": 2,
-        "fix": null,
-        "flag": "lever_margin",
-        "group": "margin",
-        "lever": "margin",
-        "monthly_cents": 0,
-        "name": "Customers below target margin",
-        "notes": [
-          "2 customers lose money. 2 customers are below your 67% target: $89.33 a month to reach it, shown, not added to money found"
-        ],
-        "reason": "2 customers below target, 2 of them losing money",
-        "recovered_cents": 0,
-        "short_of_target": {
-          "customers": 2,
-          "monthly_cents": 8933,
-          "trailing_cents": 26799
-        },
-        "trailing_cents": 0
       },
       {
         "checked": "found",

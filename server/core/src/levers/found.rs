@@ -142,7 +142,7 @@ pub fn attribute(findings: &[Finding], marks: &BTreeMap<String, Mark>) -> Result
             let billed = m.numbers["billed_cents"].as_i64().unwrap_or(0);
             let cost_micros = m.numbers["cost_micros"].as_i64().unwrap_or(0);
             let cost_left = cost_micros.saturating_sub(unpaid_cost.saturating_mul(MICROS_PER_CENT)).max(0);
-            remaining_cost = super::micros_to_cents(i128::from(cost_left))?;
+            remaining_cost = super::margin::cost_cents(cost_left);
             gap = loss_cents(add(billed, revenue_fix)?, cost_left)?.unwrap_or(0).min(m.found_cents.max(0));
         }
         // 3. cost savings out of the remaining cost; they shrink the gap they close
@@ -231,7 +231,9 @@ pub fn money_found(report: &Report, marks: &BTreeMap<String, Mark>) -> Result<Mo
     let live: Vec<&Counted> = counted.iter().filter(|c| c.state != State::Dismissed).collect();
     let trailing = live.iter().try_fold(0, |a, c| add(a, c.counted_cents))?;
     let recovered = live.iter().try_fold(0, |a, c| add(a, c.recovered_cents))?;
-    let levers: Vec<LeverLine> = report.statuses.iter().map(|s| line(s, &counted, months)).collect::<Result<_, _>>()?;
+    let mut levers: Vec<LeverLine> = report.statuses.iter().map(|s| line(s, &counted, months)).collect::<Result<_, _>>()?;
+    // the order people read them in, not the order the dollars are attributed in
+    levers.sort_by_key(|l| l.lever.rank());
     let looked = levers.iter().any(|l| l.monthly_cents.is_some());
     let month = monthly(live.iter().copied(), months)?;
     let confirmed_month = monthly(live.iter().copied().filter(|c| c.basis == Basis::Confirmed), months)?.min(month);
