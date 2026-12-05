@@ -29,6 +29,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use pricelab_core::connector::{BillingSource, CostSources, UsageBilling};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -54,6 +55,12 @@ pub struct Ws {
     pub st: Stripe,
     pub db: Db,
     pub metronome: Option<Metronome>,
+    /// where sync reads customers, plans, invoices and usage from: stripe unless set up otherwise
+    pub billing: Arc<dyn BillingSource>,
+    /// the usage billing system the data sources report reads (metronome when a key is set)
+    pub usage: Option<Arc<dyn UsageBilling>>,
+    /// the cost sources this workspace reads besides the built-in providers, its own only
+    pub cost_sources: CostSources,
     pub replay: replay::Shared,
     pub switch: switch::Shared,
     pub crash: crash::Shared,
@@ -128,12 +135,19 @@ pub async fn make_ws(
         _ => None,
     };
     let metronome = cfg.metronome_key.clone().map(|k| Metronome::new(k).owned_by(id));
+    // sync only reads, so the billing source gets a read-only client
+    let billing: Arc<dyn BillingSource> = Arc::new(sync::stripe_billing(&st.clone().read_only(), &cfg));
+    let usage = metronome.clone().map(|m| Arc::new(m) as Arc<dyn UsageBilling>);
+    let cost_sources = crate::sources::workspace_sources(id, &cfg);
     Ok(Ws {
         id: id.to_string(),
         cfg,
         st,
         db,
         metronome,
+        billing,
+        usage,
+        cost_sources,
         replay: Arc::new(Mutex::new(Replay::default())),
         switch: Arc::new(Mutex::new(switch::Run::default())),
         crash: Arc::new(Mutex::new(crash::Run::default())),
@@ -636,7 +650,7 @@ fn write_allowed(demo: bool, what: &str) -> Result<(), ApiError> {
 
 pub async fn do_sync(_app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
     let _guard = ws.syncing.lock().await;
-    let snap = sync::run(&ws.st, &ws.cfg, &ws.db).await?;
+    let snap = sync::run(ws.billing.as_ref(), &ws.db).await?;
     let a = margin::analyse(&snap, &ws.db)?;
     ws.db.put("analysis", &a)?;
     let mut history: Vec<margin::Alarm> = ws.db.get("alarms")?.unwrap_or_default();
@@ -2063,14 +2077,14 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     }
     let mut snap: Snapshot = match ws.db.get("snapshot")? {
         Some(s) => s,
-        None => sync::run(&ws.st.clone().read_only(), &ws.cfg, &ws.db).await?,
+        None => sync::run(ws.billing.as_ref(), &ws.db).await?,
     };
     let to = chrono::Utc::now().timestamp();
     let from = crate::sources::day_of(to - days as i64 * 86_400);
-    let (views, lines) = crate::sources::collect_all(&ws.id, &creds, from, to).await;
+    let (views, lines) = crate::sources::collect_all(&ws.id, &creds, &ws.cost_sources, from, to).await;
     let mapping = file.as_ref().map(|f| f.mapping.clone()).unwrap_or_default();
     let att = crate::sources::apply(&ws.db, &mut snap, &lines, &views, &mapping, from, to, true)?;
-    let mv = crate::sources::metronome_view(ws.metronome.as_ref(), &snap).await;
+    let mv = crate::sources::metronome_view(ws.usage.as_deref(), &snap).await;
     let every = file.as_ref().map(|f| f.sync.every_hours).unwrap_or(0);
     let mut r = crate::sources::make_report(false, crate::sources::stripe_view(&snap), mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
     r.note = if ws.visitor { "Keys from this screen were used for this run only and were not stored.".into() } else { String::new() };
@@ -2102,7 +2116,7 @@ pub async fn warm_up(ws: Arc<Ws>) {
 async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
     let step = |s: &str| *ws.warm.lock().unwrap() = s.to_string();
     step("margin");
-    let mut snap = sync::run(&ws.st, &ws.cfg, &ws.db).await?;
+    let mut snap = sync::run(ws.billing.as_ref(), &ws.db).await?;
     let demo_scope = ws.cfg.scope.as_ref().is_some_and(|(_, v)| v == seed::APP);
     if demo_scope && ws.db.cost_count()? == 0 {
         let costs = seed::costs_from_usage(&snap);
@@ -2114,7 +2128,7 @@ async fn warm_once(ws: &Arc<Ws>) -> anyhow::Result<()> {
     ws.db.put("analysis", &a)?;
     ws.db.put("alarms", &vec![a.alarm.clone()])?;
     step("sources");
-    let mv = crate::sources::metronome_view(ws.metronome.as_ref(), &snap).await;
+    let mv = crate::sources::metronome_view(ws.usage.as_deref(), &snap).await;
     let r = crate::sources::demo::report(&snap, &ws.db, mv)?;
     ws.db.put("sources_report", &r)?;
     step("context");

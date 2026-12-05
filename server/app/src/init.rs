@@ -266,16 +266,16 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
     let to = now;
     let from = sources::day_of(now - o.days as i64 * DAY);
     let st = Stripe::new(stripe_key, cfg.stripe_account.clone())?.owned_by(OWNER).read_only();
-    let mut snap = sync::run(&st, &cfg, &db).await.map_err(|e| {
+    let mut snap = sync::run(&sync::stripe_billing(&st, &cfg), &db).await.map_err(|e| {
         anyhow!("Stripe refused the read: {e:#}\n   next: check the key and give it Read on Customers, Subscriptions, Invoices, Products, Prices, Billing meters and Test clocks")
     })?;
     let stripe_view = sources::stripe_view(&snap);
     t.status("connected", "Stripe", &stripe_view.detail);
     let metronome = metronome_key.map(|k| Metronome::new(k).owned_by(OWNER).read_only());
-    let metronome_view = sources::metronome_view(metronome.as_ref(), &snap).await;
+    let metronome_view = sources::metronome_view(metronome.as_ref().map(|m| m as &dyn pricelab_core::connector::UsageBilling), &snap).await;
     t.status(&metronome_view.state, "Metronome", &metronome_view.detail);
     t.next(&metronome_view.next);
-    let (mut views, lines) = sources::collect_all(OWNER, &creds, from, to).await;
+    let (mut views, lines) = sources::collect_all(OWNER, &creds, &sources::workspace_sources(OWNER, &cfg), from, to).await;
     for v in &views {
         if v.state == "not_supported" {
             continue;
@@ -571,7 +571,7 @@ fn merge_sources(existing: Option<&FileConfig>, creds: &[Cred]) -> Vec<SourceCfg
 
 /// the server's polling step: read the last week again from every configured
 /// provider and replace those rows. providers revise recent days, so a week back
-pub async fn poll_once(ws_id: &str, db: &Db, syncing: &tokio::sync::Mutex<()>, file: &FileConfig) -> Result<String> {
+pub async fn poll_once(ws_id: &str, db: &Db, syncing: &tokio::sync::Mutex<()>, file: &FileConfig, extra: &pricelab_core::connector::CostSources) -> Result<String> {
     let creds: Vec<Cred> = file
         .sources
         .iter()
@@ -579,7 +579,7 @@ pub async fn poll_once(ws_id: &str, db: &Db, syncing: &tokio::sync::Mutex<()>, f
             sources::env_key(&[s.key_env.as_str()]).map(|(from, key)| Cred { provider: s.provider, key, from, one_time: false, base_url: s.base_url.clone() })
         })
         .collect();
-    if creds.is_empty() {
+    if creds.is_empty() && extra.is_empty() {
         return Ok("no provider keys set".into());
     }
     if db.get::<serde_json::Value>("snapshot")?.is_none() {
@@ -587,7 +587,7 @@ pub async fn poll_once(ws_id: &str, db: &Db, syncing: &tokio::sync::Mutex<()>, f
     }
     let to = chrono::Utc::now().timestamp();
     let from = sources::day_of(to - 7 * DAY);
-    let (views, lines) = sources::collect_all(ws_id, &creds, from, to).await;
+    let (views, lines) = sources::collect_all(ws_id, &creds, extra, from, to).await;
     // the reads can take minutes: take the sync lock and the newest snapshot only now
     let _guard = syncing.lock().await;
     let Some(mut snap) = db.get::<sync::Snapshot>("snapshot")? else {
