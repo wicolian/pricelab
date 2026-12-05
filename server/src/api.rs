@@ -1913,6 +1913,19 @@ async fn ontology_get(W(ws): W) -> R<Value> {
     Ok(Json(json!({"ontology": d, "saved": false})))
 }
 
+/// the ontology the MCP tool reports: (document, approved, saved), same order as GET /api/ontology
+fn current_ontology(ws: &Ws) -> anyhow::Result<(Value, bool, bool)> {
+    if let Some(o) = crate::ontology::approved(&ws.db)? {
+        return Ok((serde_json::to_value(o)?, true, true));
+    }
+    if let Some(d) = crate::ontology::draft(&ws.db)? {
+        return Ok((serde_json::to_value(d)?, false, true));
+    }
+    let snap: Option<Snapshot> = ws.db.get("snapshot")?;
+    let d = crate::ontology::build_draft(snap.as_ref(), &ws.db, target_margin(ws), chrono::Utc::now().timestamp())?;
+    Ok((serde_json::to_value(d)?, false, false))
+}
+
 async fn ontology_draft(State(app): State<App>, W(ws): W) -> R<Value> {
     writable(&app, &ws, "draft a pricing ontology")?;
     let snap: Option<Snapshot> = ws.db.get("snapshot")?;
@@ -2839,7 +2852,15 @@ async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
                 let _ = ws.db.put("mcp_used_at", &chrono::Utc::now().timestamp());
                 let _ = ws.db.put("mcp_used_tool", &name.to_string());
             }
-            match mcp::call(&data, name, &req["params"]["arguments"]) {
+            let answer = if name == mcp::ONTOLOGY_TOOL {
+                match current_ontology(&ws) {
+                    Ok((o, approved, saved)) => Some(mcp::ontology_answer(&data.business, demo, approved, saved, o)),
+                    Err(_) => return Json(rpc_err(&id, -32603, "Could not read the pricing ontology")).into_response(),
+                }
+            } else {
+                mcp::call(&data, name, &req["params"]["arguments"])
+            };
+            match answer {
                 Some(v) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}], "structuredContent": v, "isError": false}),
                 None => return Json(rpc_err(&id, -32602, &format!("Unknown tool: {name}"))).into_response(),
             }

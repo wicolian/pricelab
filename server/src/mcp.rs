@@ -1,5 +1,5 @@
 //! pricelab as an MCP server, so Claude, ChatGPT or any MCP client can ask about a
-//! workspace's margin. streamable http, json responses only, five read-only tools.
+//! workspace's margin. streamable http, json responses only, six read-only tools.
 //! a client reaches one workspace with that workspace's token (a bearer header, or
 //! the token in the url for apps that only take a url). the public demo answers on
 //! /mcp/demo with demo data only. nothing here writes to stripe or to the workspace.
@@ -54,7 +54,7 @@ fn limit_input() -> Value {
     json!({"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "How many customers to return, worst first. Default 20."}}, "additionalProperties": false})
 }
 
-pub const TOOLS: [Tool; 5] = [
+pub const TOOLS: [Tool; 6] = [
     Tool {
         name: "margin_summary",
         title: "Margin summary",
@@ -85,7 +85,26 @@ pub const TOOLS: [Tool; 5] = [
         description: "Where the AI cost comes from (Stripe, Metronome, AI providers), the state of each source, and how much of the cost is matched to a customer exactly, by name, split by usage, or not at all. Read only.",
         input: no_input,
     },
+    Tool {
+        name: ONTOLOGY_TOOL,
+        title: "Pricing ontology",
+        description: "The business's pricing map: plans, features and their units, what counts as a resolved task, the cost basis and the margin target, with its version and whether it is approved or still a draft. Read only.",
+        input: no_input,
+    },
 ];
+
+/// answered by the server from the workspace database (see `ontology_answer`), not by `call`
+pub const ONTOLOGY_TOOL: &str = "pricing_ontology";
+
+/// the pricing_ontology answer: the approved version, else the draft, said plainly
+pub fn ontology_answer(business: &str, demo: bool, approved: bool, saved: bool, ontology: Value) -> Value {
+    let status = match (approved, saved) {
+        (true, _) => "approved",
+        (false, true) => "draft, not approved yet",
+        (false, false) => "draft built just now from Stripe, not saved and not approved",
+    };
+    json!({"business": business, "demo_data": demo, "status": status, "ontology": ontology})
+}
 
 pub fn tools_list() -> Value {
     json!({"tools": TOOLS.iter().map(|t| json!({
@@ -223,7 +242,7 @@ mod tests {
     fn every_tool_is_listed_read_only_and_unknown_tools_are_refused() {
         let l = tools_list();
         let tools = l["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 6);
         assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == json!(true)));
         let d = Data { demo: true, business: "tutorly".into(), analysis: None, replay: None, proposals: None, sources: None };
         assert_eq!(call(&d, "margin_summary", &json!({})).unwrap()["ready"], json!(false));
