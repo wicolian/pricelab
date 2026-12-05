@@ -39,11 +39,20 @@ pub fn provider_cred_from_env(provider: Provider, file: Option<&FileConfig>) -> 
     Some(providers::Cred { provider, key, from, one_time: false, base_url })
 }
 
-pub fn configured_collectors(file: Option<&FileConfig>) -> BTreeSet<String> {
-    Provider::ALL.into_iter()
+/// the workspace's active collectors: the built-in providers with a key in the
+/// env, plus the workspace's own configured adapters
+pub fn configured_collectors(file: Option<&FileConfig>, extra: &CostSources) -> BTreeSet<String> {
+    let mut ids: BTreeSet<String> = Provider::ALL.into_iter()
         .filter(|&provider| provider.unsupported().is_none() && provider_cred_from_env(provider, file).is_some())
         .map(|provider| provider.id().into())
-        .collect()
+        .collect();
+    ids.extend(extra.ids());
+    ids
+}
+
+/// the label of each source a workspace read, by id, from its own report lines
+pub fn labels(views: &[SourceView]) -> BTreeMap<String, String> {
+    views.iter().map(|v| (v.id.clone(), v.name.clone())).collect()
 }
 
 pub fn env_key(names: &[&str]) -> Option<(String, String)> {
@@ -193,7 +202,7 @@ pub fn apply(
     to: i64,
     write: bool,
 ) -> Result<mapping::Attributed> {
-    let att = mapping::attribute(lines, cfg, snap, to);
+    let att = mapping::attribute_labelled(lines, cfg, snap, to, &labels(views));
     if write {
         let mut by_provider: BTreeMap<Provider, Vec<crate::db::CostEvent>> = BTreeMap::new();
         for e in &att.events {
@@ -208,9 +217,7 @@ pub fn apply(
             let view = views.iter().find(|v| v.id == p.id());
             let start = view.and_then(|v| v.covers_from).unwrap_or(from);
             db.replace_source_costs(p.id(), start, to, by_provider.get(&p).map(|v| v.as_slice()).unwrap_or(&[]))?;
-            // a source this workspace registered is its own import, like a key given for one run
-            let imported = matches!(p, Provider::Other(_)) || view.is_some_and(|v| v.one_time);
-            if imported && view.is_some_and(|v| v.state == "connected") {
+            if view.is_some_and(|v| v.one_time && v.state == "connected") {
                 policy_changed |= policy.imported_collectors.insert(p.id().into());
             }
         }
@@ -320,8 +327,8 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
-    /// a cost source pricelab does not ship: one line for one customer, no network
-    struct Fake(Provider);
+    /// a cost source pricelab does not ship, with its own label: one line for one customer, no network
+    struct Fake(Provider, &'static str);
 
     impl CostSource for Fake {
         fn id(&self) -> &str {
@@ -329,9 +336,9 @@ mod tests {
         }
 
         fn collect(&self, _from: i64, _to: i64) -> BoxFuture<'_, (SourceView, Vec<CostLine>)> {
-            let p = self.0;
+            let (p, label) = (self.0, self.1);
             Box::pin(async move {
-                let view = SourceView { id: p.id().into(), name: p.name().into(), state: "connected".into(), cost_micros: 7_000, lines: 1, ..Default::default() };
+                let view = SourceView { id: p.id().into(), name: label.into(), state: "connected".into(), cost_micros: 7_000, lines: 1, ..Default::default() };
                 let line = CostLine {
                     provider: p,
                     day: 10 * DAY,
@@ -361,8 +368,15 @@ mod tests {
         .unwrap()
     }
 
-    /// what the data sources screen and a scheduled run do for one workspace, with no provider keys
+    /// what the data sources screen does for one workspace, with no provider keys:
+    /// set the active collectors from the workspace's configured sources, then read them
     async fn read_sources(owner: &str, extra: &CostSources, db: &Db, snap: &mut Snapshot) -> Report {
+        let mut policy = db.spend_policy().unwrap();
+        let configured = configured_collectors(None, extra);
+        if configured != policy.collectors {
+            policy.collectors = configured;
+            update_spend_policy(db, &policy).unwrap();
+        }
         let (from, to) = (0, 30 * DAY);
         let (views, lines) = collect_all(owner, &[], extra, from, to).await;
         let att = apply(db, snap, &lines, &views, &MappingCfg::default(), from, to, true).unwrap();
@@ -376,9 +390,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_registered_cost_source_is_read_after_the_built_in_providers_and_its_cost_is_stored() {
-        let acme = Provider::register("acme_ai", "Acme AI").unwrap();
+        let acme = Provider::register("acme_ai").unwrap();
         let mut mine = CostSources::default();
-        mine.register(Arc::new(Fake(acme)));
+        mine.register(Arc::new(Fake(acme, "Acme AI")));
         let db = Db::open(":memory:").unwrap();
         let mut snap = snapshot();
 
@@ -392,9 +406,9 @@ mod tests {
 
     #[tokio::test]
     async fn one_workspaces_registered_source_never_reaches_another_workspace() {
-        let acme = Provider::register("acme_ai", "Acme AI").unwrap();
+        let acme = Provider::register("acme_ai").unwrap();
         let mut a_sources = CostSources::default();
-        a_sources.register(Arc::new(Fake(acme)));
+        a_sources.register(Arc::new(Fake(acme, "Acme AI")));
         // workspace b is built the way every workspace is, after a registered its source
         let b_sources = workspace_sources("ws_b", &crate::config::Config::from_env().unwrap());
         let (db_a, db_b) = (Db::open(":memory:").unwrap(), Db::open(":memory:").unwrap());
@@ -408,6 +422,57 @@ mod tests {
         assert!(report_b.providers.iter().all(|v| v.id != "acme_ai"), "workspace b's report lists workspace a's source");
         assert!(stored(&db_b, "acme_ai").is_empty(), "workspace b stored workspace a's cost");
         assert_eq!(snap_b.customers[0].months[0].cost_micros, 0);
+    }
+
+    #[tokio::test]
+    async fn each_workspace_labels_a_shared_source_id_with_its_own_adapters_name() {
+        let id = Provider::register("shared_ai").unwrap();
+        let (mut a_sources, mut b_sources) = (CostSources::default(), CostSources::default());
+        a_sources.register(Arc::new(Fake(id, "Northwind gateway")));
+        b_sources.register(Arc::new(Fake(id, "Contoso proxy")));
+        let (db_a, db_b) = (Db::open(":memory:").unwrap(), Db::open(":memory:").unwrap());
+        let (mut snap_a, mut snap_b) = (snapshot(), snapshot());
+
+        read_sources("ws_a", &a_sources, &db_a, &mut snap_a).await;
+        let report_b = read_sources("ws_b", &b_sources, &db_b, &mut snap_b).await;
+
+        let view_b = report_b.providers.iter().find(|v| v.id == "shared_ai").unwrap();
+        assert_eq!(view_b.name, "Contoso proxy");
+        let features: Vec<String> = db_b.costs_raw(0).unwrap().into_iter().filter(|e| e.id.starts_with("src:shared_ai:")).map(|e| e.feature).collect();
+        assert_eq!(features, ["Contoso proxy"], "workspace b's cost is labelled with workspace a's adapter");
+        assert_eq!(snap_b.customers[0].months[0].cost_by_feature.keys().collect::<Vec<_>>(), ["Contoso proxy"]);
+    }
+
+    #[tokio::test]
+    async fn removing_a_configured_adapters_import_holds_after_its_next_read() {
+        let kept = Provider::register("kept_ai").unwrap();
+        let mut mine = CostSources::default();
+        mine.register(Arc::new(Fake(kept, "Kept AI")));
+        let db = Db::open(":memory:").unwrap();
+        // at start-up the workspace's active collectors come from its configured adapters
+        let mut policy = db.spend_policy().unwrap();
+        policy.collectors = configured_collectors(None, &mine);
+        update_spend_policy(&db, &policy).unwrap();
+        let mut snap = snapshot();
+        read_sources("ws", &mine, &db, &mut snap).await;
+
+        // the spend settings remove the import, as PUT /api/sources/spend remove_imports does
+        let mut policy = db.spend_policy().unwrap();
+        policy.imported_collectors.retain(|id| id != "kept_ai");
+        update_spend_policy(&db, &policy).unwrap();
+        // the next scheduled read
+        read_sources("ws", &mine, &db, &mut snap).await;
+
+        let policy = db.spend_policy().unwrap();
+        assert!(!policy.imported_collectors.contains("kept_ai"), "the removed import came back on the next read");
+        assert!(policy.collectors.contains("kept_ai"));
+        assert_eq!(snap.customers[0].months[0].cost_micros, 7_000);
+    }
+
+    #[test]
+    fn a_source_id_registers_only_when_the_spend_settings_accept_it() {
+        assert!(Provider::register("_acme").is_err(), "the spend settings refuse an id that starts with _");
+        assert!(Provider::register("acme-ai").is_ok(), "the spend settings accept an id with -");
     }
 
     /// a usage billing system that is not the metronome client

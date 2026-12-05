@@ -33,12 +33,12 @@ pub struct Registered {
     /// registration order, so registered sources sort the way they were added
     order: usize,
     pub id: &'static str,
-    pub name: &'static str,
 }
 
-/// the names of registered sources. only identities live here (an id and a display
-/// name, like the built-in ones); which sources a workspace reads is its own
-/// [`crate::connector::CostSources`].
+/// the ids of registered sources. only ids live here, never a display name: two
+/// workspaces can register the same id with their own adapters, and each report
+/// and cost event takes its label from the workspace's own adapter. which sources
+/// a workspace reads is its own [`crate::connector::CostSources`].
 static REGISTERED: std::sync::Mutex<Vec<&'static Registered>> = std::sync::Mutex::new(Vec::new());
 
 fn registered() -> Vec<&'static Registered> {
@@ -95,17 +95,19 @@ impl Provider {
         Provider::ALL.into_iter().chain(registered().into_iter().map(Provider::Other)).collect()
     }
 
-    /// name a cost source pricelab does not ship, so its cost lines, rules and cost
-    /// events can name it. this reads nothing: a workspace reads a source only when
-    /// it is in that workspace's [`crate::connector::CostSources`]. `id` is short lowercase letters, digits and `_`, and not a
-    /// built-in id. registering the same id again returns the first registration.
+    /// give a cost source pricelab does not ship an id, so its cost lines, rules and
+    /// cost events can name it. this reads nothing: a workspace reads a source only
+    /// when it is in that workspace's [`crate::connector::CostSources`], and the
+    /// source's label comes from that adapter's report line. `id` follows the same
+    /// rule as a billing source id in the spend settings, and is not a built-in id.
+    /// registering the same id again returns the first registration.
     ///
     /// # Errors
     ///
-    /// when `id` is not a valid source id, or is a built-in provider's id.
-    pub fn register(id: &str, name: &str) -> anyhow::Result<Provider> {
-        if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
-            anyhow::bail!("a source id is 1 to 40 lowercase letters, digits or _: {id:?}");
+    /// when `id` is not a valid billing source id, or is a built-in provider's id.
+    pub fn register(id: &str) -> anyhow::Result<Provider> {
+        if !crate::audr::valid_billing_source(id) {
+            anyhow::bail!("a source id is 1 to 64 lowercase letters, digits, - or _, starting with a letter or digit: {id:?}");
         }
         if BUILT_IN_IDS.contains(&id) {
             anyhow::bail!("{id} is a built-in provider");
@@ -118,7 +120,6 @@ impl Provider {
         let r: &'static Registered = Box::leak(Box::new(Registered {
             order: list.len(),
             id: Box::leak(id.to_string().into_boxed_str()),
-            name: Box::leak(name.to_string().into_boxed_str()),
         }));
         list.push(r);
         Ok(Provider::Other(r))
@@ -133,7 +134,8 @@ impl Provider {
             Provider::Litellm => "LiteLLM proxy",
             Provider::Bedrock => "AWS Bedrock",
             Provider::Vertex => "Google Vertex AI",
-            Provider::Other(r) => r.name,
+            // the label is the workspace adapter's: see [`Provider::register`]
+            Provider::Other(r) => r.id,
         }
     }
 
