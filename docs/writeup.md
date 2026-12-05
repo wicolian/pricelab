@@ -28,19 +28,19 @@ Stripe's own view ([Why I tried to kill token billing](https://stripe.com/blog/w
 
 **Connect your data.** `npx github:wicolian/pricelab init` reads real AI cost from the providers' own usage APIs (OpenAI and Anthropic admin cost APIs, OpenRouter, the Vercel AI Gateway, a LiteLLM proxy) and ties each dollar to a Stripe customer: a tag on the request first, then a key or project of its own, then Stripe metadata, with shared cost split by metered usage and labelled as an estimate. It is read only by construction (the HTTP client refuses any write), keeps keys out of files and logs, writes a config you can review, backfills 90 days, and points at the untagged AI calls in your code with the fix for each SDK. The Data page shows the coverage: on the demo business 83% of AI cost is matched to a customer and 17% is allocated by usage.
 
-**Pricing context.** A price only makes sense against what the page promises. pricelab reads the public pricing page and up to three competitor pages, extracts the plans (shown, and editable, before they are used), and explains each model against them: "The page sells School as unlimited AI for classrooms at $899 per school a month, while a heavy School account burns $1,205 of AI a month", and "School stays at $899 a month, below Brightpath AI Campus at $1,200 per school a month". Each number must trace to the page, Stripe, the cost data or a competitor page; a sentence that quotes any other number is removed before it is shown. The answer streams in as it is written, with stop and retry, and the demo replays its stored answer the same way.
+**Pricing context.** A price only makes sense against what the page promises. pricelab reads the public pricing page and up to three competitor pages, extracts the plans (shown, and editable, before they are used), and explains each model against them: "The page sells Business as unlimited AI for every engineer at $1,900 a month, while the heaviest Business account burns about $3,700 of AI a month". Each number must trace to the page, Stripe, the cost data or a competitor page; a sentence that quotes any other number is removed before it is shown. The answer streams in as it is written, with stop and retry, and the demo replays its stored answer the same way.
 
 "Under the hood", a side panel, shows every Stripe, Metronome and LLM call live, with the endpoint, the reason in plain words, the status and the time.
 
 ## Results on the demo business
 
-tutorly is a fictional AI tutoring app: 45 customers across 18 countries on flat Solo, Team and School plans with unlimited AI, 90 days of real Stripe invoices on test clocks, 4 billing meters, three failed payments.
+pipwick is a fictional AI coding assistant: 45 software teams across 18 countries on flat Pro and Business plans and a per seat Team plan, with unlimited completions, chat, agent runs and PR reviews. 90 days of real Stripe invoices on test clocks, 4 billing meters, three failed payments. A few power users run coding agents all day: the worst account, a 110 seat Business org, paid $5,700 in 90 days and burned $11,210 of AI.
 
 | | Today | Unified credits |
 |---|---|---|
-| Gross margin, same 90 days | 46.6% | 65.2% |
+| Gross margin, same 90 days | 47.5% | 79.2% |
 | Customers losing money | 7 | 0 |
-| Bills that do not change | | 23 of 45 |
+| Bills that do not change | | 24 of 45 |
 | Where the number comes from | Stripe invoices | 405 Stripe invoice previews |
 
 Moving only the 7 loss-makers takes the whole book from 46.6% to 63.7% gross margin. The switch goes live in Stripe: 3 products, 6 prices on a credits meter, 7 subscription schedules, a Metronome rate card for contract deals, and a test clock twin of the worst customer whose first invoice Stripe finalized and paid: $2,266.02 for usage that cost $1,983 in AI and used to bill $899. The AI pricing step varies a little between runs, so these are the numbers from the run in the screenshots.

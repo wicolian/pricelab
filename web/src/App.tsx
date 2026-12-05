@@ -283,7 +283,7 @@ export default function App() {
               <Eye size={15} strokeWidth={1.7} aria-hidden />
               <span>
                 <b>Demo data, view only.</b>{' '}
-                <span className="demo-why">tutorly is a made-up AI tutoring app.</span>
+                <span className="demo-why">pipwick is a made-up AI coding assistant.</span>
               </span>
               <button className="btn" onClick={() => setConnectOpen(true)}>
                 Use your own Stripe sandbox

@@ -179,7 +179,7 @@ export default function Workspace() {
                     )
                   }
                 >
-                  pricelab can build tutorly, a fictional AI tutoring app: 45 customers on 15 test clocks, 90 days of real invoices and meter usage,
+                  pricelab can build pipwick, a fictional AI coding assistant: 45 software teams on 15 test clocks, 90 days of real invoices and meter usage,
                   a few customers losing money, three failed payments. It takes about six minutes.
                 </Empty>
               </div>

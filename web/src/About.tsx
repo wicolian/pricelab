@@ -167,7 +167,7 @@ export default function About({ onClose, go }: { onClose: () => void; go: (path:
 
         <section className="about-sec about-try">
           <h3>Try it in 60 seconds</h3>
-          <p className="about-sub">The demo is a made-up AI tutoring app in a Stripe sandbox.</p>
+          <p className="about-sub">The demo is pipwick, a made-up AI coding assistant in a Stripe sandbox.</p>
           <div className="about-try-row">
             <button className="btn" onClick={() => jump('/')}>
               <TrendingDown size={15} strokeWidth={1.7} aria-hidden /> See the margin

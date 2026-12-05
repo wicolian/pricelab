@@ -125,7 +125,7 @@ export default function Margin() {
             title={state.warming ? 'Loading the demo data' : 'Who costs more than they pay?'}
             action={
               state.warming ? (
-                <span className="sub"><Spin /> Reading the tutorly customers, invoices and meters from Stripe</span>
+                <span className="sub"><Spin /> Reading the pipwick customers, invoices and meters from Stripe</span>
               ) : state.demo ? (
                 <DemoLock what="check margin" onConnect={connect} />
               ) : (

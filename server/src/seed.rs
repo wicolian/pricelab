@@ -1,4 +1,6 @@
-//! seeds a believable fictional ai tutoring app ("tutorly") into a stripe sandbox.
+//! seeds a believable fictional ai coding assistant ("pipwick") into a stripe sandbox.
+//! software teams pay a flat price or a price per seat; a few power users run
+//! coding agents all day and cost more in model fees than they pay.
 //!
 //! a sandbox has no past, so the seed puts every customer on a test clock that
 //! starts 90 days ago, then walks the clocks forward one month at a time. after
@@ -18,10 +20,12 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-pub const APP: &str = "tutorly";
+pub const APP: &str = "pipwick";
 const DAY: i64 = 86_400;
 const MONTH: i64 = 30 * DAY;
-pub const CLOCK_PREFIX: &str = "tutorly sim";
+pub const CLOCK_PREFIX: &str = "pipwick sim";
+/// clocks an older demo left behind, removed by the same wipe
+const OLD_CLOCK_PREFIX: &str = "tutorly sim";
 
 pub struct Feature {
     pub event: &'static str,
@@ -34,28 +38,28 @@ pub struct Feature {
 
 pub const FEATURES: &[Feature] = &[
     Feature {
-        event: "tutorly_tutor_session",
-        name: "AI tutor sessions",
-        per_seat: 140.0,
-        models: &[("gpt-5.4-mini", 0.75, 0.024, 9_000), ("gpt-5.5", 0.25, 0.096, 11_000)],
+        event: "pipwick_completion",
+        name: "Code completions",
+        per_seat: 5_200.0,
+        models: &[("gpt-5.4-mini", 0.7, 0.0004, 1_700), ("claude-haiku-5-5", 0.3, 0.0007, 1_900)],
     },
     Feature {
-        event: "tutorly_essay_graded",
-        name: "Essays graded",
-        per_seat: 14.0,
-        models: &[("gpt-5.5", 1.0, 0.115, 21_000)],
+        event: "pipwick_chat_message",
+        name: "Chat messages",
+        per_seat: 150.0,
+        models: &[("claude-sonnet-5-5", 0.65, 0.034, 9_500), ("gpt-6", 0.35, 0.028, 8_800)],
     },
     Feature {
-        event: "tutorly_voice_minute",
-        name: "Voice tutoring minutes",
-        per_seat: 35.0,
-        models: &[("gpt-realtime-2", 1.0, 0.064, 4_200)],
+        event: "pipwick_agent_run",
+        name: "Agent runs",
+        per_seat: 3.0,
+        models: &[("claude-opus-5-5", 0.6, 1.35, 420_000), ("gpt-6.2-astra", 0.4, 0.95, 380_000)],
     },
     Feature {
-        event: "tutorly_lesson_completed",
-        name: "Lessons completed",
-        per_seat: 0.0, // derived from sessions, costs nothing on its own
-        models: &[],
+        event: "pipwick_pr_review",
+        name: "PR reviews",
+        per_seat: 11.0,
+        models: &[("claude-sonnet-5-5", 1.0, 0.19, 62_000)],
     },
 ];
 
@@ -68,9 +72,9 @@ struct PlanDef {
 }
 
 const PLANS: &[PlanDef] = &[
-    PlanDef { key: "solo", product: "tutorly Solo", cents: 2900, per_seat: false, blurb: "one learner, unlimited ai tutoring" },
-    PlanDef { key: "team", product: "tutorly Team", cents: 4900, per_seat: true, blurb: "per seat, unlimited ai tutoring" },
-    PlanDef { key: "school", product: "tutorly School", cents: 89_900, per_seat: false, blurb: "whole school, unlimited seats and ai" },
+    PlanDef { key: "pro", product: "pipwick Pro", cents: 2000, per_seat: false, blurb: "one developer, unlimited completions, chat and agents" },
+    PlanDef { key: "team", product: "pipwick Team", cents: 4000, per_seat: true, blurb: "per seat, unlimited completions, chat and agents" },
+    PlanDef { key: "business", product: "pipwick Business", cents: 190_000, per_seat: false, blurb: "whole engineering org, unlimited seats and ai" },
 ];
 
 const PREFIXES: &[&str] = &[
@@ -94,8 +98,8 @@ pub struct Profile {
     pub city: &'static str,
     pub plan: &'static str,
     pub seats: i64,
-    /// usage multiplier per feature (sessions, essays, voice)
-    pub mult: [f64; 3],
+    /// usage multiplier per feature (completions, chat, agent runs, reviews)
+    pub mult: [f64; 4],
     /// month over month growth
     pub growth: f64,
     pub fails_payment: bool,
@@ -106,38 +110,47 @@ pub fn profiles() -> Vec<Profile> {
     let mut r = Rng::new(20261115);
     let mut out = vec![];
     for (i, prefix) in PREFIXES.iter().enumerate() {
-        // 22 solo, 16 team, 7 school
-        let plan = if i < 22 { "solo" } else if i < 38 { "team" } else { "school" };
+        // 22 pro, 16 team, 7 business
+        let plan = if i < 22 { "pro" } else if i < 38 { "team" } else { "business" };
         let suffix = match plan {
-            "solo" => ["Tutoring", "Study Coach", "Lessons", "Learning"][i % 4],
-            "team" => ["Learning Co", "Tutors", "Study Hub", "Academy Online"][i % 4],
-            _ => ["Prep School", "Academy", "High School", "International School"][i % 4],
+            "pro" => ["Dev", "Labs", "Studio", "Apps"][i % 4],
+            "team" => ["Software", "Systems", "Engineering", "Cloud"][i % 4],
+            _ => ["Technologies", "Fintech", "Health Tech", "Logistics"][i % 4],
         };
         let name = format!("{prefix} {suffix}");
         let slug: String = name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         let (country, city) = COUNTRIES[(i * 7 + 3) % COUNTRIES.len()];
-        let seats = match plan {
-            "solo" => 1,
+        let mut seats = match plan {
+            "pro" => 1,
             "team" => r.int(3, 18),
             _ => r.int(45, 150),
         };
-        let mut mult = [r.range(0.6, 1.35), r.range(0.5, 1.5), r.range(0.4, 1.4)];
-        // solo learners use more per head than a seat in a school
+        let mut mult = [r.range(0.6, 1.35), r.range(0.5, 1.5), r.range(0.4, 1.4), r.range(0.5, 1.5)];
+        // one developer on pro uses a little less than a seat on a busy team,
+        // a seat in a big org much less (many seats are barely used)
         let scale = match plan {
-            "solo" => 1.5,
-            "school" => 0.45,
-            _ => 1.0,
+            "pro" => 0.7,
+            "business" => 0.3,
+            _ => 0.9,
         };
         for m in mult.iter_mut() {
             *m *= scale;
         }
-        // the heavy users that quietly eat the margin
+        // the power users that run coding agents all day and quietly eat the margin
         let heavy = matches!(i, 2 | 9 | 17 | 24 | 31 | 39 | 43);
         if heavy {
-            match plan {
-                "solo" => mult = [5.5, 3.0, 9.0],
-                "team" => mult = [3.0, 4.0, 9.5],
-                _ => mult = [1.3, 1.4, 2.6],
+            match (plan, i) {
+                ("pro", _) => mult = [2.5, 3.5, 20.0, 4.0],
+                ("team", _) => mult = [1.6, 2.2, 6.0, 2.0],
+                // the worst account: a big org on the flat plan whose agents burn about twice the price
+                ("business", 39) => {
+                    seats = 110;
+                    mult = [0.9, 1.2, 5.5, 1.5];
+                }
+                _ => {
+                    seats = 100;
+                    mult = [0.8, 1.0, 2.2, 1.2];
+                }
             }
         }
         out.push(Profile {
@@ -161,10 +174,9 @@ pub fn monthly_units(p: &Profile, month: usize, r: &mut Rng) -> [f64; 4] {
     let g = p.growth.powi(month as i32);
     let seats = p.seats as f64;
     let mut u = [0.0; 4];
-    for (fi, f) in FEATURES.iter().take(3).enumerate() {
+    for (fi, f) in FEATURES.iter().enumerate() {
         u[fi] = (f.per_seat * seats * p.mult[fi] * g * r.jitter(0.12)).round();
     }
-    u[3] = (u[0] * r.range(0.52, 0.68)).round();
     u
 }
 
@@ -231,13 +243,13 @@ async fn ensure_catalog(st: &Stripe) -> Result<Catalog> {
             .await?;
         prices.insert(p.key, s(&price["id"]));
     }
-    let coupon = format!("{APP}_edu20");
+    let coupon = format!("{APP}_startup20");
     if st.get(&format!("/v1/coupons/{coupon}"), &Form::new()).await.is_err() {
         st.post(
             "/v1/coupons",
             &Form::new()
                 .set("id", &coupon)
-                .set("name", "EDU20 nonprofit")
+                .set("name", "STARTUP20 early stage")
                 .set("percent_off", 20)
                 .set("duration", "forever")
                 .set("metadata[app]", APP),
@@ -256,7 +268,7 @@ pub async fn wipe(st: &Stripe, db: &Db) -> Result<usize> {
     let mut n = 0;
     for c in clocks {
         let name = s(&c["name"]);
-        if name.starts_with(CLOCK_PREFIX) || name.starts_with("pricelab first bill") {
+        if name.starts_with(CLOCK_PREFIX) || name.starts_with(OLD_CLOCK_PREFIX) || name.starts_with("pricelab first bill") {
             st.delete(&format!("/v1/test_helpers/test_clocks/{}", s(&c["id"]))).await?;
             n += 1;
         }
@@ -361,10 +373,10 @@ pub type Progress = Arc<dyn Fn(String) + Send + Sync>;
 
 pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress) -> Result<()> {
     let t0 = std::time::Instant::now();
-    say("Seed: wiping old tutorly simulation".to_string());
+    say("Seed: wiping old pipwick simulation".to_string());
     let wiped = wipe(&st, &db).await?;
     say(format!("Seed: removed {wiped} old clocks"));
-    let st = st.why("Seed: build the fictional tutorly business");
+    let st = st.why("Seed: build the fictional pipwick business");
     let cat = Arc::new(ensure_catalog(&st).await.context("Catalog")?);
     say("Seed: catalog ready (3 plans, 4 meters, 1 coupon)".to_string());
 
@@ -438,6 +450,9 @@ async fn seed_group(
                     .set("test_clock", &clock)
                     .set("address[country]", p.country)
                     .set("address[city]", p.city)
+                    // a full address: sandboxes on indian accounts refuse a usd charge without one
+                    .set("address[line1]", format!("{} Market Street", 10 + p.seats % 90))
+                    .set("address[postal_code]", "10001")
                     .set("payment_method", "pm_card_visa")
                     .set("invoice_settings[default_payment_method]", "pm_card_visa")
                     .set("metadata[app]", APP)
@@ -451,7 +466,10 @@ async fn seed_group(
             .set("items[0][price]", &cat.prices[p.plan])
             .set("items[0][quantity]", if p.plan == "team" { p.seats } else { 1 })
             .set("metadata[app]", APP)
-            .set("metadata[plan]", p.plan);
+            .set("metadata[plan]", p.plan)
+            // the saved test card pays the first invoice off session, so an account that asks
+            // for 3d secure on every on-session card payment (india) still starts the plan
+            .set("off_session", "true");
         if p.coupon {
             f = f.set("discounts[0][coupon]", &cat.coupon);
         }

@@ -30,7 +30,7 @@ Or with Docker:
 ```
 cp .env.example .env                     # add a Stripe sandbox secret key, and an OpenAI key if you have one
 docker compose up --build                # http://localhost:8080
-docker compose run --rm pricelab seed    # optional: a fictional AI tutoring app, 45 customers, 90 days
+docker compose run --rm pricelab seed    # optional: a fictional AI coding assistant, 45 customers, 90 days
 ```
 
 No keys in a file? Leave `STRIPE_SECRET_KEY` empty and paste your keys in the app with **Connect Stripe**. Each browser gets its own workspace, keys stay in server memory, and pasted live keys are refused: live accounts connect through Continue with Stripe.
@@ -119,7 +119,7 @@ pricelab needs to know what your AI costs. Either post cost events from your app
 
 ```
 curl -X POST localhost:8080/api/cost-events -H 'content-type: application/json' \
-  -d '[{"id":"call_1","customer":"cus_123","feature":"tutorly_tutor_session","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":1796000000}]'
+  -d '[{"id":"call_1","customer":"cus_123","feature":"pipwick_agent_run","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":1796000000}]'
 ```
 
 Or set a cost per unit for each meter on the workspace page.

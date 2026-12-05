@@ -85,7 +85,7 @@ const jitter = (r: () => number, x = 0.15) => 1 + (r() * 2 - 1) * x
 export const BUSINESSES: Business[] = [
   {
     id: 'live',
-    label: 'AI tutoring app, live in Stripe',
+    label: 'AI coding assistant, live in Stripe',
     story: 'The data the rest of pricelab reads from Stripe: flat plans with unlimited AI, and a few heavy users.',
     sql: `-- Who costs the most to serve? Sum AI cost and bills per customer.
 select c.name, c.plan,

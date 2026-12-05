@@ -405,6 +405,10 @@ async fn first_bill(
             &Form::new()
                 .set("name", format!("{} (first bill twin)", src.name))
                 .set("test_clock", &clock_id)
+                .set("address[line1]", "1 Test Street")
+                .set("address[city]", "Austin")
+                .set("address[postal_code]", "78701")
+                .set("address[country]", "US")
                 .set("payment_method", "pm_card_visa")
                 .set("invoice_settings[default_payment_method]", "pm_card_visa")
                 .set("metadata[pricelab_role]", "twin")
@@ -412,7 +416,7 @@ async fn first_bill(
         )
         .await?;
     let twin_id = s(&twin["id"]);
-    let mut f = Form::new().set("customer", &twin_id).set("metadata[pricelab_role]", "twin");
+    let mut f = Form::new().set("customer", &twin_id).set("metadata[pricelab_role]", "twin").set("off_session", "true");
     let prices: Vec<String> = tier
         .components
         .iter()
