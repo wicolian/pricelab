@@ -140,6 +140,17 @@ pub fn session_key(ws: &str) -> String {
     format!("session:{ws}")
 }
 
+/// one writer at a time for the sign-in records: a sign-in's commit, a refresh's write-back and a
+/// workspace's retirement each read and then write them, so each runs whole before the next starts
+static RECORDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// hold this while a check on the sign-in records and the write that depends on it run together.
+/// the lock guards no data of its own, so a poisoned lock is still safe to take
+pub fn records_lock() -> std::sync::MutexGuard<'static, ()> {
+    RECORDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// store a sign-in. the caller holds `records_lock`
 pub fn save(db: &Db, vault: &Vault, tok: &TokenResponse, app: AppKind, email: &str, name: &str, ws: &str) -> Result<Account> {
     let now = chrono::Utc::now().timestamp();
     let a = Account {
@@ -162,9 +173,10 @@ pub fn save(db: &Db, vault: &Vault, tok: &TokenResponse, app: AppKind, email: &s
 /// refresh an account's access token for one workspace. the token is bound to the account, its
 /// mode and the workspace its sign-in points at now: a workspace the account no longer signs in
 /// to, or one of the other mode (`livemode`, when the caller knows the workspace's mode), gets
-/// nothing. stripe rolls the refresh token on every use, so both are stored again
+/// nothing. stripe rolls the refresh token on every use, so both are stored again, but only over
+/// the record this refresh started from (see `refresh_commit`)
 pub async fn refresh(db: &Db, vault: &Vault, setup: &Setup, account: &str, ws: &str, livemode: Option<bool>) -> Result<(Account, String)> {
-    let mut a: Account = db.get(&key(account))?.ok_or_else(|| anyhow!("No Stripe connection for {account}"))?;
+    let a: Account = db.get(&key(account))?.ok_or_else(|| anyhow!("No Stripe connection for {account}"))?;
     if a.ws != ws {
         bail!("The Stripe sign-in of {account} now belongs to another workspace");
     }
@@ -174,17 +186,31 @@ pub async fn refresh(db: &Db, vault: &Vault, setup: &Setup, account: &str, ws: &
     let owner = setup.owner_key.as_deref().ok_or_else(|| anyhow!("Stripe sign-in is not set up on this server"))?;
     let rt = vault.open(&a.refresh)?;
     let tok = exchange(owner, &[("grant_type", "refresh_token"), ("refresh_token", &rt)]).await?;
-    if tok.stripe_user_id != a.account {
+    refresh_commit(db, vault, a, &tok)
+}
+
+/// the write-back of a refresh, after Stripe answered. it lands only if the account's record is
+/// still the one the refresh read: a sign-in (either mode) or another refresh that finished while
+/// this one waited wins, and this refresh's token is dropped, never handed to a workspace. every
+/// write of the record seals a new refresh token, so an unchanged sealed value means no write since
+fn refresh_commit(db: &Db, vault: &Vault, read: Account, tok: &TokenResponse) -> Result<(Account, String)> {
+    if tok.stripe_user_id != read.account {
         bail!("Stripe returned a token for another account");
     }
-    if tok.livemode != a.livemode {
+    if tok.livemode != read.livemode {
         bail!("Stripe returned a token in the other mode");
     }
+    let _records = records_lock();
+    let now: Option<Account> = db.get(&key(&read.account))?;
+    if !now.is_some_and(|n| n.refresh == read.refresh && n.ws == read.ws && n.livemode == read.livemode) {
+        bail!("The Stripe sign-in of {} changed while its token was refreshed; this refresh is dropped", read.account);
+    }
+    let mut a = read;
     a.access = vault.seal(&tok.access_token)?;
     a.refresh = vault.seal(&tok.refresh_token)?;
     a.expires_at = chrono::Utc::now().timestamp() + tok.expires_in.unwrap_or(3600);
-    db.put(&key(account), &a)?;
-    Ok((a, tok.access_token))
+    db.put(&key(&a.account), &a)?;
+    Ok((a, tok.access_token.clone()))
 }
 
 /// what the consent screen lists before the switch app is installed
@@ -246,6 +272,45 @@ mod tests {
         // the workspace the sign-in points at, in its mode, passes the binding
         assert!(err("ws-live", Some(true)).await.contains("not set up"));
         assert!(err("ws-live", None).await.contains("not set up"));
+        for suffix in ["", "-wal", "-shm"] {
+            std::fs::remove_file(format!("{}{suffix}", path.display())).ok();
+        }
+    }
+
+    /// T4: a refresh that waited on Stripe while a sign-in finished never writes its old record
+    /// back over that sign-in. the steps run in the racing order: the refresh reads the record, a
+    /// sign-in in the other mode (then one in the same mode) lands, then Stripe answers the refresh
+    #[test]
+    fn a_refresh_never_writes_over_a_sign_in_that_finished_while_it_waited() {
+        let path = std::env::temp_dir().join(format!("pricelab-oauth-test-{}.db", uuid::Uuid::new_v4().simple()));
+        let db = Db::open(&path.display().to_string()).unwrap();
+        let vault = Vault::from_b64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+        let tok = |livemode: bool, n: &str| TokenResponse {
+            access_token: format!("at_{n}"),
+            refresh_token: format!("rt_{n}"),
+            stripe_user_id: "acct_fixture".into(),
+            livemode,
+            expires_in: Some(3600),
+        };
+        let stored = || db.get::<Account>(&key("acct_fixture")).unwrap().unwrap();
+        for (later_mode, later_ws) in [(true, "ws-live"), (false, "ws-test-2")] {
+            save(&db, &vault, &tok(false, "first"), AppKind::Reader, "", "", "ws-test").unwrap();
+            // the refresh of ws-test read its record and is waiting on Stripe
+            let read = stored();
+            // a sign-in finished meanwhile
+            save(&db, &vault, &tok(later_mode, "signed"), AppKind::Reader, "", "", later_ws).unwrap();
+            // Stripe answers the old refresh
+            let err = refresh_commit(&db, &vault, read, &tok(false, "refreshed")).unwrap_err();
+            assert!(format!("{err:#}").contains("changed while"), "{err:#}");
+            let now = stored();
+            assert_eq!((now.ws.as_str(), now.livemode), (later_ws, later_mode), "the sign-in's record stays");
+            assert_eq!(vault.open(&now.refresh).unwrap(), "rt_signed", "with its own refresh token");
+        }
+        // nothing landed in between: the refresh is stored as before
+        save(&db, &vault, &tok(false, "first"), AppKind::Reader, "", "", "ws-test").unwrap();
+        let (a, access) = refresh_commit(&db, &vault, stored(), &tok(false, "refreshed")).unwrap();
+        assert_eq!((access.as_str(), a.ws.as_str()), ("at_refreshed", "ws-test"));
+        assert_eq!(vault.open(&stored().refresh).unwrap(), "rt_refreshed");
         for suffix in ["", "-wal", "-shm"] {
             std::fs::remove_file(format!("{}{suffix}", path.display())).ok();
         }

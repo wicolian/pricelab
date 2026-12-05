@@ -629,6 +629,91 @@ async fn a_visitor_workspace_never_opens_the_owners_config_file() {
     assert_eq!(opened.get(), 1, "the server's own workspace reads it");
 }
 
+/// T13: a workspace cookie that is not a workspace id as the server makes them never becomes a
+/// file path. disconnect with `../` or `/` in the cookie retires nothing and deletes no file
+/// outside the workspace folder (here: the server's own database and the accounts database)
+#[tokio::test]
+async fn a_cookie_with_a_path_in_it_never_deletes_a_file() {
+    let fx = Fx::start(Opts::default()).await;
+    std::fs::create_dir_all(fx.dir.join("ws/a")).unwrap();
+    let targets = [fx.dir.join("pricelab.db"), fx.dir.join("accounts.db")];
+    let ids = [format!("..//{}pricelab", "./".repeat(12)), format!("a/../../{}accounts", "./".repeat(10))];
+    for id in &ids {
+        assert_eq!(id.len(), 36, "{id}: as long as a real id");
+        let (status, _) = send(fx.req(reqwest::Method::POST, "/api/disconnect", None).header("cookie", format!("pl_ws={id}"))).await;
+        assert_eq!(status, Http::OK);
+        assert!(fx.app.accounts.get::<i64>(&closed_key(id)).unwrap().is_none(), "{id}: nothing retired");
+        // the deletion step itself refuses it too, whoever calls it
+        remove_ws_files(&fx.app, id);
+    }
+    for t in &targets {
+        assert!(t.exists(), "{} is still there", t.display());
+    }
+    assert!(fx.dir.join(format!("ws/{}.db", fx.b.id)).exists(), "the visitor's database is still there");
+    assert_eq!(fx.audr(None, Some(fx.cookie()), None).await.0, Http::OK, "the visitor still works");
+}
+
+/// T14: two idle sweeps that overlap on one signed-in workspace (the reaper and a connect both
+/// listed it) never close it. the steps run in the racing order: both listed it, the first takes
+/// it out of memory, the second finds it gone and does nothing. its session, keys and database stay
+#[tokio::test]
+async fn two_idle_sweeps_never_close_a_signed_in_workspace() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let b = fx.b.id.clone();
+    let key = fixture::mint(&fx, Some(fx.cookie()), None).await;
+    assert_eq!(fx.audr(Some(&key), None, None).await.0, Http::OK);
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &fixture::signed(false, &b)).unwrap();
+    // a sweep listed it, then a request used it before the sweep got to it: it stays
+    evict_idle(&fx.app, &b);
+    assert!(fx.app.get(&b).is_some(), "in use, so not evicted");
+    fx.b.last_seen.store(0, std::sync::atomic::Ordering::Relaxed);
+    evict_idle(&fx.app, &b);
+    evict_idle(&fx.app, &b);
+    assert!(fx.app.get(&b).is_none(), "left memory");
+    assert_eq!(fx.app.accounts.get::<String>(&oauth::session_key(&b)).unwrap().as_deref(), Some("acct_fixture"), "its session stays");
+    assert!(fx.app.keys.find(&key).unwrap().is_some(), "its keys stay");
+    let file = fx.dir.join(format!("ws/{b}.db"));
+    assert_eq!(Db::open(&file.display().to_string()).unwrap().cost_count().unwrap(), 1, "its database and data stay");
+    assert_eq!(restorable_account(&fx.app, &b).as_deref(), Some("acct_fixture"), "its cookie can bring it back");
+}
+
+/// T5: a Stripe sign-in whose workspace is closed (disconnect) while Stripe answers never brings
+/// it back. the steps run in the racing order: the sign-in chose the id, disconnect closed it,
+/// then the sign-in commits. the commit finds the id retired, stores nothing, and a fresh id commits
+#[tokio::test]
+async fn a_sign_in_never_reopens_a_workspace_closed_while_it_waited() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let b = fx.b.id.clone();
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    let record = fixture::signed(false, &b);
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &record).unwrap();
+    assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, Some(b.clone())), Some(b.clone()));
+    let built = fixture::ws(&b, fx.app.base.clone(), fx.b.db.clone(), true, false);
+    let (status, _) = send(fx.req(reqwest::Method::POST, "/api/disconnect", None).header("cookie", fx.cookie())).await;
+    assert_eq!(status, Http::OK);
+
+    let vault = Vault::from_b64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    let tok = oauth::TokenResponse {
+        access_token: "at".into(),
+        refresh_token: "rt".into(),
+        stripe_user_id: "acct_fixture".into(),
+        livemode: false,
+        expires_in: Some(3600),
+    };
+    assert!(commit_sign_in(&fx.app, &vault, &tok, oauth::AppKind::Reader, built).unwrap().is_some(), "the closed id is handed back");
+    assert!(fx.app.get(&b).is_none(), "not back in memory");
+    assert!(fx.app.accounts.get::<String>(&oauth::session_key(&b)).unwrap().is_none(), "no session for it");
+    let (status, state) = fx.get("/api/state", None, Some(fx.cookie())).await;
+    assert_eq!((status, state["connected"].as_bool()), (Http::OK, Some(false)), "the old cookie stays closed: {state}");
+
+    let fresh = uuid::Uuid::new_v4().to_string();
+    let db = Db::open(&fx.dir.join(format!("ws/{fresh}.db")).display().to_string()).unwrap();
+    assert!(commit_sign_in(&fx.app, &vault, &tok, oauth::AppKind::Reader, fixture::ws(&fresh, fx.app.base.clone(), db, true, false)).unwrap().is_none());
+    assert!(fx.app.get(&fresh).is_some(), "the fresh workspace is in memory");
+    assert_eq!(restorable_account(&fx.app, &fresh).as_deref(), Some("acct_fixture"), "and its session points at it");
+}
+
 /// one process-wide log sink at every level. a per-thread subscriber misses events while
 /// other tests run, so the capture is global; each test looks only for its own keys
 fn log_capture() -> Arc<Mutex<Vec<u8>>> {
@@ -686,7 +771,7 @@ mod fixture {
         }
     }
 
-    fn ws(id: &str, cfg: Config, db: Db, visitor: bool, live: bool) -> Ws {
+    pub fn ws(id: &str, cfg: Config, db: Db, visitor: bool, live: bool) -> Ws {
         let st = if live {
             let lic = crate::licence::Licence {
                 id: "lic_fixture".into(),
