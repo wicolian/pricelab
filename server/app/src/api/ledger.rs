@@ -47,12 +47,17 @@ async fn metronome_spend(ws: &super::Ws, from: i64, to: i64) -> anyhow::Result<M
     };
     let by_model = rows
         .into_iter()
-        .map(|(name, micros)| Spend {
-            name,
-            cost_cents: (micros / 10_000.0).round() as i64,
+        .map(|(name, micros)| {
+            let rounded = (micros / 10_000.0).round();
+            if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&rounded) {
+                return None;
+            }
+            #[expect(clippy::cast_possible_truncation, reason = "rounded and checked against the i64 bounds")]
+            let cost_cents = rounded as i64;
+            Some(Spend { name, cost_cents })
         })
-        .collect();
-    Ok(MetronomeSpend::Read { by_model })
+        .collect::<Option<Vec<_>>>();
+    Ok(by_model.map_or(MetronomeSpend::Unavailable, |by_model| MetronomeSpend::Read { by_model }))
 }
 
 #[derive(Serialize)]
