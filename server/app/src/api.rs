@@ -190,12 +190,20 @@ fn bad(code: StatusCode, msg: impl Into<String>) -> ApiError {
 }
 type R<T> = Result<Json<T>, ApiError>;
 
+/// the workspace cookie, only when it holds a workspace id as the server makes them. any other
+/// value is no workspace cookie at all, so it never reaches a lookup, a restore or a file path
 fn cookie_ws(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     raw.split(';').find_map(|p| {
         let (k, v) = p.trim().split_once('=')?;
-        (k == COOKIE && v.len() == 36).then(|| v.to_string())
+        (k == COOKIE && is_ws_id(v)).then(|| v.to_string())
     })
+}
+
+/// a visitor or signed-in workspace id as the server makes them: a uuid in its canonical form
+/// (lowercase, hyphenated, 36 characters). only such an id ever names a file on disk
+fn is_ws_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id)
 }
 
 /// the workspace for this request
@@ -696,16 +704,21 @@ pub fn drop_idle(app: &App) {
 
 /// an idle workspace leaves memory. one signed in with Stripe comes back from its session (a
 /// browser or an api key brings it back), so its database and keys stay; a pasted-key workspace
-/// cannot come back, so it is closed for good
+/// cannot come back, so it is closed for good. the sweep claims the entry under the lock first
+/// (still there, still idle) and decides on what it took out: a sweep that finds the entry gone
+/// (another sweep or a connect took it) or in use again does nothing
 fn evict_idle(app: &App, id: &str) {
     if id == DEFAULT_WS {
         return;
     }
-    let restorable = app.get(id).is_some_and(|ws| ws.link.is_some());
-    if restorable {
-        app.workspaces.write().unwrap().remove(id);
-    } else {
-        drop_ws(app, id);
+    let cutoff = chrono::Utc::now().timestamp() - VISITOR_IDLE_SECS;
+    let claimed = {
+        let mut map = app.workspaces.write().unwrap();
+        let idle = map.get(id).is_some_and(|w| w.visitor && w.last_seen.load(std::sync::atomic::Ordering::Relaxed) < cutoff);
+        if idle { map.remove(id) } else { None }
+    };
+    if claimed.is_some_and(|ws| ws.link.is_none()) {
+        close_ws(app, id);
     }
 }
 
@@ -713,25 +726,47 @@ fn evict_idle(app: &App, id: &str) {
 /// not it is in memory now (idle eviction and restarts leave signed-in workspaces on disk only):
 /// its id is retired, so no sign-in reuses it and no session or key brings it back, and its api
 /// keys, its sign-in session record and its database go
+/// the id comes from a cookie, so it is acted on only when it is a workspace id as the server makes
+/// them and the server knows it (in memory, or a signed-in session on disk): any other value
+/// retires nothing and touches no file
 fn drop_ws(app: &App, id: &str) {
-    if id == DEFAULT_WS {
+    if id == DEFAULT_WS || !is_ws_id(id) {
         return;
     }
-    // retired first: a restore that is in flight checks this before it goes back in memory
-    if let Err(e) = app.accounts.put(&closed_key(id), &chrono::Utc::now().timestamp()) {
-        tracing::warn!("could not retire a closed workspace: {e:#}");
+    let known = app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id)).ok().flatten().is_some();
+    if known {
+        close_ws(app, id);
     }
-    if let Err(e) = app.accounts.del(&oauth::session_key(id)) {
-        tracing::warn!("could not remove the session of a closed workspace: {e:#}");
+}
+
+/// the closing itself, for a workspace the caller knows is real
+fn close_ws(app: &App, id: &str) {
+    {
+        // one step with a sign-in's commit: a sign-in either lands before (and is closed here) or
+        // sees the id retired and takes a fresh one
+        let _records = oauth::records_lock();
+        // retired first: a restore that is in flight checks this before it goes back in memory
+        if let Err(e) = app.accounts.put(&closed_key(id), &chrono::Utc::now().timestamp()) {
+            tracing::warn!("could not retire a closed workspace: {e:#}");
+        }
+        if let Err(e) = app.accounts.del(&oauth::session_key(id)) {
+            tracing::warn!("could not remove the session of a closed workspace: {e:#}");
+        }
+        app.workspaces.write().unwrap().remove(id);
     }
-    app.workspaces.write().unwrap().remove(id);
     if let Err(e) = app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id)) {
         tracing::warn!("could not remove the api keys of a closed workspace: {e:#}");
     }
     remove_ws_files(app, id);
 }
 
+/// a workspace's database files. the one place a workspace id becomes a path to delete, so it
+/// refuses any id that is not a workspace id as the server makes them
 fn remove_ws_files(app: &App, id: &str) {
+    if !is_ws_id(id) {
+        tracing::warn!("refused to remove the files of a workspace id that is not one this server makes");
+        return;
+    }
     let base = format!("{}/ws/{id}.db", data_dir(&app.base));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{base}{suffix}"));
@@ -2045,31 +2080,56 @@ async fn connect_oauth(
     current: Option<String>,
 ) -> anyhow::Result<(String, bool)> {
     let previous: Option<oauth::Account> = app.accounts.get(&oauth::key(&tok.stripe_user_id))?;
-    let id = signed_in_ws(app, previous.as_ref(), &tok.stripe_user_id, tok.livemode, current)
+    let mut id = signed_in_ws(app, previous.as_ref(), &tok.stripe_user_id, tok.livemode, current)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let live = licence.map(|l| (tok.stripe_user_id.clone(), l));
-    let cfg = oauth_cfg(app, tok.access_token.clone(), kind, live);
-    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        std::fs::create_dir_all(dir)?;
+    let upgraded = kind == oauth::AppKind::Switch && previous.is_some_and(|p| p.app == oauth::AppKind::Reader);
+    // a second pass only when the chosen workspace was closed while Stripe answered; a fresh id
+    // is never closed, so the second pass commits
+    for _ in 0..2 {
+        let cfg = oauth_cfg(app, tok.access_token.clone(), kind, live.clone());
+        let path = format!("{}/ws/{id}.db", data_dir(&app.base));
+        if let Some(dir) = std::path::Path::new(&path).parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let db = match app.get(&id) {
+            Some(w) => w.db.clone(),
+            None => Db::open(&path)?,
+        };
+        if app.get(&id).is_none() {
+            // a connected workspace collects only from its own adapters, never the server's env keys
+            let mut policy = db.spend_policy()?;
+            policy.collectors = crate::sources::workspace_sources(&id, &cfg).ids();
+            crate::sources::update_spend_policy(&db, &policy)?;
+        }
+        let ws = make_ws(&id, cfg, db, true).await?;
+        match commit_sign_in(app, vault, &tok, kind, ws)? {
+            None => return Ok((id, upgraded)),
+            Some(closed) => {
+                drop(closed);
+                tracing::info!("the workspace a sign-in chose was closed while Stripe answered; it gets a new one");
+                // the sign-in opened (and so made) the database file again after disconnect removed it
+                remove_ws_files(app, &id);
+                id = uuid::Uuid::new_v4().to_string();
+            }
+        }
     }
-    let db = match app.get(&id) {
-        Some(w) => w.db.clone(),
-        None => Db::open(&path)?,
-    };
-    if app.get(&id).is_none() {
-        // a connected workspace collects only from its own adapters, never the server's env keys
-        let mut policy = db.spend_policy()?;
-        policy.collectors = crate::sources::workspace_sources(&id, &cfg).ids();
-        crate::sources::update_spend_policy(&db, &policy)?;
+    anyhow::bail!("The sign-in could not get an open workspace. Try again")
+}
+
+/// the last step of a sign-in, after Stripe answered: in one step with a workspace's retirement,
+/// a workspace closed while the sign-in waited is not used (it comes back to the caller, nothing
+/// is stored); otherwise the sign-in is stored and the workspace goes in memory
+fn commit_sign_in(app: &App, vault: &Vault, tok: &oauth::TokenResponse, kind: oauth::AppKind, ws: Ws) -> anyhow::Result<Option<Ws>> {
+    let _records = oauth::records_lock();
+    if is_closed(app, &ws.id) {
+        return Ok(Some(ws));
     }
-    let ws = make_ws(&id, cfg, db, true).await?;
     let email = ws.account["email"].as_str().unwrap_or("").to_string();
     let name = account_name(&ws.account);
-    oauth::save(&app.accounts, vault, &tok, kind, &email, &name, &id)?;
-    let upgraded = kind == oauth::AppKind::Switch && previous.is_some_and(|p| p.app == oauth::AppKind::Reader);
-    app.workspaces.write().unwrap().insert(id.clone(), Arc::new(ws));
-    Ok((id, upgraded))
+    oauth::save(&app.accounts, vault, tok, kind, &email, &name, &ws.id)?;
+    app.workspaces.write().unwrap().insert(ws.id.clone(), Arc::new(ws));
+    Ok(None)
 }
 
 /// after a restart a signed-in browser gets its workspace back from the sealed refresh token
