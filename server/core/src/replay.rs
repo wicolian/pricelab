@@ -165,9 +165,9 @@ pub fn engine_amount(
     let mut records: Vec<Usage> = usage
         .iter()
         .filter(|(_, v)| v.is_finite())
-        .map(|(k, v)| Usage { day: from, meter: k.clone(), tenant: String::new(), quantity: v.round() as i64 })
+        .map(|(k, v)| Usage { day: from, time: None, meter: k.clone(), tenant: String::new(), quantity: v.round() as i64 })
         .collect();
-    records.push(Usage { day: from, meter: crate::pricing::SEATS_METER.into(), tenant: String::new(), quantity: seats.max(1) });
+    records.push(Usage { day: from, time: None, meter: crate::pricing::SEATS_METER.into(), tenant: String::new(), quantity: seats.max(1) });
     let usd = price_window(&tier.engine_plan(m), &records, from, to, Rounding::HalfUp)?.total;
     let k = if to_usd > 0.0 { to_usd } else { 1.0 };
     Ok((usd as f64 / k).round() as i64)

@@ -182,12 +182,24 @@ fn charge_words(plan: &Plan, ch: &Charge) -> String {
     s
 }
 
-fn window_words(from: Option<NaiveDate>, until: Option<NaiveDate>) -> String {
+fn window_words(w: &crate::contract::Window) -> String {
+    // a window with a time of day starts or ends at that instant, so it reads as one
+    let from = w.from.map(|f| match w.from_time {
+        Some(t) => format!("from {f} at {t} UTC"),
+        None => format!("from {f}"),
+    });
+    let until = w.until.map(|u| match w.until_time {
+        Some(t) => format!("until {u} at {t} UTC"),
+        None => match from {
+            Some(_) => format!("to {}", day_before(u)),
+            None => format!("until {}", day_before(u)),
+        },
+    });
     match (from, until) {
         (None, None) => "for the whole contract".into(),
-        (Some(f), None) => format!("from {f}"),
-        (None, Some(u)) => format!("until {}", day_before(u)),
-        (Some(f), Some(u)) => format!("from {f} to {}", day_before(u)),
+        (Some(f), None) => f,
+        (None, Some(u)) => u,
+        (Some(f), Some(u)) => format!("{f} {u}"),
     }
 }
 
@@ -344,7 +356,7 @@ pub fn contract_words(c: &Contract) -> Vec<String> {
 }
 
 fn override_words(c: &Contract, o: &Override) -> String {
-    let w = window_words(o.window().from, o.window().until);
+    let w = window_words(o.window());
     let after = |ch: &str| {
         if o.window().until.is_some() {
             c.list.charge(ch).map_or_else(String::new, |x| {
