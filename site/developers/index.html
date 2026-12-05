@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pricelab for developers: MCP, API, SDK and the Rust core</title>
+    <meta name="description" content="Ask pricelab from your agent over MCP, read it over HTTP, send AI cost per customer with two lines of SDK. One Rust core does the pricing math." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- include:header -->
+    <main id="main">
+      <header class="wrap page-head">
+        <h1>The API first, then MCP, then the SDK. The screen comes last.</h1>
+        <p class="lede">
+          Margin, losing customers, pricing models, replay and coverage answer in your agent today: add one address, ask
+          one question. The same answers for invoices, the switch and the rest of the app, over the API, MCP and the CLI, are
+          <span class="soon">coming</span>
+        </p>
+      </header>
+
+      <section class="wrap section" aria-labelledby="mcp">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="mcp">MCP: ask from your agent</h2>
+            <p>
+              The demo speaks MCP over streamable HTTP. Add it to Claude Code, or as a custom connector in Claude or ChatGPT,
+              and ask "which of my customers lose money?".
+            </p>
+            <p>{{demo.tools}} read-only tools are live on the demo today. None of them can change a price: a price change needs a person to approve it on a screen.</p>
+          </div>
+          <div class="copy">
+<pre class="code" tabindex="0" aria-label="Add the demo to Claude Code"><span class="c"># Claude Code</span>
+claude mcp add --transport http pricelab-demo \
+  {{demo.endpoint}}</pre>
+            <div class="table-wrap">
+              <table>
+                <caption class="muted small" style="text-align:left;padding:12px 16px 0">Tools, from tools/list on the demo, {{demo.date}}</caption>
+                <thead><tr><th>Tool</th><th>What it answers, read only</th><th>Today</th></tr></thead>
+                <tbody>
+                  {{{raw.tool_rows}}}
+                  <tr><td><code>pricing_ontology</code></td><td>Your plans, features and units as one map, with the margin target and whether it is approved.</td><td><span class="soon">coming</span></td></tr>
+                  <tr><td>More tools</td><td>Check the books, ask what-if, and request a switch that a person approves.</td><td><span class="soon">coming</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="http">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="http">HTTP: the same numbers as JSON</h2>
+            <p>The app is a client of the server's JSON routes. On the demo they are open to read.</p>
+            <p class="small muted">A versioned <code>/v1</code> API with an OpenAPI file, keys per workspace and webhooks is <span class="soon">coming</span></p>
+          </div>
+          <div class="copy">
+<pre class="code" tabindex="0" aria-label="A real call to the demo API and its answer">$ curl -s https://pricelab.kelashik.workers.dev/api/replay \
+  | jq '{status, done, total,
+         baseline: (.baseline | {name, margin_pct, loss_customers})}'
+{{{raw.api_replay}}}</pre>
+            <p class="caption">A real call to the demo, {{demo.date}}. Other routes: <code>/api/analysis</code>, <code>/api/proposals</code>, <code>/api/sources</code>, <code>/api/guardrails</code>.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="sdk">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="sdk">SDK: the exact cost of every AI call <span class="soon">coming</span></h2>
+            <p>
+              Margin is only as good as the cost under it. Wrap your model client, name the Stripe customer, and every call
+              sends one record: the customer, the model that answered, the token counts.
+            </p>
+            <ul class="list">
+              <li>Ids and numbers only. The SDK has no code that reads prompts, messages or answers.</li>
+              <li>Fail open. If pricelab is down, slow or not set up, your call goes ahead on the model you asked for.</li>
+              <li>Optional guard: ask before a call whether it should go ahead, go to a cheaper model, or stop for this customer.</li>
+            </ul>
+            <p class="small muted">The TypeScript and Python SDKs, and their packages on npm and PyPI, are <span class="soon">coming</span> The code is in review, not on main. Today your own server takes the same record at <code>POST /api/cost-events</code>.</p>
+          </div>
+          <div class="copy">
+<pre class="code" tabindex="0" aria-label="TypeScript SDK example"><span class="c">// TypeScript: wraps OpenAI, Anthropic and the Vercel AI SDK</span>
+import OpenAI from 'openai'
+import { wrap, withCustomer } from '@pricelab/sdk'
+
+const openai = wrap(new OpenAI())
+await withCustomer('cus_123', () =&gt;
+  openai.chat.completions.create({ model, messages }))</pre>
+<pre class="code" tabindex="0" aria-label="Python SDK example"><span class="c"># Python</span>
+import pricelab
+from openai import OpenAI
+
+client = pricelab.wrap(OpenAI())
+with pricelab.customer("cus_123"):
+    client.chat.completions.create(model=model, messages=messages)</pre>
+            <p class="caption">Set <code>PRICELAB_URL</code> and <code>PRICELAB_API_KEY</code>. The public demo is view only and takes no records.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="rust">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="rust">One Rust core does the math</h2>
+            <p>
+              pricelab is one Rust binary. The pricing math lives in one place, so the app, the API, MCP and the SDKs can never
+              disagree about a number.
+            </p>
+          </div>
+          <div class="copy">
+            <ul class="facts" aria-label="The Rust workspace">
+              <li><span><code>pricelab-core</code></span><span>margin, cost, pricing drafts, replay, guard rules. No network.</span></li>
+              <li><span><code>pricelab-connect</code></span><span>reads Stripe and AI provider costs</span></li>
+              <li><span><code>pricelab</code></span><span>the server: API, MCP, the app, storage</span></li>
+              <li><span>SDKs</span><span>thin: they report cost and ask the server</span></li>
+            </ul>
+            <p class="small muted">The split into these three crates is <span class="soon">coming</span> It is in review, not on main. Today's demo runs the same code as one crate.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="cli">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="cli">CLI: run it on your machine</h2>
+            <p>One command downloads the server for your system, checks it against the release checksums and opens the app.</p>
+          </div>
+          <div class="copy">
+<pre class="code" tabindex="0" aria-label="CLI commands"><span class="c"># run pricelab on localhost:8080</span>
+npx github:wicolian/pricelab
+
+<span class="c"># build the demo business in your Stripe sandbox</span>
+npx github:wicolian/pricelab seed
+
+<span class="c"># tie your AI cost to Stripe customers, read only</span>
+npx github:wicolian/pricelab init</pre>
+            <p class="small muted">
+              <code>pricelab xray</code>, <code>margin</code>, <code>replay</code>, <code>coverage</code> and the rest, each printing
+              the one number first, are <span class="soon">coming</span>
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap close" aria-labelledby="close-title">
+        <div class="close-box">
+          <div class="copy">
+            <h2 id="close-title">Your first answer is one address away.</h2>
+          </div>
+          <div class="stack">
+            <div class="addr">
+              <code>{{demo.endpoint}}</code>
+              <button type="button" data-copy="{{demo.endpoint}}">Copy</button>
+            </div>
+            <div class="actions">
+              <a class="btn btn-quiet" href="https://github.com/wicolian/pricelab">Read the source on GitHub</a>
+              <a class="btn btn-quiet" href="/security/">What is sent, and what is not</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!-- include:footer -->
+  </body>
+</html>

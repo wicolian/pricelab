@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pricelab pricing: free to find the leak, 1% to fix it</title>
+    <meta name="description" content="Free to find the leak. Growth is 1% of your Stripe revenue, never under $9 and capped at $499 a month today. Enterprise from $499 a month." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- include:header -->
+    <main id="main">
+      <header class="wrap page-head">
+        <h1>Free to find the leak. 1% of revenue to fix it.</h1>
+        <p class="lede">
+          The fee follows your Stripe revenue, so it is small while you are small. Stripe bills it, from the same account
+          pricelab reads. Today a sandbox or test account gets margin checks, replays, pricing drafts, the switch, customer emails and invoice links, the Slack check and the MCP tools, free. If you opt in to a pricelab plan on a test account, the test invoice shows both lines: the revenue share and $1 for each crash test run.
+        </p>
+      </header>
+
+      <section class="wrap" aria-label="Plans">
+        <div class="plans">
+          <div class="plan">
+            <h2>Free</h2>
+            <p class="price">$0</p>
+            <p>See the leak, every week.</p>
+            <ul>
+              <li>Margin per customer and per plan</li>
+              <li>Customers losing money, by name</li>
+              <li>The weekly margin check in Slack</li>
+              <li>MCP read-only tools</li>
+              <li>Replay on sandboxes and test accounts</li>
+            </ul>
+            <a class="btn btn-quiet" href="https://pricelab.kelashik.workers.dev/connect">Connect a sandbox</a>
+          </div>
+          <div class="plan">
+            <h2>Growth</h2>
+            <p class="price">1% of revenue</p>
+            <p>Of your Stripe revenue each month, never under $9. Capped at $499 today; a $999 cap is <span class="soon">coming</span></p>
+            <ul>
+              <li>Everything in Free</li>
+              <li>Replay new prices on live Stripe data</li>
+              <li>Switch customers with the locked rules</li>
+              <li>Customer emails and invoice links</li>
+            </ul>
+            <a class="btn" href="https://pricelab.kelashik.workers.dev/margin">Try it on the demo</a>
+          </div>
+          <div class="plan">
+            <h2>Scale <span class="soon">coming</span></h2>
+            <p class="price">0.8% of revenue</p>
+            <p>At least $999 a month, no cap below $25M a year in revenue.</p>
+            <ul>
+              <li>Everything in Growth</li>
+              <li>For teams with many plans and contracts</li>
+            </ul>
+          </div>
+          <div class="plan">
+            <h2>Enterprise</h2>
+            <p class="price">$499 a month</p>
+            <p>Or $4,990 a year. The enterprise command sets up an example contract in Metronome, as a rate card and a contract, to show the shape.</p>
+            <ul>
+              <li>Everything in Growth</li>
+              <li>Slack finance context on live accounts: the switch respects active price locks and custom deals. Its renewal schedule comes from the Stripe subscription</li>
+              <li>Self-hosted, with a licence key for live data</li>
+            </ul>
+            <a class="btn btn-quiet" href="/about/#contact">Contact</a>
+          </div>
+        </div>
+        <p class="caption plans-note">
+          Billing charges Growth today at 1% with a $9 floor and a $499 cap. The Free and Growth split above, the $999 cap and the Scale plan start with the next billing release,
+          <span class="soon">coming</span>
+        </p>
+      </section>
+
+      <section class="wrap section" aria-labelledby="examples">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="examples">What Growth costs</h2>
+            <p>1% of the month's Stripe revenue, held between the floor and the cap.</p>
+          </div>
+          <div class="copy">
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Your Stripe revenue a month</th><th class="num">Growth fee</th></tr></thead>
+                <tbody>
+                  <tr><td>$500</td><td class="num">$9, the floor</td></tr>
+                  <tr><td>{{fee.revenue}}, the demo's paid invoices from {{fee.window}}</td><td class="num">{{fee.amount}}</td></tr>
+                  <tr><td>$80,000</td><td class="num">$499 today, the cap</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>On the demo, that fee sits next to a leak of {{demo.leak}} a month that pricelab found.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="faq">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="faq">Questions</h2>
+          </div>
+          <div class="qa">
+            <details>
+              <summary>What counts as revenue?</summary>
+              <p>What your customers paid you through Stripe in the month. Stripe meters it and bills the fee, so you see it on a normal Stripe invoice.</p>
+            </details>
+            <details>
+              <summary>Do I need to move my billing?</summary>
+              <p>No. pricelab reads the Stripe account you have. A price switch writes Stripe subscription schedules and prices in that same account, and only after you approve it.</p>
+            </details>
+            <details>
+              <summary>Can I use it on live data today?</summary>
+              <p>Sandboxes and test mode are free for everyone. Live data needs a licence key under the pricelab License. Self-serve sign-in for live accounts is <span class="soon">coming</span></p>
+            </details>
+            <details>
+              <summary>What does the demo cost?</summary>
+              <p>Nothing. It is a Stripe sandbox with made-up customers, and it is view only. The test card on the demo checkout is Stripe's 4242 test card.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!-- include:footer -->
+  </body>
+</html>

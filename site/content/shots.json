@@ -1,0 +1,50 @@
+{
+  "customer": [
+    1408,
+    858
+  ],
+  "customer-phone": [
+    748,
+    1046
+  ],
+  "invoices": [
+    1504,
+    1271
+  ],
+  "invoices-phone": [
+    764,
+    1078
+  ],
+  "margin": [
+    1504,
+    1022
+  ],
+  "margin-phone": [
+    764,
+    679
+  ],
+  "models": [
+    1504,
+    1373
+  ],
+  "models-phone": [
+    764,
+    925
+  ],
+  "replay": [
+    1504,
+    1166
+  ],
+  "replay-phone": [
+    764,
+    1284
+  ],
+  "switch": [
+    1504,
+    739
+  ],
+  "switch-phone": [
+    764,
+    944
+  ]
+}

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>How pricelab works: connect, see, decide, act</title>
+    <meta name="description" content="Connect Stripe read only, see who costs more than they pay, decide on a price with Stripe invoice previews, and switch only the customers you pick." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- include:header -->
+    <main id="main">
+      <header class="wrap page-head">
+        <h1>Four jobs, in the order a founder meets them.</h1>
+        <p class="lede">
+          Connect what you have. See who costs more than they pay. Decide on a price with Stripe's own math. Act on the
+          customers you pick, safely. Every number below is from the live demo on {{demo.date}}.
+        </p>
+      </header>
+
+      <section class="wrap section" aria-labelledby="connect">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="connect">Connect</h2>
+            <p>Bring the Stripe account and the AI cost you already have. No billing migration.</p>
+          </div>
+          <div class="copy">
+            <ul class="list">
+              <li><strong>Stripe:</strong> paste a sandbox or test key, or continue with Stripe. pricelab reads customers, subscriptions, invoices and meters.</li>
+              <li><strong>AI cost:</strong> read from OpenAI, Anthropic, OpenRouter, the Vercel AI Gateway, LiteLLM or Metronome, or sent per call from your server to <code>/api/cost-events</code>. The SDK that does it in two lines is <span class="soon">coming</span></li>
+              <li><strong>How sure it is:</strong> on the demo, {{coverage.exact}} of AI cost is matched to a customer exactly and {{coverage.name}} by name; the rest is split by usage, and labelled so.</li>
+            </ul>
+            <p class="small muted">Self-serve sign-in for live Stripe accounts is <span class="soon">coming</span> Today live data needs a licence key.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="see">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="see">See</h2>
+            <p>The question is always the same: who costs more than they pay, and by how much a month.</p>
+          </div>
+          <div class="copy">
+            <div class="table-wrap">
+              <table>
+                <caption class="muted small" style="text-align:left;padding:12px 16px 0">Margin by plan, demo, {{demo.window}}</caption>
+                <thead><tr><th>Plan</th><th class="num">Customers</th><th class="num">Margin</th></tr></thead>
+                <tbody>
+                  <tr><td>pipwick Pro</td><td class="num">{{pro.customers}}</td><td class="num loss">{{pro.margin}}</td></tr>
+                  <tr><td>pipwick Business</td><td class="num">{{business.customers}}</td><td class="num">{{business.margin}}</td></tr>
+                  <tr><td>pipwick Team</td><td class="num">{{team.customers}}</td><td class="num">{{team.margin}}</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              The worst customer is {{worst.name}} on {{worst.plan}}: paid {{worst.billed}}, AI cost {{worst.cost}}, margin
+              {{worst.margin_pct}}, most of it on {{worst.feature}}. In all, {{demo.losing}} of {{demo.customers}} customers
+              leak {{demo.leak}} a month.
+            </p>
+            <x-shot name="margin" alt="The top of the Margin screen on the demo: 7 customers cost more in AI than they pay, $2,217 a month leaks out, billed $58.2k and AI cost $30.5k in 90 days, gross margin 47.5% against a 67% target."></x-shot>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="decide">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="decide">Decide</h2>
+            <p>
+              pricelab drafts three pricing models from your unit costs and your target margin, then prices each one on
+              every customer and month with a Stripe invoice preview.
+            </p>
+          </div>
+          <div class="copy">
+            <div class="table-wrap">
+              <table>
+                <caption class="muted small" style="text-align:left;padding:12px 16px 0">Replay on the demo, {{replay.previews}} Stripe invoice previews</caption>
+                <thead><tr><th>Model</th><th class="num">Margin</th><th class="num">Losing money</th><th class="num">More, same, less</th></tr></thead>
+                <tbody>
+                  <tr><td>Today</td><td class="num">{{today.margin}}</td><td class="num loss">{{today.losing}}</td><td class="num">none change</td></tr>
+                  <tr><td>Seat plus overage</td><td class="num">{{seat.margin}}</td><td class="num">{{seat.losing}}</td><td class="num">{{seat.more}}, {{seat.same}}, {{seat.less}}</td></tr>
+                  <tr><td>Unified credits</td><td class="num">{{credits.margin}}</td><td class="num">{{credits.losing}}</td><td class="num">{{credits.more}}, {{credits.same}}, {{credits.less}}</td></tr>
+                  <tr><td>Pay per output</td><td class="num">{{output.margin}}</td><td class="num">{{output.losing}}</td><td class="num">{{output.more}}, {{output.same}}, {{output.less}}</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <x-shot name="models" alt="The Pricing screen on the demo: the recommendation, start with seat plus overage, with the reason in plain words."></x-shot>
+            <p class="small muted">Today a draft can use flat fees, seats, metered usage with included units, a credit pool, and one price set per plan. Volume tiers, commits, ramps, contracts and a what-if slider are <span class="soon">coming</span></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="act">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="act">Act</h2>
+            <p>Change the price for the customers you tick, at their renewal, with rules the server will not break.</p>
+          </div>
+          <div class="copy">
+            <ul class="list">
+              <li><strong>Switch:</strong> Stripe subscription schedules start the new price at the first renewal at least 30 days away.</li>
+              <li><strong>Locked rules:</strong> at most 50% more on the first new bill, never above $2,000 a month, never with an open dispute or an unpaid invoice. Checked on the server, against Stripe, before any write.</li>
+              <li><strong>Emails:</strong> a draft per customer, built from their own bills. You send it.</li>
+              <li><strong>Crash test:</strong> simulated customers on Stripe test clocks, every invoice checked against the plan, before real customers move.</li>
+              <li><strong>Invoices:</strong> answer a customer's question about a line with a credit, before the invoice is final.</li>
+            </ul>
+            <x-shot name="switch" alt="Why the server refused Birchwood Dev, on the demo Switch screen: an unpaid invoice, $120 is still owed, so the customer is never moved."></x-shot>
+            <p class="small muted">Per-customer rehearsal, approval by a second person and a receipt after 30 days are <span class="soon">coming</span></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap close" aria-labelledby="close-title">
+        <div class="close-box">
+          <div class="copy">
+            <h2 id="close-title">Walk the four jobs on the demo.</h2>
+            <p>Margin, Replay, Switch and Invoices are all open, view only.</p>
+          </div>
+          <div class="actions">
+            <a class="btn" href="https://pricelab.kelashik.workers.dev/margin">Open the live demo</a>
+            <a class="btn btn-quiet" href="/developers/">Start from the API</a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!-- include:footer -->
+  </body>
+</html>

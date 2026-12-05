@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pricelab embed: show each customer their own bill, in your app</title>
+    <meta name="description" content="Your customers read their next invoice line by line and ask about a line before it is final. Today as a link, soon as a component in your app." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- include:header -->
+    <main id="main">
+      <header class="wrap page-head">
+        <h1>A price change your customers can check for themselves.</h1>
+        <p class="lede">
+          Price changes go wrong when the customer finds out on the invoice. pricelab gives each of your customers their own
+          view: the next bill, line by line, in plain words, with a way to ask before it is final.
+        </p>
+      </header>
+
+      <section class="wrap section" aria-labelledby="today">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="today">Today: one link per customer <span class="live">live</span></h2>
+            <p>
+              From the Invoices screen, copy a customer's link and send it. They open a page with their next invoice, priced
+              by Stripe's invoice preview, a plain note under each line, and "Ask about this line".
+            </p>
+            <p>
+              Their question lands in your Invoices screen. Answer with a credit and the new total shows at once, before
+              Stripe makes the invoice final.
+            </p>
+          </div>
+          <div class="copy">
+            <x-shot name="customer" alt="A demo customer's invoice page: $1,900 next invoice for pipwick Business, the line explained in plain words, and an Ask about this line link."></x-shot>
+            <p class="caption">A demo customer's link, opened on {{demo.date}}.</p>
+            <x-shot name="invoices" alt="The Invoices screen on the demo for Thistledown Health Tech: a Copy customer link button and the next invoice of $1,900, with a plain note under the line."></x-shot>
+            <p class="caption">Your side: the Invoices screen, where questions and credits live.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="next">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="next">Next: the same view inside your app <span class="soon">coming</span></h2>
+            <p>A component you drop into your own settings page, in your colours.</p>
+          </div>
+          <div class="copy">
+            <ul class="list">
+              <li><strong>Usage against what the plan includes,</strong> never a balance counting down.</li>
+              <li><strong>What changes for you:</strong> after a price change, the old and new price on the customer's own last three months.</li>
+              <li><strong>The next invoice and the question box,</strong> the same as the link above.</li>
+              <li><strong>One customer per token.</strong> Your backend issues a short-lived token for one Stripe customer in one workspace. It reads that customer only, and writes nothing.</li>
+              <li><strong>Your theme,</strong> through CSS variables, in light and dark.</li>
+            </ul>
+            <p class="small muted">None of the component is live yet. The link above is what works today.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap close" aria-labelledby="close-title">
+        <div class="close-box">
+          <div class="copy">
+            <h2 id="close-title">Open a customer's view on the demo.</h2>
+            <p>Invoices, then any customer, then Customer view.</p>
+          </div>
+          <div class="actions">
+            <a class="btn" href="https://pricelab.kelashik.workers.dev/invoices">Open Invoices on the demo</a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!-- include:footer -->
+  </body>
+</html>
