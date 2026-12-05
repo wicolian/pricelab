@@ -482,6 +482,668 @@
         ]
       }
     },
+    "/v1/embed/tokens": {
+      "post": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Exchange a workspace API key for a short-lived browser token.",
+        "operationId": "issue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/embed/{workspace}/customers/{customer}": {
+      "get": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Read one customer's usage, billing history and next invoice.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace handle returned at issuance",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer",
+            "in": "path",
+            "description": "The customer bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer usage and billing view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
+          }
+        ]
+      }
+    },
+    "/v1/embed/{workspace}/{view}": {
+      "get": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Read one view for an embedded workspace dashboard.",
+        "operationId": "admin",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace handle returned at issuance",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "path",
+            "description": "margin, ledger, ontology, pricing, or harness",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Requested workspace view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
+          }
+        ]
+      }
+    },
+    "/v1/findings": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "List the workspace's findings by signed monthly dollars, descending.",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "how many items to return, 1 to 100, default 20",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` from the previous page; leave out for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingsPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/findings/{id}": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "Read one finding and the available evidence and invoice preview.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/findings/{id}/approve": {
+      "post": {
+        "tags": [
+          "act"
+        ],
+        "summary": "Approve the preview by creating a governed switch proposal, with no Stripe mutations.",
+        "operationId": "approve",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approved"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "switch:write"
+            ]
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/findings/{id}/dismiss": {
+      "post": {
+        "tags": [
+          "act"
+        ],
+        "summary": "Remove a finding from the open monthly total. Requires a role that can propose switches.",
+        "operationId": "dismiss",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "switch:write"
+            ]
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/v1/invoices/{id}/questions": {
+      "post": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Ask about a line on the customer's editable Stripe invoice.",
+        "operationId": "ask",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The customer's draft Stripe invoice",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ask"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Previously recorded question receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "New question receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
+          }
+        ]
+      }
+    },
     "/v1/keys": {
       "get": {
         "tags": [
@@ -655,6 +1317,45 @@
             "api_key": [
               "read"
             ]
+          }
+        ]
+      }
+    },
+    "/v1/money-found": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "Sum of open findings, in signed USD cents per month.",
+        "operationId": "money",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoneyFound"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          },
+          {
+            "session": []
           }
         ]
       }
@@ -1893,6 +2594,64 @@
           }
         }
       },
+      "ApproveIn": {
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The action version from GET /v1/findings/{id}."
+          }
+        }
+      },
+      "Approved": {
+        "type": "object",
+        "required": [
+          "finding",
+          "proposal"
+        ],
+        "properties": {
+          "finding": {
+            "$ref": "#/components/schemas/Finding"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/SwitchOut"
+          }
+        }
+      },
+      "Ask": {
+        "type": "object",
+        "required": [
+          "line_id",
+          "text"
+        ],
+        "properties": {
+          "line_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Check": {
+        "type": "object",
+        "required": [
+          "name",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "Code": {
         "type": "string",
         "description": "every error code a /v1 route can answer with. new codes are added here, never invented in a handler",
@@ -1932,6 +2691,14 @@
           "internal"
         ]
       },
+      "Confidence": {
+        "type": "string",
+        "enum": [
+          "low",
+          "med",
+          "high"
+        ]
+      },
       "ConfirmIn": {
         "type": "object",
         "required": [
@@ -1941,6 +2708,29 @@
           "confirmation_id": {
             "type": "string",
             "description": "the confirmation_id the proposal returned"
+          }
+        }
+      },
+      "Connections": {
+        "type": "object",
+        "required": [
+          "billing",
+          "cost",
+          "contracts",
+          "usage_sdk"
+        ],
+        "properties": {
+          "billing": {
+            "type": "boolean"
+          },
+          "cost": {
+            "type": "boolean"
+          },
+          "contracts": {
+            "type": "boolean"
+          },
+          "usage_sdk": {
+            "type": "boolean"
           }
         }
       },
@@ -2668,6 +3458,50 @@
           }
         }
       },
+      "Evidence": {
+        "type": "object",
+        "required": [
+          "kind",
+          "source",
+          "id",
+          "label"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EvidenceKind"
+          },
+          "source": {
+            "type": "string",
+            "description": "Where this record can be verified. Aggregates name their snapshot source."
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "amount_cents": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/i64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "EvidenceKind": {
+        "type": "string",
+        "enum": [
+          "contract_clause",
+          "invoice_line",
+          "usage_line",
+          "cost_line",
+          "quote"
+        ]
+      },
       "FeatureRow": {
         "type": "object",
         "required": [
@@ -2696,6 +3530,280 @@
           "cost_on_losing_customers_cents": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "Finding": {
+        "type": "object",
+        "required": [
+          "id",
+          "customer_id",
+          "customer_name",
+          "title",
+          "description",
+          "period",
+          "monthly_cents",
+          "kind",
+          "confidence",
+          "evidence",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "period": {
+            "type": "string"
+          },
+          "monthly_cents": {
+            "$ref": "#/components/schemas/i64",
+            "description": "Signed USD cents per month, after overlapping findings have been accounted for."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FindingKind"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/Confidence"
+          },
+          "forecast_range": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ForecastRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          },
+          "action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FindingAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/FindingStatus"
+          },
+          "next_step": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "switch_proposal_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "FindingAction": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "proposed_change",
+          "invoice_preview",
+          "version"
+        ],
+        "properties": {
+          "model_id": {
+            "type": "string"
+          },
+          "proposed_change": {
+            "type": "string"
+          },
+          "invoice_preview": {
+            "$ref": "#/components/schemas/InvoicePreview"
+          },
+          "version": {
+            "type": "string",
+            "description": "Send this version back when approving the preview shown here."
+          }
+        }
+      },
+      "FindingKind": {
+        "type": "string",
+        "enum": [
+          "leak",
+          "margin",
+          "upside",
+          "forecast"
+        ]
+      },
+      "FindingStatus": {
+        "type": "string",
+        "enum": [
+          "open",
+          "approved",
+          "dismissed",
+          "resolved"
+        ]
+      },
+      "FindingsPage": {
+        "type": "object",
+        "required": [
+          "data",
+          "has_more",
+          "money_found",
+          "connections",
+          "can_approve",
+          "can_dismiss",
+          "can_sync"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "money_found": {
+            "$ref": "#/components/schemas/MoneyFound"
+          },
+          "connections": {
+            "$ref": "#/components/schemas/Connections"
+          },
+          "can_approve": {
+            "type": "boolean"
+          },
+          "can_dismiss": {
+            "type": "boolean"
+          },
+          "can_sync": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ForecastRange": {
+        "type": "object",
+        "required": [
+          "low_monthly_cents",
+          "high_monthly_cents"
+        ],
+        "properties": {
+          "low_monthly_cents": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "high_monthly_cents": {
+            "$ref": "#/components/schemas/i64"
+          }
+        }
+      },
+      "InvoicePreview": {
+        "type": "object",
+        "required": [
+          "id",
+          "period",
+          "billed_cents",
+          "proposed_cents"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "period": {
+            "type": "string"
+          },
+          "billed_cents": {
+            "$ref": "#/components/schemas/i64"
+          },
+          "proposed_cents": {
+            "$ref": "#/components/schemas/i64"
+          }
+        }
+      },
+      "IssueIn": {
+        "type": "object",
+        "required": [
+          "audience"
+        ],
+        "properties": {
+          "audience": {
+            "type": "string",
+            "description": "The exact HTTPS host origin, or an HTTP loopback origin."
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit to issue a workspace-view token."
+          },
+          "ttl_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 15 minutes. Defaults to 5.",
+            "minimum": 0
+          },
+          "question:create": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "IssuedToken": {
+        "type": "object",
+        "required": [
+          "token",
+          "expires_at",
+          "workspace",
+          "audience"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time in seconds."
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "audience": {
+            "type": "string"
           }
         }
       },
@@ -2979,45 +4087,43 @@
       "MoneyFound": {
         "type": "object",
         "required": [
-          "headline",
-          "months",
-          "recovered_cents",
-          "confirmed_monthly_cents",
-          "estimate_monthly_cents"
+          "open_findings",
+          "not_checked",
+          "complete"
         ],
         "properties": {
-          "headline": {
-            "type": "string"
-          },
           "monthly_cents": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "Signed USD cents per month. Null until one check has enough data."
           },
-          "trailing_cents": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
-          },
-          "months": {
+          "open_findings": {
             "type": "integer",
             "minimum": 0
           },
-          "recovered_cents": {
-            "type": "integer",
-            "format": "int64"
+          "as_of": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
-          "confirmed_monthly_cents": {
-            "type": "integer",
-            "format": "int64"
+          "period": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
-          "estimate_monthly_cents": {
-            "type": "integer",
-            "format": "int64"
+          "not_checked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Check"
+            }
+          },
+          "complete": {
+            "type": "boolean"
           }
         }
       },
@@ -3891,6 +4997,10 @@
             "description": "this customer's loss over the window divided by 3 and rounded down to the cent"
           }
         }
+      },
+      "i64": {
+        "type": "integer",
+        "format": "int64"
       }
     },
     "securitySchemes": {
@@ -3899,6 +5009,12 @@
         "scheme": "bearer",
         "bearerFormat": "pl_test_... or pl_live_...",
         "description": "A workspace api key. Its scopes say which routes it may call. An invited member's token (plm_...) works here too, with the member's role."
+      },
+      "embed_token": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "ple_v1_...",
+        "description": "A short-lived token issued for one exact host origin and workspace, optionally bound to one customer."
       },
       "session": {
         "type": "apiKey",
@@ -3932,6 +5048,10 @@
     {
       "name": "digest",
       "description": "The weekly margin digest"
+    },
+    {
+      "name": "embed",
+      "description": "Signed browser embeds for workspace and customer billing views"
     }
   ]
 }

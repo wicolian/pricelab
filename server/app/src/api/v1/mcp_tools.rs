@@ -12,7 +12,7 @@
 //! owners and admins. every tool runs the same function as its /v1 route.
 
 use super::super::{App, Ws, make_proposals_for, start_replay_for};
-use super::{Principal, act, engine, lever_routes, quotes};
+use super::{Principal, act, engine, findings, lever_routes, quotes};
 use crate::keys::Scope;
 use crate::platform::flags::Flag;
 use serde_json::{Value, json};
@@ -195,7 +195,14 @@ fn quote_input() -> Value {
             "customer":{"type":"string","description":"Customer ID, omitted for an anonymous payer"}}})
 }
 
-const ENGINE_TOOLS: [EngineTool; 7] = [
+fn findings_page() -> Value {
+    json!({"type":"object","additionalProperties":false,"properties":{
+        "limit":{"type":"integer","minimum":1,"maximum":100},
+        "cursor":{"type":"string","description":"next_cursor from the previous page"}
+    }})
+}
+
+const ENGINE_TOOLS: [EngineTool; 9] = [
     EngineTool { name: "pricing_contracts", title: "Approved pricing contracts", description: "List approved pricing contracts in this workspace.", flag: Flag::WhatIf, input: no_input },
     EngineTool { name: "price_contract", title: "Price a contract", description: "Validate a pricing contract and compute invoice lines through a cutoff from supplied usage.", flag: Flag::WhatIf, input: contract_input },
     EngineTool { name: "pricing_whatif", title: "Compare two contracts", description: "Compute what current and proposed contracts would bill for the same recorded usage and cost.", flag: Flag::WhatIf, input: whatif_input },
@@ -203,21 +210,27 @@ const ENGINE_TOOLS: [EngineTool; 7] = [
     EngineTool { name: "money_levers", title: "Money found and recovered", description: "Read findings, safe next actions and the found and recovered totals.", flag: Flag::MoneyLevers, input: no_input },
     EngineTool { name: "quote_request", title: "Preview an agent price quote", description: "Calculate the sandbox quote price per ontology unit. Use POST /v1/quotes to issue a quote ID.", flag: Flag::AgentQuote, input: quote_input },
     EngineTool { name: "agent_request_margin", title: "Simulated agent request margin", description: "Read the last 90 days of simulated agent receipts and expected gross margin.", flag: Flag::AgentQuote, input: no_input },
+    EngineTool { name: "list_findings", title: "Ranked findings", description: "Read one page of this workspace's findings, ordered by signed monthly USD cents.", flag: Flag::FindingsHome, input: findings_page },
+    EngineTool { name: "money_found", title: "Open money found", description: "Read the signed monthly USD total of open findings in this workspace.", flag: Flag::FindingsHome, input: no_input },
 ];
 
 async fn engine_tools(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Vec<&'static EngineTool> {
     let Ok(flags) = app.gov.flags(Some(&ws.id)).await else { return vec![] };
-    if !flags.on(Flag::McpToolsV2) {
-        return vec![];
-    }
+    let v2 = flags.on(Flag::McpToolsV2);
     let maker = match key {
-        Some(k) if flags.on(Flag::MoneyLevers) || flags.on(Flag::AgentQuote) => super::key_maker(app, ws, &k.id).await.ok(),
+        Some(k) if v2 && (flags.on(Flag::MoneyLevers) || flags.on(Flag::AgentQuote)) => super::key_maker(app, ws, &k.id).await.ok(),
         _ => None,
     };
     let money = matches!(maker, Some(super::KeyMaker::Active(role)) if crate::platform::roles::MONEY.has(role));
     let agent = money && key.is_some_and(|k| k.scopes.contains(&Scope::QuoteWrite))
         && !super::super::is_demo(app, ws) && quotes::need_test(ws).is_ok() && quotes::need_sqlite(app).is_ok();
+    let findings_read = flags.on(Flag::FindingsHome) && match key {
+        Some(k) => k.scopes.contains(&Scope::Read) && super::key_maker(app, ws, &k.id).await.is_ok_and(|m| m.permits(Scope::Read)),
+        None => true,
+    };
     ENGINE_TOOLS.iter().filter(|t| flags.on(t.flag) && match t.flag {
+        Flag::FindingsHome => findings_read,
+        _ if !v2 => false,
         Flag::MoneyLevers => money,
         Flag::AgentQuote => agent,
         Flag::WhatIf => key.is_none_or(|k| k.scopes.contains(&Scope::OntologyRead)),
@@ -244,6 +257,11 @@ pub async fn call(app: &App, ws: &Arc<Ws>, key: Option<&crate::keys::KeyRecord>,
         let tool = engine_tools(app, ws, key).await.into_iter().find(|t| t.name == name)?;
         tracing::info!(target: "pricelab::mcp", workspace = %ws.id, tool = tool.name, "pricing read called");
         return Some(match tool.name {
+            "list_findings" => match if args.is_null() { Ok(super::page::PageQuery::default()) } else { args_as(args) } {
+                Ok(query) => tool_json(findings::list_core(app, ws, demo, false, false, &query).await),
+                Err(err) => Err(text(err)),
+            },
+            "money_found" => tool_json(findings::money_core(app, ws).await),
             "pricing_contracts" => tool_json(engine::list(ws)),
             "price_contract" => tool_json(args_as(args).and_then(|input| engine::contract(ws, input))),
             "pricing_whatif" => tool_json(args_as(args).and_then(|input| engine::compare(ws, input))),

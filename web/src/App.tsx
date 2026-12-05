@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { api, type AppState } from './api'
 import { Activity, ArrowRightLeft, BadgeDollarSign, Building2, Info, KeyRound, ListChecks, MessageSquare, SunMoon, ClipboardCheck, Eye, FileText, FlaskConical, History, NotebookPen, Plug, PlayCircle, Receipt, Tags, TrendingDown, X, type LucideIcon } from 'lucide-react'
 import { Toast } from './ui'
@@ -23,6 +23,8 @@ import Sources from './pages/Sources'
 import Owner from './pages/Owner'
 import About, { AboutBanner, aboutSeen, markAboutSeen } from './About'
 import Pitch, { markEntered, showPitch } from './Pitch'
+
+const Findings = lazy(() => import('./pages/Findings'))
 
 type Ctx = {
   state: AppState | null
@@ -107,10 +109,12 @@ export default function App() {
     setPath(location.pathname)
   }, [])
 
+  const stateRequest = useRef(0)
   const refresh = useCallback(() => {
+    const version = ++stateRequest.current
     api<AppState>('/api/state')
-      .then(setState)
-      .catch(() => setState({ connected: false } as AppState))
+      .then(next => { if (version === stateRequest.current) setState(next) })
+      .catch(() => { if (version === stateRequest.current) setState({ connected: false }) })
   }, [])
   useEffect(refresh, [refresh])
   useEffect(() => {
@@ -169,7 +173,14 @@ export default function App() {
     window.scrollTo({ top: 0 })
   }, [])
 
+  const findingsWorkspace = state?.findings_workspace
+  const findingsHome = path === '/' && !!findingsWorkspace
   const page =
+    findingsHome ? (
+      <Suspense fallback={<div className="page" role="status">Loading findings…</div>}>
+        <Findings key={findingsWorkspace} />
+      </Suspense>
+    ) :
     path === '/workspace' ? <Workspace /> :
     path === '/sources' ? <Sources /> :
     path === '/models' ? <Models /> :
@@ -185,7 +196,7 @@ export default function App() {
 
   const step = (path: string) => {
     const st = steps.find((x) => x.path === path)!
-    return { path, label: st.label, icon: st.icon, done: state ? st.done(state) : false }
+    return { path, label: path === '/' && findingsWorkspace ? 'Money found' : st.label, icon: st.icon, done: state ? st.done(state) : false }
   }
   // the nav follows the journey: who loses money, a better price, replay it, switch, get paid.
   // setup and rare tools sit in one folded group, still one click away
@@ -243,7 +254,7 @@ export default function App() {
   ]
 
   // signed-out visitors (and /pitch) get the landing page; the sign-up and sign-in sheets still open over it
-  if (showPitch(path, state)) {
+  if (!findingsHome && showPitch(path, state)) {
     const enter = () => {
       markEntered()
       markAboutSeen()
@@ -324,7 +335,7 @@ export default function App() {
             </div>
           </div>
         )}
-        {state?.connected && <NextStep path={path} go={go} />}
+        {state?.connected && !findingsHome && <NextStep path={path} go={go} />}
         {page}
       </main>
       </div>

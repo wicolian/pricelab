@@ -30,6 +30,7 @@ pub mod contracts;
 pub mod cost;
 pub mod explain;
 pub mod finance;
+pub mod finding;
 pub mod guard;
 pub mod harness;
 pub mod html;

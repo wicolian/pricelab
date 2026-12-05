@@ -14,7 +14,8 @@
 
 use super::super::{App, SwitchFailure, SwitchReq, begin_switch};
 use std::collections::BTreeMap;
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, Transaction};
+use pricelab_core::finding::{Finding, FindingStatus};
 use super::error::{Code, V1Error};
 use super::page::{PageQuery, page};
 use super::{ApproveScope, Ctx, Out, Principal, ReadScope, SwitchScope, audit, need_flag, need_writable};
@@ -160,12 +161,16 @@ fn load(ws: &super::Ws) -> Result<Vec<Stored>, V1Error> {
 }
 
 fn update<T>(db: &crate::db::Db, change: impl FnOnce(&mut Vec<Stored>) -> Result<T, V1Error>) -> Result<T, V1Error> {
+    update_in(db, |_, rows| change(rows))
+}
+
+fn update_in<T>(db: &crate::db::Db, change: impl FnOnce(&Transaction<'_>, &mut Vec<Stored>) -> Result<T, V1Error>) -> Result<T, V1Error> {
     let mut conn = db.conn();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(V1Error::internal)?;
     let saved: Option<String> = tx.query_row("select value from kv where key = ?1", [STORE], |r| r.get(0))
         .optional().map_err(V1Error::internal)?;
     let mut all = saved.as_deref().map(serde_json::from_str).transpose().map_err(V1Error::internal)?.unwrap_or_default();
-    let result = change(&mut all)?;
+    let result = change(&tx, &mut all)?;
     let start = all.len().saturating_sub(KEEP);
     let encoded = serde_json::to_string(&all[start..]).map_err(V1Error::internal)?;
     tx.execute(
@@ -200,11 +205,12 @@ pub(crate) fn recover(db: &crate::db::Db) -> Result<(), V1Error> {
         return Ok(());
     }
     let run = db.get::<crate::switch::Run>("switch_run")?;
-    update(db, |all| {
+    update_in(db, |tx, all| {
         for row in all.iter_mut().filter(|row| unfinished(&row.status)) {
             let terminal = run.as_ref().filter(|r| row.run_id.as_ref() == Some(&r.id) && matches!(r.status.as_str(), "done" | "error"));
             if let Some(r) = terminal {
                 row.status.clone_from(&r.status);
+                if r.status == "done" { super::findings::resolve(tx, &row.id)?; }
             } else {
                 row.status = "interrupted".into();
                 row.note = Some(INTERRUPTED.into());
@@ -222,9 +228,10 @@ pub(in crate::api) fn finish(ws: &super::Ws, run: &crate::switch::Run) -> Result
     if !load(ws)?.iter().any(|row| row.run_id.as_ref() == Some(&run.id)) {
         return Ok(());
     }
-    update(&ws.db, |all| {
+    update_in(&ws.db, |tx, all| {
         if let Some(row) = all.iter_mut().find(|row| row.run_id.as_ref() == Some(&run.id) && unfinished(&row.status)) {
             row.status.clone_from(&run.status);
+            if run.status == "done" { super::findings::resolve(tx, &row.id)?; }
         }
         Ok(())
     })
@@ -498,10 +505,26 @@ fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Di
 
 /// propose a switch: shared by POST /v1/switches and the MCP propose_switch tool
 pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool, req: ProposeIn) -> Result<SwitchOut, V1Error> {
+    prepare_proposal(app, ws, who, demo, req, None).await
+}
+
+pub(super) async fn propose_for_finding(app: &App, ws: &super::Ws, who: &Principal, demo: bool, req: ProposeIn, finding: &Finding) -> Result<SwitchOut, V1Error> {
+    prepare_proposal(app, ws, who, demo, req, Some(finding)).await
+}
+
+async fn prepare_proposal(app: &App, ws: &super::Ws, who: &Principal, demo: bool, req: ProposeIn, finding: Option<&Finding>) -> Result<SwitchOut, V1Error> {
     need_flag(app, ws, Flag::Approvals).await?;
     need_writable(demo, "switch customers")?;
     let (mut diff, plan) = current_plan(ws, &req.model, &req.customers)?;
+    if finding.is_some_and(|f| !super::findings::matches_plan(f, &plan)) {
+        return Err(stale());
+    }
     let plan = plan.check_stripe(ws).await?;
+    if finding.is_some() {
+        super::findings::authorize_review(app, ws, who).await?;
+        need_flag(app, ws, Flag::Approvals).await?;
+        plan.check_local(ws, &req.model, &req.customers)?;
+    }
     diff.excluded = plan.exclusions.clone();
     if diff.excluded.len() == diff.customers.len() {
         let skipped = diff.excluded.iter().map(|(id, reason)| format!("{id} ({reason})")).collect::<Vec<_>>();
@@ -526,7 +549,13 @@ pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool
         run_id: None,
         note: None,
     };
-    update(&ws.db, |all| { all.push(s.clone()); Ok(()) })?;
+    update_in(&ws.db, |tx, all| {
+        if let Some(finding) = finding {
+            super::findings::transition(tx, finding, FindingStatus::Approved, Some(&id))?;
+        }
+        all.push(s.clone());
+        Ok(())
+    })?;
     audit(app, ws, who, "switch.proposed", "switch", &id, json!({"model": s.diff.model, "customers": s.diff.customers.len(), "replay": s.diff.replay_id})).await;
     let o = out(ws, &s, Some(confirmation));
     super::webhooks::emit(app, ws, "switch.approval_requested", json!({"switch": o.id, "model": o.diff.model_name, "customers": o.diff.customers.len(), "expires_at": o.expires_at})).await;

@@ -736,7 +736,7 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
     let saved_switch = if switch.is_empty() { ws.db.get::<switch::Run>("switch_run")?.map(|r| r.status) } else { Some(switch) };
     let crash = ws.crash.lock().unwrap().status.clone();
     let crash_status = if crash.is_empty() { ws.db.get::<crash::Run>("crash_run")?.map(|r| r.status).unwrap_or_default() } else { crash };
-    Ok(Json(json!({
+    let mut state = json!({
         "connected": true,
         "visitor": ws.visitor,
         "has_default": app.get(DEFAULT_WS).is_some(),
@@ -760,7 +760,13 @@ async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
         "switch_status": saved_switch.unwrap_or_default(),
         "crash_status": crash_status,
         "seeding": ws.seeding.lock().unwrap().status,
-    })))
+    });
+    if (ws.id != DEFAULT_WS || app.base.default_readonly || app.ingest_token.is_none())
+        && app.gov.flag_on(crate::platform::flags::Flag::FindingsHome, &ws.id).await
+    {
+        state["findings_workspace"] = json!(crate::platform::handle(&ws.id));
+    }
+    Ok(Json(state))
 }
 
 #[derive(Deserialize)]

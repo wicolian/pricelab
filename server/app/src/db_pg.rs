@@ -381,6 +381,23 @@ impl PgDb {
         })
     }
 
+    /// Add one finding review without overwriting an existing review, including on first use.
+    pub fn add_finding_review(&self, key: &str, finding: &str, json: &str) -> Result<bool> {
+        block(async {
+            let mut tx = self.pg.tenant(&self.tenant).await?;
+            let changed = sqlx::query(
+                "insert into pricelab.kv (tenant_id,key,value,updated) values ($1,$2,$3,$4)
+                 on conflict (tenant_id,key) do update
+                 set value = (kv.value::jsonb || excluded.value::jsonb)::text, updated = excluded.updated
+                 where not jsonb_exists(kv.value::jsonb, $5)",
+            )
+            .bind(self.t()).bind(key).bind(json).bind(chrono::Utc::now().timestamp()).bind(finding)
+            .execute(&mut *tx).await?.rows_affected();
+            tx.commit().await?;
+            Ok(changed == 1)
+        })
+    }
+
     pub fn put_raw(&self, key: &str, json: &str) -> Result<()> {
         block(async {
             let mut tx = self.pg.tenant(&self.tenant).await?;

@@ -455,7 +455,7 @@ fn lock_for(ws: &str) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 /// false when part of the ai cost is estimated from usage or split from a provider total
-fn cost_exact(db: &Db, snap: &Snapshot) -> Result<bool> {
+pub(crate) fn cost_exact(db: &Db, snap: &Snapshot) -> Result<bool> {
     if snap.customers.iter().any(|c| c.months.iter().any(|m| m.cost_estimated)) {
         return Ok(false);
     }
@@ -485,18 +485,22 @@ pub async fn run(ws: &Ws, target_pct: f64) -> Result<Stored, LeversError> {
     Ok(stored)
 }
 
+pub(crate) async fn report(ws: &Ws, target_pct: f64, refresh: bool) -> Result<Stored, LeversError> {
+    let snap: Snapshot = ws.db.get("snapshot")?.ok_or(LeversError::NotChecked)?;
+    let target_bps = levers::pct_to_bps(target_pct);
+    match ws.db.get::<Stored>(KEY)? {
+        Some(st) if !refresh && st.synced_at == snap.synced_at && st.target_bps == target_bps => Ok(st),
+        _ => run(ws, target_pct).await,
+    }
+}
+
 /// money found and the levers, from the last run when it read the current snapshot at the
 /// same target, else from a new run
 ///
 /// # Errors
 /// see [`run`]
 pub async fn view(ws: &Ws, target_pct: f64, refresh: bool) -> Result<Value, LeversError> {
-    let snap: Snapshot = ws.db.get("snapshot")?.ok_or(LeversError::NotChecked)?;
-    let target_bps = levers::pct_to_bps(target_pct);
-    let stored = match ws.db.get::<Stored>(KEY)? {
-        Some(st) if !refresh && st.synced_at == snap.synced_at && st.target_bps == target_bps => st,
-        _ => run(ws, target_pct).await?,
-    };
+    let stored = report(ws, target_pct, refresh).await?;
     let marks: BTreeMap<String, Mark> = ws.db.get(MARKS)?.unwrap_or_default();
     let money = found::money_found(&stored.report, &marks).map_err(|e| anyhow!("{e}"))?;
     let counted: HashMap<&str, &found::Counted> = money.counted.iter().map(|c| (c.id.as_str(), c)).collect();

@@ -354,6 +354,7 @@ export type FinanceData = {
 
 export type AppState = {
   connected: boolean
+  findings_workspace?: string
   visitor?: boolean
   has_default?: boolean
   llm_shared?: boolean
@@ -449,8 +450,9 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
     throw new ApiError(res.status, 'The pricelab server sent something that is not JSON. Is it running?')
   }
   if (!res.ok) {
-    const body = data as { error?: string; code?: string } | null
-    throw new ApiError(res.status, body?.error ?? `request failed (${res.status})`, body?.code)
+    const body = data as { error?: string | { message?: string }; code?: string } | null
+    const message = typeof body?.error === 'string' ? body.error : body?.error?.message
+    throw new ApiError(res.status, message ?? `request failed (${res.status})`, body?.code)
   }
   return data as T
 }

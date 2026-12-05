@@ -1489,6 +1489,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tracing",
+ "utoipa",
 ]
 
 [[package]]

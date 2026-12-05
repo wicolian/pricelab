@@ -4,6 +4,8 @@
 //! port. the workspace data is built from small made-up tables with the same margin and
 //! pricing code the server runs; nothing calls Stripe or an llm.
 
+mod findings_screen;
+
 use super::super::key_tests::{Fx, Opts, fixture, send};
 use super::super::*;
 use crate::platform::{audit::Actor, flags, flags::Flag, roles::Role};
