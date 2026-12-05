@@ -155,17 +155,12 @@ impl Tier {
         Plan { id: format!("{}:{}", m.id, self.plan), name: self.name.clone(), currency: "usd".into(), units, charges }
     }
 
-    /// Stripe's invoice preview prices this tier: true for every tier made of components
-    /// (each has a Stripe price shape), and for an engine plan only when each block is native
-    pub fn native(&self, m: &PricingModel) -> bool {
-        match &self.engine {
-            None => true,
-            Some(_) => {
-                let plan = self.engine_plan(m);
-                let maps: Vec<_> = plan.charges.iter().flat_map(|ch| crate::engine::map_charge(&plan, ch)).collect();
-                crate::engine::priced_by(&maps) == crate::engine::PricedBy::Stripe
-            }
-        }
+    /// Stripe's invoice preview prices this tier in a replay: true only for a tier made of
+    /// components, because replay builds its shadow prices from components. a tier with an
+    /// engine price book is priced by the engine, even when every block has a native Stripe
+    /// shape (`engine::map` still says which blocks Stripe could price once they are pushed)
+    pub fn native(&self, _m: &PricingModel) -> bool {
+        self.engine.is_none()
     }
 }
 

@@ -257,4 +257,17 @@ mod tests {
         let stripe = serde_json::to_value(ModelResult::default()).unwrap();
         assert!(stripe.get("priced_by").is_none());
     }
+
+    #[test]
+    fn an_engine_tier_whose_blocks_stripe_could_price_is_still_priced_by_the_engine_in_replay() {
+        // review E1: volume tiers on a sum meter map to a native Stripe price, but replay's Stripe
+        // path only previews `components`, so an engine tier must never take that path
+        let tier = Tier { plan: "team".into(), name: "API".into(), components: vec![], engine: Some(fixtures::volume_tiers().list) };
+        let m = model(vec![tier.clone()]);
+        assert!(!tier.native(&m));
+        assert_eq!(m.priced_by(), PricedBy::Engine);
+        let usage = BTreeMap::from([("calls".to_string(), 10_001.0)]);
+        // 10,001 calls all at the $0.008 tier = $80.008 -> $80.01
+        assert_eq!(engine_amount(&m, &tier, 1, &usage, APRIL, 1.0), Ok(8_001));
+    }
 }

@@ -7,9 +7,10 @@
 //! month's real meter usage as the quantity. stripe still does the tier math,
 //! the coupons and the totals.
 //!
-//! a tier with an engine price book (units, shapes or contracts Stripe has no native object
-//! for) is priced by pricelab's engine instead, and its model is marked "computed by
-//! pricelab, mapped to Stripe". pricelab's own drafts have none, so they all stay on Stripe.
+//! a tier with an engine price book (any `Tier.engine`, even one whose blocks Stripe could
+//! price, since shadow prices are built only from components) is priced by pricelab's engine
+//! instead, and its model is marked "computed by pricelab, mapped to Stripe". pricelab's own
+//! drafts have none, so they all stay on Stripe.
 
 use crate::{
     pricing::{Component, Kind, PricingModel, Proposals},
