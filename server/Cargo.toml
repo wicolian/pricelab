@@ -1,17 +1,19 @@
 # pricelab as a cargo workspace:
 #   core     pricelab-core     pure pricing math and types, no io
 #   connect  pricelab-connect  stripe, metronome and ai provider readers behind the core traits
+#   pricing  pricelab-pricing  the pricing engine: units, shapes, contracts, tenants, to the cent
 #   app      pricelab          the server binary: http api, database, cli
 [workspace]
 resolver = "3"
-members = ["core", "connect", "app"]
-default-members = ["core", "connect", "app"]
+members = ["pricing", "core", "connect", "app"]
+default-members = ["pricing", "core", "connect", "app"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+pricelab-pricing = { path = "pricing" }
 pricelab-core = { path = "core" }
 pricelab-connect = { path = "connect" }
 anyhow = "1.0.105"
@@ -30,6 +32,8 @@ sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["full"] }
 tower-http = { version = "0.7.1", features = ["fs", "trace", "cors"] }
 tracing = "0.1.44"
+thiserror = "2.0.21"
+proptest = "1.12.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 ed25519-dalek = "3.0.0"

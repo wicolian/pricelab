@@ -6,6 +6,11 @@
 //! pricelab prices the same tiers as licensed "shadow" prices and passes the
 //! month's real meter usage as the quantity. stripe still does the tier math,
 //! the coupons and the totals.
+//!
+//! a tier with an engine price book (any `Tier.engine`, even one whose blocks Stripe could
+//! price, since shadow prices are built only from components) is priced by pricelab's engine
+//! instead, and its model is marked "computed by pricelab, mapped to Stripe". pricelab's own
+//! drafts have none, so they all stay on Stripe.
 
 use crate::{
     pricing::{Component, Kind, PricingModel, Proposals},
@@ -17,6 +22,12 @@ use futures::{stream, StreamExt};
 pub use pricelab_core::replay::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+
+/// multiply an amount in `currency`'s smallest unit by this to get us cents (1 for usd)
+fn to_usd(rates: &Rates, currency: &str) -> f64 {
+    let cur = currency.to_lowercase();
+    rates.get(&cur).map(|r| if crate::local::zero_decimal(&cur) { r * 100.0 } else { *r }).unwrap_or(1.0)
+}
 
 /// the shadow key for an account where some customers pay in other currencies: those prices
 /// carry currency options, so they get their own key. all-usd accounts keep the plain key
@@ -76,7 +87,7 @@ pub fn price_form(c: &Component, currency: &str) -> Form {
 async fn ensure_shadow_prices(st: &Stripe, p: &Proposals, rates: &Rates) -> Result<BTreeMap<String, String>> {
     let mut wanted: Vec<(String, &PricingModel, &str, &Component)> = vec![];
     for m in &p.models {
-        for t in &m.tiers {
+        for t in m.tiers.iter().filter(|t| t.native(m)) {
             for c in &t.components {
                 wanted.push((keyed(shadow_key(m, &t.plan, c), rates), m, t.plan.as_str(), c));
             }
@@ -163,17 +174,29 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
     let p_ref = &p;
     let shadow_ref = &shadow;
     let rates_ref = &rates;
+    // customer-months the engine priced: not stripe previews
+    let engine_jobs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let results = stream::iter(jobs)
         .map(|(ci, mi, wi)| {
             let st = st.clone();
             let rows = rows.clone();
             let state = state.clone();
+            let engine_jobs = engine_jobs.clone();
             async move {
                 let c = &snap_ref.customers[ci];
                 let m = &p_ref.models[mi];
                 let st = st.why(format!("Replay: {} in {}, priced as {}", c.name, snap_ref.windows[wi].label, m.name.to_lowercase()));
                 let tier = m.tier_for(&c.plan).context("Model has no tiers")?;
                 let usage = &c.months[wi].usage;
+                if !tier.native(m) {
+                    let w = &snap_ref.windows[wi];
+                    let total = engine_amount(m, tier, c.seats, usage, (w.start, w.end), to_usd(rates_ref, &c.currency))
+                        .map_err(|e| anyhow::anyhow!("{} for {} in {}: {e}", m.name, c.name, w.label))?;
+                    rows.lock().unwrap().entry((ci, mi)).or_default().push((wi, total, String::new()));
+                    engine_jobs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    state.lock().unwrap().done += 1;
+                    return anyhow::Ok(());
+                }
                 let mut f = if detached {
                     let mut f = Form::new().set("currency", &c.currency).set("customer_details[tax_exempt]", "none");
                     if !c.country.is_empty() {
@@ -227,7 +250,7 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
             cost_cents: c.months.iter().map(|m| m.cost_micros / 10_000).collect(),
             currency: c.currency.to_lowercase(),
             country: c.country.to_uppercase(),
-            to_usd: rates.get(&c.currency.to_lowercase()).map(|r| if crate::local::zero_decimal(&c.currency.to_lowercase()) { r * 100.0 } else { *r }).unwrap_or(1.0),
+            to_usd: to_usd(&rates, &c.currency),
             ..Default::default()
         };
         for (mi, m) in p.models.iter().enumerate() {
@@ -247,13 +270,13 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
     let results: Vec<ModelResult> = p
         .models
         .iter()
-        .map(|m| summarise(&m.id, &m.name, &out_rows, |r| r.models[&m.id].clone(), Some(&baseline)))
+        .map(|m| ModelResult { priced_by: m.priced_by(), ..summarise(&m.id, &m.name, &out_rows, |r| r.models[&m.id].clone(), Some(&baseline)) })
         .collect();
     let mut s = state.lock().unwrap();
     s.rows = out_rows;
     s.baseline = baseline;
     s.results = results;
-    s.stripe_previews = s.done;
+    s.stripe_previews = s.done - engine_jobs.load(std::sync::atomic::Ordering::Relaxed);
     s.status = "done".into();
     s.finished_at = chrono::Utc::now().timestamp();
     s.took_ms = t0.elapsed().as_millis();

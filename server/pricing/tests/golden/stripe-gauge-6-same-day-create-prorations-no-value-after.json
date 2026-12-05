@@ -1,0 +1,99 @@
+{
+  "billed_through": "2026-02-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "arrears",
+      "proration": "create_prorations",
+      "rounding": "half_up"
+    },
+    "customer": "Orrin Fieldworks",
+    "id": "stripe-gauge-6-same-day-create-prorations-no-value-after",
+    "list": {
+      "charges": [
+        {
+          "id": "running",
+          "label": "Agents running",
+          "price": {
+            "kind": "per_unit",
+            "rate": "1.00"
+          },
+          "unit": "agent"
+        }
+      ],
+      "currency": "usd",
+      "id": "agents",
+      "name": "Agents",
+      "units": [
+        {
+          "id": "agent",
+          "name": "agent",
+          "over_time": "last",
+          "source": {
+            "kind": "meter",
+            "meter": "agents"
+          }
+        }
+      ]
+    },
+    "overrides": [
+      {
+        "charge": "running",
+        "from": "2026-01-05",
+        "from_time": "10:10:00",
+        "kind": "rate",
+        "rate": "5.00"
+      }
+    ],
+    "start": "2026-01-01"
+  },
+  "statement": {
+    "contract": "stripe-gauge-6-same-day-create-prorations-no-value-after",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-02-01",
+        "lines": [
+          {
+            "amount": 700,
+            "charge": "running",
+            "end": "2026-01-06",
+            "how": "7 agents at $1.00 each = $7.00",
+            "kind": "usage",
+            "label": "Agents running",
+            "quantity": "7",
+            "start": "2026-01-01"
+          }
+        ],
+        "total": 700
+      }
+    ],
+    "total": 700
+  },
+  "usage": [
+    {
+      "day": "2026-01-05",
+      "meter": "agents",
+      "quantity": 10,
+      "time": "10:00:00"
+    },
+    {
+      "day": "2026-01-05",
+      "meter": "agents",
+      "quantity": 7,
+      "time": "10:05:00"
+    }
+  ],
+  "words": [
+    "Orrin Fieldworks is on Agents from 2026-01-01, running until cancelled.",
+    "1 agent = 1 agents event.",
+    "List price, Agents running: $1.00 per agent.",
+    "Contract rate for running: $5.00 each, from 2026-01-05 at 10:10:00 UTC.",
+    "Billed monthly on calendar periods (from the 1st), in arrears, on actual usage at period end.",
+    "When a usage price changes mid-period, usage before the change is billed at the old price and usage after it at the new one; a last-value count bills the last value reported in each price segment, and 0 for a segment with none (Stripe proration_behavior create_prorations).",
+    "No minimum: they pay only for what they use.",
+    "Invoice of 2026-02-01: Agents running, 2026-01-01 to 2026-01-05: 7 agents at $1.00 each = $7.00. Total $7.00.",
+    "All invoices: $7.00."
+  ]
+}

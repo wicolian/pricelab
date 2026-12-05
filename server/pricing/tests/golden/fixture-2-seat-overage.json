@@ -1,0 +1,218 @@
+{
+  "billed_through": "2026-04-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "advance",
+      "rounding": "half_up"
+    },
+    "customer": "Quillmark Studio",
+    "id": "fixture-2-seat-overage",
+    "list": {
+      "charges": [
+        {
+          "id": "platform",
+          "label": "Platform fee",
+          "price": {
+            "amount": 50000,
+            "kind": "flat"
+          }
+        },
+        {
+          "id": "seats",
+          "label": "Seats",
+          "price": {
+            "kind": "per_unit",
+            "rate": "40.00"
+          },
+          "unit": "seat"
+        },
+        {
+          "id": "tasks",
+          "included": {
+            "per": "period",
+            "times": "seat",
+            "units": "1000"
+          },
+          "label": "AI tasks",
+          "price": {
+            "kind": "per_unit",
+            "rate": "0.02"
+          },
+          "unit": "task"
+        }
+      ],
+      "currency": "usd",
+      "id": "team",
+      "name": "Team",
+      "units": [
+        {
+          "id": "seat",
+          "name": "seat",
+          "over_time": "last",
+          "source": {
+            "kind": "seats",
+            "meter": "seats"
+          }
+        },
+        {
+          "id": "task",
+          "name": "task",
+          "over_time": "sum",
+          "source": {
+            "kind": "meter",
+            "meter": "tasks"
+          }
+        }
+      ]
+    },
+    "start": "2026-01-15"
+  },
+  "statement": {
+    "contract": "fixture-2-seat-overage",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-01-15",
+        "lines": [
+          {
+            "amount": 27419,
+            "charge": "platform",
+            "end": "2026-02-01",
+            "how": "$500.00 a period, for 17 of 31 days",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-01-15"
+          },
+          {
+            "amount": 21935,
+            "charge": "seats",
+            "end": "2026-02-01",
+            "how": "10 seats at $40.00 each, for 17 of 31 days",
+            "kind": "fixed",
+            "label": "Seats",
+            "quantity": "10",
+            "start": "2026-01-15"
+          }
+        ],
+        "total": 49354
+      },
+      {
+        "issued_on": "2026-02-01",
+        "lines": [
+          {
+            "amount": 50000,
+            "charge": "platform",
+            "end": "2026-03-01",
+            "how": "$500.00 a period",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-02-01"
+          },
+          {
+            "amount": 40000,
+            "charge": "seats",
+            "end": "2026-03-01",
+            "how": "10 seats at $40.00 each",
+            "kind": "fixed",
+            "label": "Seats",
+            "quantity": "10",
+            "start": "2026-02-01"
+          },
+          {
+            "amount": 4690,
+            "charge": "tasks",
+            "end": "2026-02-01",
+            "how": "12,345 tasks, 10,000 included, 2,345 billed at $0.02 each = $46.90",
+            "kind": "usage",
+            "label": "AI tasks",
+            "quantity": "2345",
+            "start": "2026-01-15"
+          }
+        ],
+        "total": 94690
+      },
+      {
+        "issued_on": "2026-03-01",
+        "lines": [
+          {
+            "amount": 50000,
+            "charge": "platform",
+            "end": "2026-04-01",
+            "how": "$500.00 a period",
+            "kind": "fixed",
+            "label": "Platform fee",
+            "quantity": "1",
+            "start": "2026-03-01"
+          },
+          {
+            "amount": 48000,
+            "charge": "seats",
+            "end": "2026-04-01",
+            "how": "12 seats at $40.00 each",
+            "kind": "fixed",
+            "label": "Seats",
+            "quantity": "12",
+            "start": "2026-03-01"
+          },
+          {
+            "amount": 0,
+            "charge": "tasks",
+            "end": "2026-03-01",
+            "how": "10,000 tasks, 10,000 included, 0 billed at $0.02 each = $0.00",
+            "kind": "usage",
+            "label": "AI tasks",
+            "quantity": "0",
+            "start": "2026-02-01"
+          }
+        ],
+        "total": 98000
+      }
+    ],
+    "total": 242044
+  },
+  "usage": [
+    {
+      "day": "2026-01-15",
+      "meter": "seats",
+      "quantity": 10
+    },
+    {
+      "day": "2026-01-20",
+      "meter": "tasks",
+      "quantity": 12345
+    },
+    {
+      "day": "2026-02-01",
+      "meter": "seats",
+      "quantity": 10
+    },
+    {
+      "day": "2026-02-10",
+      "meter": "seats",
+      "quantity": 12
+    },
+    {
+      "day": "2026-02-15",
+      "meter": "tasks",
+      "quantity": 10000
+    }
+  ],
+  "words": [
+    "Quillmark Studio is on Team from 2026-01-15, running until cancelled.",
+    "seats are read from seats (the count on the billing day).",
+    "1 task = 1 tasks event.",
+    "List price, Platform fee: $500.00 a period.",
+    "List price, Seats: $40.00 per seat.",
+    "List price, AI tasks: $0.02 per task, 1,000 included per seat each period.",
+    "Billed monthly on calendar periods (from the 1st): fixed fees in advance, usage in arrears on actual usage at period end.",
+    "No minimum: they pay only for what they use.",
+    "Invoice of 2026-01-15: Platform fee, 2026-01-15 to 2026-01-31: $500.00 a period, for 17 of 31 days; Seats, 2026-01-15 to 2026-01-31: 10 seats at $40.00 each, for 17 of 31 days. Total $493.54.",
+    "Invoice of 2026-02-01: Platform fee, 2026-02-01 to 2026-02-28: $500.00 a period; Seats, 2026-02-01 to 2026-02-28: 10 seats at $40.00 each; AI tasks, 2026-01-15 to 2026-01-31: 12,345 tasks, 10,000 included, 2,345 billed at $0.02 each = $46.90. Total $946.90.",
+    "Invoice of 2026-03-01: Platform fee, 2026-03-01 to 2026-03-31: $500.00 a period; Seats, 2026-03-01 to 2026-03-31: 12 seats at $40.00 each; AI tasks, 2026-02-01 to 2026-02-28: 10,000 tasks, 10,000 included, 0 billed at $0.02 each = $0.00. Total $980.00.",
+    "All invoices: $2,420.44."
+  ]
+}

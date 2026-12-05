@@ -96,6 +96,11 @@ pub async fn run(
         .find(|m| m.id == model_id)
         .cloned()
         .ok_or_else(|| anyhow!("Unknown model {model_id}"))?;
+    // a tier priced by an engine price book has no Stripe prices made for it yet: switching it
+    // would move customers onto nothing. pricelab's own drafts never set one
+    if let Some(t) = model.tiers.iter().find(|t| t.engine.is_some()) {
+        anyhow::bail!("{} ({}) is an engine price book; switching one in Stripe is not built yet, so nothing was changed", t.name, model.name);
+    }
     let run_id = state.lock().unwrap().id.clone();
     let meta = cfg.scope_meta();
     let with_meta = |mut f: Form| {
