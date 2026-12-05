@@ -93,17 +93,23 @@ pub fn valid_billing_source(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
+/// the billing source an id names: AUDR's other spellings of a built-in provider
+/// become its id, any other id stays as it is. the one alias map, also used when
+/// a cost source registers, so one charge never counts under two ids
+pub fn canonical_billing_source(id: &str) -> &str {
+    match id {
+        "gateway" | "vercel-ai-gateway" => Provider::VercelAiGateway.id(),
+        id => id,
+    }
+}
+
 fn billing_source<'a>(v: &'a Value, component: &str) -> &'a str {
     let source = if component == "router" {
         s(v, "emitter.name").and_then(|name| name.rsplit('/').next()).filter(|id| valid_billing_source(id))
     } else {
         None
     };
-    match source.or_else(|| s(v, "resource.provider").filter(|id| valid_billing_source(id))) {
-        Some("gateway" | "vercel-ai-gateway") => Provider::VercelAiGateway.id(),
-        Some(id) => id,
-        None => "",
-    }
+    source.or_else(|| s(v, "resource.provider").filter(|id| valid_billing_source(id))).map_or("", canonical_billing_source)
 }
 
 /// check one record against the parts of the AUDR 1.x schema pricelab relies on
