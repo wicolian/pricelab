@@ -25,6 +25,9 @@ pub struct Rule {
     /// the model a losing customer is switched to when action is downgrade
     #[serde(default)]
     pub cheaper_model: Option<String>,
+    /// exact requested model ids eligible for replacement
+    #[serde(default)]
+    pub source_models: Vec<String>,
 }
 
 impl Rule {
@@ -32,6 +35,10 @@ impl Rule {
         match (&self.action, self.cheaper_model.as_deref()) {
             (Action::Downgrade, None) => Err("cheaper_model is required when action is downgrade".into()),
             (_, Some(m)) if m.trim().is_empty() || m.len() > 200 => Err("cheaper_model must be 1 to 200 characters".into()),
+            (Action::Downgrade, Some(_)) if self.source_models.is_empty() => Err("source_models is required when action is downgrade".into()),
+            (Action::Downgrade, Some(m)) if self.source_models.iter().any(|s| s.trim().is_empty() || s.len() > 200 || s == m) => {
+                Err("source_models must contain model ids of 1 to 200 characters other than cheaper_model".into())
+            }
             _ => Ok(()),
         }
     }
@@ -93,14 +100,14 @@ pub fn check(db: &Db, customer: &str, model: &str) -> Result<Decision> {
     }
     Ok(match (rule.action, rule.cheaper_model.as_deref()) {
         (Action::Allow, _) => allow(true, "This customer costs more than they pay. The rule is off, so the call is only logged"),
-        (Action::Downgrade, Some(cheaper)) if cheaper != model => Decision {
+        (Action::Downgrade, Some(cheaper)) if cheaper != model && rule.source_models.iter().any(|source| source == model) => Decision {
             decision: Action::Downgrade,
             model: cheaper.to_string(),
             losing: true,
             reason: format!("This customer costs more than they pay, so the call moves to {cheaper}"),
             tasks,
         },
-        (Action::Downgrade, _) => allow(true, "This customer costs more than they pay, and the call already uses the cheaper model"),
+        (Action::Downgrade, _) => allow(true, "This customer costs more than they pay. The requested model has no applicable downgrade"),
         (Action::Cap, _) => Decision {
             decision: Action::Cap,
             model: model.to_string(),
@@ -123,11 +130,29 @@ mod tests {
         let d = check(&db, "cus_loss", "claude-opus-5-5").unwrap();
         assert_eq!((d.decision, d.model.as_str(), d.losing), (Action::Allow, "claude-opus-5-5", true));
 
-        save_rule(&db, &Rule { action: Action::Downgrade, cheaper_model: Some("claude-haiku-5-5".into()) }).unwrap();
+        save_rule(&db, &Rule {
+            action: Action::Downgrade,
+            cheaper_model: Some("claude-haiku-5-5".into()),
+            source_models: vec!["claude-opus-5-5".into()],
+        }).unwrap();
         let d = check(&db, "cus_loss", "claude-opus-5-5").unwrap();
         assert_eq!((d.decision, d.model.as_str()), (Action::Downgrade, "claude-haiku-5-5"));
         // a customer who pays their way, or one pricelab has not seen, is never touched
         assert_eq!(check(&db, "cus_ok", "claude-opus-5-5").unwrap().decision, Action::Allow);
         assert_eq!(check(&db, "cus_new", "claude-opus-5-5").unwrap().decision, Action::Allow);
+    }
+
+    #[test]
+    fn downgrade_applies_only_to_the_configured_source_model() {
+        let db = Db::open(":memory:").unwrap();
+        db.put("analysis", &serde_json::json!({"customers": [{"id": "cus_loss", "loss": true}]})).unwrap();
+        let rule = serde_json::from_value(serde_json::json!({
+            "action": "downgrade", "cheaper_model": "balanced", "source_models": ["premium"]
+        })).unwrap();
+        save_rule(&db, &rule).unwrap();
+
+        assert_eq!(check(&db, "cus_loss", "premium").unwrap().model, "balanced");
+        let low_cost = check(&db, "cus_loss", "economy").unwrap();
+        assert_eq!((low_cost.decision, low_cost.model.as_str()), (Action::Allow, "economy"));
     }
 }
