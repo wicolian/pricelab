@@ -32,6 +32,7 @@ use utoipa::ToSchema;
 
 pub const SIGNATURE_HEADER: &str = "pricelab-signature";
 /// a receiver refuses a signature older than this
+#[cfg_attr(not(test), allow(dead_code))]
 pub const TOLERANCE_SECS: i64 = 300;
 /// seconds to wait after the 1st, 2nd, ... failed try
 pub const BACKOFF: [i64; 5] = [30, 120, 600, 3600, 6 * 3600];
@@ -67,6 +68,7 @@ pub fn sign(secret: &str, t: i64, body: &[u8]) -> String {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub enum VerifyError {
     /// the header is not t=...,v1=...
     Malformed,
@@ -76,7 +78,9 @@ pub enum VerifyError {
     Mismatch,
 }
 
-/// what a receiver runs: is this delivery from pricelab, unchanged, and fresh?
+/// what a receiver runs: is this delivery from pricelab, unchanged, and fresh? the reference
+/// check the docs and the sdk copy; the server itself only signs
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn verify(secret: &str, header: &str, body: &[u8], now: i64) -> Result<(), VerifyError> {
     let mut t = None;
     let mut sigs = vec![];
@@ -114,17 +118,12 @@ pub fn check_url(raw: &str) -> Result<reqwest::Url, V1Error> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(bad("Put no user name or password in a webhook url"));
     }
-    let host = url.host_str().ok_or_else(|| bad("The url has no host"))?.trim_matches(['[', ']']).to_ascii_lowercase();
-    let ip: Option<std::net::IpAddr> = host.parse().ok();
+    let host = host_of(&url).ok_or_else(|| bad("The url has no host"))?;
+    let ip: Option<IpAddr> = host.parse().ok();
     let loopback = host == "localhost" || ip.is_some_and(|ip| ip.is_loopback());
     let internal = match ip {
-        Some(std::net::IpAddr::V4(ip)) => {
-            ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
-        }
-        Some(std::net::IpAddr::V6(ip)) => {
-            ip.is_unspecified() || ip.is_multicast() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80 || ip.to_ipv4_mapped().is_some_and(|v4| !v4.is_loopback())
-        }
-        None => host.ends_with(".internal") || host.ends_with(".local"),
+        Some(ip) => internal_ip(ip),
+        None => host.ends_with(".internal") || host.ends_with(".local") || host.ends_with(".localhost"),
     };
     if internal {
         return Err(bad("Webhooks cannot go to a private or internal address"));
@@ -133,6 +132,52 @@ pub fn check_url(raw: &str) -> Result<reqwest::Url, V1Error> {
         ("https", _) | ("http", true) => Ok(url),
         _ => Err(bad("Use https (plain http only for a receiver on this machine)")),
     }
+}
+
+use std::net::{IpAddr, SocketAddr};
+
+/// the url's host, lower case, without brackets or a trailing dot
+fn host_of(url: &reqwest::Url) -> Option<String> {
+    let h = url.host_str()?.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+    (!h.is_empty()).then_some(h)
+}
+
+/// an address a webhook may never reach (loopback is judged apart: only by name)
+fn internal_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])) || ip.octets()[0] == 0
+        }
+        IpAddr::V6(ip) => {
+            ip.is_unspecified() || ip.is_multicast() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80 || ip.to_ipv4_mapped().is_some_and(|v4| internal_ip(IpAddr::V4(v4)) || v4.is_loopback())
+        }
+    }
+}
+
+/// check the url, then look the name up and check every address it gives: a public name that
+/// points at a private or loopback address is refused. returns the address to connect to, so the
+/// delivery goes to the address that was checked (no second lookup can move it)
+pub async fn vet(raw: &str) -> Result<(reqwest::Url, Option<(String, SocketAddr)>), V1Error> {
+    let url = check_url(raw)?;
+    let bad = |m: &str| V1Error::new(StatusCode::BAD_REQUEST, Code::DestinationNotAllowed, m);
+    let host = host_of(&url).ok_or_else(|| bad("The url has no host"))?;
+    // an address in the url, or this machine by name: nothing to look up
+    if host.parse::<IpAddr>().is_ok() || host == "localhost" {
+        return Ok((url, None));
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), port)))
+        .await
+        .map_err(|_| bad("The webhook host did not resolve in 5 seconds"))?
+        .map_err(|_| bad("The webhook host does not resolve"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(bad("The webhook host does not resolve"));
+    }
+    if addrs.iter().any(|a| internal_ip(a.ip()) || a.ip().is_loopback()) {
+        return Err(bad("The webhook host points at a private, internal or loopback address"));
+    }
+    Ok((url, Some((host, addrs[0]))))
 }
 
 // ---------- endpoints ----------
@@ -225,7 +270,7 @@ fn endpoint_out(e: &EndpointRow, secret: Option<String>) -> EndpointOut {
 pub async fn create(State(app): State<App>, c: Ctx<HooksScope>, Json(req): Json<EndpointIn>) -> Result<(StatusCode, Json<EndpointOut>), V1Error> {
     need_flag(&app, &c.ws, Flag::WebhooksOut).await?;
     need_writable(c.demo, "add a webhook")?;
-    let url = check_url(&req.url)?;
+    let (url, _) = vet(&req.url).await?;
     let mut events: Vec<String> = req.events.iter().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
     events.sort();
     events.dedup();
@@ -428,14 +473,12 @@ pub async fn emit(app: &App, ws: &Ws, kind: &str, data: Value) {
     }
 }
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("pricelab-webhooks/1")
-        .build()
-        .unwrap_or_default()
-});
+fn client_builder() -> reqwest::ClientBuilder {
+    // no redirects: a 30x could send a signed event to an address nobody checked
+    reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).no_proxy().user_agent("pricelab-webhooks/1")
+}
+
+static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| client_builder().build().unwrap_or_default());
 
 /// one try of one delivery; reschedules or closes it
 async fn deliver_one(app: &App, ws: &Ws, id: &str) {
@@ -464,14 +507,25 @@ async fn deliver_one(app: &App, ws: &Ws, id: &str) {
         close("failed", None, Some("the signing secret cannot be read on this server".into()), now);
         return;
     };
-    // the url was checked when it was saved; check again, the rules may be stricter now
-    if let Err(e) = check_url(&ep.url) {
-        close("failed", None, Some(e.message), now);
-        return;
-    }
+    // checked when saved; checked again now (a name can be pointed somewhere else later),
+    // and the request goes to the address just checked
+    let client = match vet(&ep.url).await {
+        Err(e) => {
+            close("failed", None, Some(e.message), now);
+            return;
+        }
+        Ok((_, None)) => HTTP.clone(),
+        Ok((_, Some((host, addr)))) => match client_builder().resolve(&host, addr).build() {
+            Ok(c) => c,
+            Err(_) => {
+                close("failed", None, Some("could not make the http client".into()), now);
+                return;
+            }
+        },
+    };
     let sig = sign(&secret, now, payload.as_bytes());
     let kind = serde_json::from_str::<Value>(&payload).ok().and_then(|v| v["type"].as_str().map(str::to_string)).unwrap_or_default();
-    let res = HTTP
+    let res = client
         .post(&ep.url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(SIGNATURE_HEADER, sig)
@@ -591,12 +645,20 @@ mod tests {
         assert_eq!(verify("whsec_a", &moved, body, 1_000), Err(VerifyError::Mismatch));
     }
 
+    #[tokio::test]
+    async fn a_public_name_that_points_at_this_machine_is_refused() {
+        // "localhost." style names and names that resolve to loopback are not this machine's test receiver
+        let e = vet("https://localtest.me/hook").await.err();
+        // offline boxes cannot resolve it: then it is refused as not resolving, never allowed
+        assert_eq!(e.map(|e| e.code), Some(Code::DestinationNotAllowed));
+    }
+
     #[test]
     fn webhooks_go_to_public_https_or_to_this_machine_only() {
         assert!(check_url("https://hooks.example.com/pricelab").is_ok());
         assert!(check_url("http://127.0.0.1:9000/hook").is_ok());
         assert!(check_url("http://localhost:9000/hook").is_ok());
-        for bad in ["http://hooks.example.com/x", "https://169.254.169.254/latest", "https://10.0.0.5/x", "https://192.168.1.2/x", "https://user:pw@hooks.example.com/x", "ftp://hooks.example.com", "https://[fd00::1]/x", "https://metadata.internal/x"] {
+        for bad in ["http://hooks.example.com/x", "https://169.254.169.254/latest", "https://10.0.0.5/x", "https://192.168.1.2/x", "https://user:pw@hooks.example.com/x", "ftp://hooks.example.com", "https://[fd00::1]/x", "https://metadata.internal/x", "https://[::ffff:10.0.0.1]/x", "https://0.0.0.0/x", "https://metadata.internal./x"] {
             let e = check_url(bad).err().unwrap_or_else(|| panic!("{bad} was allowed"));
             assert_eq!(e.code, Code::DestinationNotAllowed, "{bad}");
         }
