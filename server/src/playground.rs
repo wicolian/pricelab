@@ -75,7 +75,7 @@ fn ok_num(v: f64, max: f64) -> bool {
     v.is_finite() && v >= 0.0 && v <= max
 }
 
-/// a meter name a person can read: "tutorly_voice_minute" becomes "Voice minute"
+/// a meter name a person can read: "pipwick_agent_run" becomes "Agent run"
 fn readable(event: &str) -> String {
     let last = event.split_once('_').map(|(_, r)| r).filter(|r| !r.is_empty()).unwrap_or(event);
     let words = last.replace('_', " ");

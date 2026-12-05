@@ -403,7 +403,7 @@ export default function PricingContextPanel({ demo, onConnect, onChanged, bare }
             <div className="section-h">
               <div>
                 <h2>Against the competitors</h2>
-                <p>Every plan as a month of one unit, so a per student price and a flat school price sit side by side.</p>
+                <p>Every plan as a month of one unit, so a per seat price and a flat org price sit side by side.</p>
               </div>
             </div>
             <Benchmark ctx={view} />

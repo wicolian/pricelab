@@ -171,6 +171,10 @@ async fn customer(st: &Stripe, clock: &str, name: &str) -> Result<String> {
             &Form::new()
                 .set("name", name)
                 .set("test_clock", clock)
+                .set("address[line1]", "1 Test Street")
+                .set("address[city]", "Austin")
+                .set("address[postal_code]", "78701")
+                .set("address[country]", "US")
                 .set("payment_method", "pm_card_visa")
                 .set("invoice_settings[default_payment_method]", "pm_card_visa")
                 .set("metadata[pricelab_crash]", "1"),
@@ -184,6 +188,7 @@ async fn subscribe(st: &Stripe, cust: &str, price: &str, extra: Form) -> Result<
     f.push("customer", cust);
     f.push("items[0][price]", price);
     f.push("metadata[pricelab_crash]", "1");
+    f.push("off_session", "true");
     st.post("/v1/subscriptions", &f).await
 }
 

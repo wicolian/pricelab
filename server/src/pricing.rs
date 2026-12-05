@@ -314,8 +314,10 @@ pub fn draft(snap: &Snapshot, a: &Analysis) -> Vec<PricingModel> {
     // 3. pay per output: a small platform fee, then each verifiable output
     let total_cost: f64 = a.by_feature.iter().map(|f| f.cost_cents as f64).sum();
     let mut outputs: Vec<String> = free_meters.clone();
-    // a costly meter that is itself an output (graded essay) is priced directly
-    if let Some((ev, _)) = costly.iter().find(|(ev, _)| ev.contains("essay") || ev.contains("report") || ev.contains("resolved")) {
+    // a costly meter that is itself an output (a graded essay, a reviewed pull request) is priced directly
+    if let Some((ev, _)) =
+        costly.iter().find(|(ev, _)| ev.contains("essay") || ev.contains("report") || ev.contains("resolved") || ev.contains("review"))
+    {
         outputs.push(ev.clone());
     }
     let output_units: f64 = a.by_feature.iter().filter(|f| outputs.contains(&f.event)).map(|f| f.units).sum();
@@ -385,9 +387,9 @@ fn fallback_text(models: &mut [PricingModel], a: &Analysis) {
             _ => (
                 "Charge for work the customer can count",
                 vec![
-                    "A lesson completed or an essay graded is an output both sides can verify.".into(),
-                    "Inputs like minutes and sessions become your cost to manage, not their bill.".into(),
-                    "The platform fee drops, so small schools pay less to start.".into(),
+                    "A pull request reviewed or a task resolved is an output both sides can verify.".into(),
+                    "Inputs like tokens and agent minutes become your cost to manage, not their bill.".into(),
+                    "The platform fee drops, so small teams pay less to start.".into(),
                 ],
                 vec!["Revenue swings with how much work gets done. Needs a floor for budgeting.".into()],
             ),
@@ -605,7 +607,7 @@ async fn ask_llm(
         ids = ids.join(", "),
         context = if with_context {
             "explain against the business's own words: what the pricing page promises for the plan that loses most \
-            (for example 'the page sells School as unlimited AI for classrooms'), what heavy accounts on that plan burn in AI, \
+            (for example 'the page sells Business as unlimited AI for every engineer'), what heavy accounts on that plan burn in AI, \
             and how this model's price keeps the promise and the margin. when competitors are given, say where the new price \
             sits against the most comparable competitor plan, with both prices. "
         } else {

@@ -357,7 +357,7 @@ export type AppState = {
   switch_status?: string
   crash_status?: string
   seeding?: string
-  /** the public demo: view only, scoped to the tutorly data */
+  /** the public demo: view only, scoped to the pipwick data */
   demo?: boolean
   /** the demo's start-up step, empty when ready */
   warming?: string

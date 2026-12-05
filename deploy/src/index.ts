@@ -20,7 +20,7 @@ interface Env {
   DEPLOY_ID?: string;
 }
 
-// The public demo: the server's own workspace shows the tutorly demo data, view only.
+// The public demo: the server's own workspace shows the pipwick demo data, view only.
 // It builds the margin check, the pricing models and one replay at every start (the
 // container has no disk). Visitors can connect their own Stripe sandbox; those keys live
 // only in the container's memory, for at most 6 idle hours.
@@ -34,7 +34,7 @@ export class AppContainer extends Container<Env> {
     this.envVars = {
       PUBLIC_URL: 'https://pricelab.kelashik.workers.dev',
       PRICELAB_DEFAULT_READONLY: 'on',
-      PRICELAB_SCOPE: 'app=tutorly',
+      PRICELAB_SCOPE: 'app=pipwick',
       LLM_MODEL: 'gpt-6-luna',
       RUST_LOG: 'info',
       ...secret('STRIPE_SECRET_KEY', env.STRIPE_DEMO_KEY),
