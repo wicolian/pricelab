@@ -1,0 +1,176 @@
+//! `Idempotency-Key` on every /v1 write.
+//!
+//! - same key, same method, path and body: the first answer again, with
+//!   `Idempotent-Replayed: true`, and the handler does not run a second time;
+//! - same key, anything different: `409 idempotency_key_reused`;
+//! - same key while the first request still runs: `409 idempotency_in_progress`.
+//!
+//! keys are per workspace (two workspaces may use the same key), kept 24 hours.
+//! answers that say the caller was not allowed (401, 403, 429) or that pricelab
+//! failed (5xx) are not kept, so the same key can be tried again after a fix.
+//! routes that move money ([`REQUIRED`]) refuse a write with no key.
+
+use super::super::{App, gate};
+use super::error::{Code, V1Error};
+use axum::{
+    body::{Body, to_bytes},
+    extract::{MatchedPath, Request, State},
+    http::{HeaderValue, Method, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+pub const HEADER: &str = "idempotency-key";
+pub const REPLAYED: &str = "idempotent-replayed";
+/// how long a key is remembered
+pub const KEEP_SECS: i64 = 24 * 3600;
+const MAX_BODY: usize = 1024 * 1024;
+
+/// writes that move money: an Idempotency-Key is required
+pub const REQUIRED: [&str; 2] = ["/v1/switches/{id}/confirm", "/v1/paid-requests"];
+
+fn table(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "create table if not exists v1_idempotency(
+            scope text not null, key text not null, fingerprint text not null,
+            status integer not null, content_type text, body blob, created integer not null,
+            primary key(scope, key))",
+    )
+}
+
+/// the workspace the request acts in, as far as the gate or the key says. None: the handler will refuse
+fn scope_of(app: &App, req: &Request) -> Option<String> {
+    if let Some(c) = req.extensions().get::<gate::Caller>() {
+        return c.workspace.clone();
+    }
+    let bearer = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
+    if !crate::keys::looks_like_key(bearer) {
+        return None;
+    }
+    let rec = app.keys.find(bearer).ok().flatten()?;
+    Some(rec.workspace.as_str().to_string())
+}
+
+enum Slot {
+    /// first time: run the handler
+    Fresh,
+    Replay(u16, Option<String>, Vec<u8>),
+    Reused,
+    Running,
+}
+
+fn claim(app: &App, scope: &str, key: &str, fp: &str, now: i64) -> rusqlite::Result<Slot> {
+    let conn = app.accounts.conn();
+    table(&conn)?;
+    conn.execute("delete from v1_idempotency where created < ?1", params![now - KEEP_SECS])?;
+    // a request that never finished (the server stopped mid-way) frees its key after 5 minutes
+    conn.execute("delete from v1_idempotency where status = 0 and created < ?1", params![now - 300])?;
+    let inserted = conn.execute(
+        "insert or ignore into v1_idempotency(scope, key, fingerprint, status, created) values (?1, ?2, ?3, 0, ?4)",
+        params![scope, key, fp, now],
+    )?;
+    if inserted == 1 {
+        return Ok(Slot::Fresh);
+    }
+    let row: Option<(String, i64, Option<String>, Option<Vec<u8>>)> = conn
+        .query_row(
+            "select fingerprint, status, content_type, body from v1_idempotency where scope = ?1 and key = ?2",
+            params![scope, key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        None => Slot::Fresh,
+        Some((f, _, _, _)) if f != fp => Slot::Reused,
+        Some((_, 0, _, _)) => Slot::Running,
+        Some((_, status, ct, body)) => Slot::Replay(status as u16, ct, body.unwrap_or_default()),
+    })
+}
+
+fn keep(status: StatusCode) -> bool {
+    status.is_success() || (status.is_client_error() && !matches!(status.as_u16(), 401 | 403 | 409 | 429))
+}
+
+pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Request, next: Next) -> Response {
+    let path = matched.as_ref().map(|m| m.as_str().to_string()).unwrap_or_default();
+    let write = matches!(*req.method(), Method::POST | Method::PUT | Method::DELETE | Method::PATCH);
+    if !write || !path.starts_with("/v1/") {
+        return next.run(req).await;
+    }
+    let key = req.headers().get(HEADER).map(|v| v.to_str().map(str::trim).map(str::to_string));
+    let key = match key {
+        None if REQUIRED.contains(&path.as_str()) => {
+            return V1Error::new(StatusCode::BAD_REQUEST, Code::IdempotencyKeyRequired, "This request moves money: send an Idempotency-Key header (any unique string, for example a uuid)").into_response();
+        }
+        None => return next.run(req).await,
+        Some(Ok(k)) if !k.is_empty() && k.len() <= 255 => k,
+        Some(_) => return V1Error::bad("Idempotency-Key is 1 to 255 printable characters").into_response(),
+    };
+    let Some(scope) = scope_of(&app, &req) else {
+        // no workspace yet: the handler refuses, and nothing is remembered
+        return next.run(req).await;
+    };
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = to_bytes(body, MAX_BODY).await else {
+        return V1Error::new(StatusCode::PAYLOAD_TOO_LARGE, Code::PayloadTooLarge, "The request body is over 1 MiB").into_response();
+    };
+    let mut h = Sha256::new();
+    h.update(parts.method.as_str().as_bytes());
+    h.update([0]);
+    h.update(parts.uri.path().as_bytes());
+    h.update([0]);
+    h.update(&bytes);
+    let fp = hex::encode(h.finalize());
+    let now = chrono::Utc::now().timestamp();
+    let slot = match claim(&app, &scope, &key, &fp, now) {
+        Ok(s) => s,
+        Err(e) => return V1Error::internal(e).into_response(),
+    };
+    match slot {
+        Slot::Reused => {
+            return V1Error::new(StatusCode::CONFLICT, Code::IdempotencyKeyReused, "This Idempotency-Key was already used for a different request. Use a new key for a new request").into_response();
+        }
+        Slot::Running => {
+            return V1Error::new(StatusCode::CONFLICT, Code::IdempotencyInProgress, "A request with this Idempotency-Key is still running. Try again in a moment").into_response();
+        }
+        Slot::Replay(status, ct, body) => {
+            tracing::info!(target: "pricelab::v1", workspace = %scope, path, "idempotent replay");
+            let mut res = Response::new(Body::from(body));
+            *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            if let Some(ct) = ct.and_then(|c| HeaderValue::from_str(&c).ok()) {
+                res.headers_mut().insert(header::CONTENT_TYPE, ct);
+            }
+            res.headers_mut().insert(REPLAYED, HeaderValue::from_static("true"));
+            return res;
+        }
+        Slot::Fresh => {}
+    }
+    let res = next.run(Request::from_parts(parts, Body::from(bytes))).await;
+    let status = res.status();
+    let forget = || {
+        let conn = app.accounts.conn();
+        let _ = conn.execute("delete from v1_idempotency where scope = ?1 and key = ?2", params![scope, key]);
+    };
+    if !keep(status) {
+        forget();
+        return res;
+    }
+    let (rparts, rbody) = res.into_parts();
+    let Ok(out) = to_bytes(rbody, 8 * MAX_BODY).await else {
+        forget();
+        return V1Error::internal("an answer over 8 MiB").into_response();
+    };
+    let ct = rparts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_string);
+    {
+        let conn = app.accounts.conn();
+        if let Err(e) = conn.execute(
+            "update v1_idempotency set status = ?3, content_type = ?4, body = ?5 where scope = ?1 and key = ?2",
+            params![scope, key, status.as_u16() as i64, ct, out.to_vec()],
+        ) {
+            tracing::error!(target: "pricelab::v1", "idempotency answer not kept: {e:#}");
+        }
+    }
+    Response::from_parts(rparts, Body::from(out))
+}

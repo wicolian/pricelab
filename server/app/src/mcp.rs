@@ -39,6 +39,15 @@ fn usd(cents: i64) -> String {
     format!("{}${}.{:02}", if neg { "-" } else { "" }, out, c % 100)
 }
 
+/// one price component in plain words, the same in MCP and /v1
+pub fn price_words(c: &crate::pricing::Component) -> String {
+    match c.kind {
+        crate::pricing::Kind::Usage => format!("{}: {} cents a {} after {} included a month", c.label, (c.unit_cents * 100.0).round() / 100.0, c.unit_label, c.included),
+        crate::pricing::Kind::PerSeat => format!("{}: {} a seat a month", c.label, usd(c.amount_cents)),
+        crate::pricing::Kind::Flat => format!("{}: {} a month", c.label, usd(c.amount_cents)),
+    }
+}
+
 pub struct Tool {
     pub name: &'static str,
     pub title: &'static str,
@@ -189,11 +198,7 @@ pub fn call(d: &Data, name: &str, args: &Value) -> Option<Value> {
                     "id": m.id, "name": m.name, "headline": m.headline, "reasoning": m.reasoning, "risks": m.risks,
                     "tiers": m.tiers.iter().map(|t| json!({
                         "replaces_plan": t.plan, "name": t.name,
-                        "prices": t.components.iter().map(|c| match c.kind {
-                            crate::pricing::Kind::Usage => format!("{}: {} cents a {} after {} included a month", c.label, (c.unit_cents * 100.0).round() / 100.0, c.unit_label, c.included),
-                            crate::pricing::Kind::PerSeat => format!("{}: {} a seat a month", c.label, usd(c.amount_cents)),
-                            crate::pricing::Kind::Flat => format!("{}: {} a month", c.label, usd(c.amount_cents)),
-                        }).collect::<Vec<_>>(),
+                        "prices": t.components.iter().map(price_words).collect::<Vec<_>>(),
                     })).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
             }),

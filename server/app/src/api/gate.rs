@@ -221,6 +221,11 @@ pub fn write_action(method: &Method, path: &str) -> Option<String> {
     if *method == Method::GET || *method == Method::HEAD || matches!(path, "/api/cost-events" | "/api/audr" | "/api/harness/check") {
         return None;
     }
+    // /v1 handlers write their own, richer row, for api keys too (the gate never sees a key's write).
+    // the few /v1 routes that reuse an /api handler are audited here like their /api twin
+    if path.starts_with("/v1/") && !matches!(path, "/v1/keys" | "/v1/keys/{id}" | "/v1/unit-costs" | "/v1/sources/run") {
+        return None;
+    }
     let named = match (method.as_str(), path) {
         ("POST", "/api/switch") => "switch.started",
         ("POST", "/api/replay") => "replay.started",
@@ -228,8 +233,8 @@ pub fn write_action(method: &Method, path: &str) -> Option<String> {
         ("POST", "/api/ontology/draft") => "ontology.drafted",
         ("POST", "/api/ontology/approve") => "ontology.approved",
         ("POST", "/api/harness/rule") => "rule.changed",
-        ("POST", "/api/keys") => "key.created",
-        ("DELETE", "/api/keys/{id}") => "key.revoked",
+        ("POST", "/api/keys") | ("POST", "/v1/keys") => "key.created",
+        ("DELETE", "/api/keys/{id}") | ("DELETE", "/v1/keys/{id}") => "key.revoked",
         ("DELETE", "/api/finance") => "slack.disconnected",
         // these write their own, richer row
         ("PUT", "/api/flags/{flag}") | ("POST", "/api/members") | ("DELETE", "/api/members/{id}") | ("POST" | "DELETE", "/api/workspace/delete") => return None,
@@ -245,7 +250,8 @@ async fn audited(app: &App, caller: &Caller, matched: &MatchedPath, req: Request
     let concrete = req.uri().path().to_string();
     let res = next.run(req).await;
     let (Some(action), Some(ws)) = (write_action(&method, &path), caller.workspace.as_ref()) else { return res };
-    if !res.status().is_success() {
+    // an idempotent replay ran nothing: the first answer already wrote its row
+    if !res.status().is_success() || res.headers().contains_key(super::v1::idem::REPLAYED) {
         return res;
     }
     let ev = crate::platform::audit::Event {
