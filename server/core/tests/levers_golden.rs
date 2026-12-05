@@ -2,7 +2,7 @@
 //! (billing source, cost store, run store, lever source), to the cent.
 //!
 //! the expected cents are worked out by hand in the comments, not read back from the code.
-//! the golden file keeps the words and every finding stable; set PRICELAB_BLESS=1 to rewrite
+//! the golden file keeps the words and every finding stable; set `PRICELAB_BLESS=1` to rewrite
 //! it after a deliberate change, and read the diff.
 
 use pricelab_core::levers::{

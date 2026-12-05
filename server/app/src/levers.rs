@@ -7,7 +7,7 @@
 //! - [`view`]: money found, a line per lever, every finding with what it counts
 //! - [`set_state`]: a person or a later check marks a finding actioned, recovered or dismissed
 //!
-//! behind the `money_levers` server switch (PRICELAB_MONEY_LEVERS=on), off by default.
+//! behind the `money_levers` server switch (`PRICELAB_MONEY_LEVERS=on`), off by default.
 
 use crate::api::Ws;
 use crate::db::Db;
@@ -546,10 +546,8 @@ mod tests {
             "usage": {"llm": {"input_tokens": 1_000, "output_tokens": 200}},
             "cost": {"total_cost": 1.2, "currency": "USD"}
         });
-        match crate::audr::parse(&v, now).unwrap() {
-            crate::audr::Parsed::Keep(r) => r,
-            other => panic!("expected a kept record, got {other:?}"),
-        }
+        let crate::audr::Parsed::Keep(r) = crate::audr::parse(&v, now).unwrap() else { panic!("expected a kept record") };
+        r
     }
 
     #[test]
