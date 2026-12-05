@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 pub const DAY: i64 = 86_400;
 pub const CONFIG_FILE: &str = "pricelab.config.json";
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
+/// where a cost line comes from: one of the built-in providers, or a source a
+/// connector named with [`Provider::register`]. written as its id
+/// (`openai`, `acme_ai`) in json, the config file and cost event ids.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum Provider {
     Openai,
     Anthropic,
@@ -21,7 +23,42 @@ pub enum Provider {
     Litellm,
     Bedrock,
     Vertex,
+    /// a source registered at startup; sorts after every built-in, in the order registered
+    Other(&'static Registered),
 }
+
+/// the identity of a registered cost source
+#[derive(PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct Registered {
+    /// registration order, so registered sources sort the way they were added
+    order: usize,
+    pub id: &'static str,
+    pub name: &'static str,
+}
+
+/// the names of registered sources. only identities live here (an id and a display
+/// name, like the built-in ones); which sources a workspace reads is its own
+/// [`crate::connector::CostSources`].
+static REGISTERED: std::sync::Mutex<Vec<&'static Registered>> = std::sync::Mutex::new(Vec::new());
+
+fn registered() -> Vec<&'static Registered> {
+    REGISTERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+impl Serialize for Provider {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for Provider {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Provider, D::Error> {
+        let id = String::deserialize(d)?;
+        Provider::from_id(&id).ok_or_else(|| serde::de::Error::unknown_variant(&id, &BUILT_IN_IDS))
+    }
+}
+
+const BUILT_IN_IDS: [&str; 7] = ["openai", "anthropic", "openrouter", "vercel_ai_gateway", "litellm", "bedrock", "vertex"];
 
 impl Provider {
     pub const ALL: [Provider; 7] = [
@@ -43,11 +80,48 @@ impl Provider {
             Provider::Litellm => "litellm",
             Provider::Bedrock => "bedrock",
             Provider::Vertex => "vertex",
+            Provider::Other(r) => r.id,
         }
     }
 
+    /// a built-in provider or a registered source, by id
     pub fn from_id(s: &str) -> Option<Provider> {
-        Provider::ALL.into_iter().find(|p| p.id() == s)
+        Provider::all().into_iter().find(|p| p.id() == s)
+    }
+
+    /// the built-in providers in report order, then the registered sources in the order they were added
+    #[must_use]
+    pub fn all() -> Vec<Provider> {
+        Provider::ALL.into_iter().chain(registered().into_iter().map(Provider::Other)).collect()
+    }
+
+    /// name a cost source pricelab does not ship, so its cost lines, rules and cost
+    /// events can name it. this reads nothing: a workspace reads a source only when
+    /// it is in that workspace's [`crate::connector::CostSources`]. `id` is short lowercase letters, digits and `_`, and not a
+    /// built-in id. registering the same id again returns the first registration.
+    ///
+    /// # Errors
+    ///
+    /// when `id` is not a valid source id, or is a built-in provider's id.
+    pub fn register(id: &str, name: &str) -> anyhow::Result<Provider> {
+        if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            anyhow::bail!("a source id is 1 to 40 lowercase letters, digits or _: {id:?}");
+        }
+        if BUILT_IN_IDS.contains(&id) {
+            anyhow::bail!("{id} is a built-in provider");
+        }
+        let mut list = REGISTERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(r) = list.iter().find(|r| r.id == id) {
+            return Ok(Provider::Other(r));
+        }
+        // a registered id lives as long as the process, like the built-in ones
+        let r: &'static Registered = Box::leak(Box::new(Registered {
+            order: list.len(),
+            id: Box::leak(id.to_string().into_boxed_str()),
+            name: Box::leak(name.to_string().into_boxed_str()),
+        }));
+        list.push(r);
+        Ok(Provider::Other(r))
     }
 
     pub fn name(self) -> &'static str {
@@ -59,6 +133,7 @@ impl Provider {
             Provider::Litellm => "LiteLLM proxy",
             Provider::Bedrock => "AWS Bedrock",
             Provider::Vertex => "Google Vertex AI",
+            Provider::Other(r) => r.name,
         }
     }
 
@@ -72,6 +147,7 @@ impl Provider {
             Provider::Litellm => "litellm",
             Provider::Bedrock => "bedrock",
             Provider::Vertex => "vertex",
+            Provider::Other(r) => r.id,
         }
     }
 
@@ -84,7 +160,7 @@ impl Provider {
             Provider::Openrouter => &["OPENROUTER_MANAGEMENT_KEY", "OPENROUTER_API_KEY"],
             Provider::VercelAiGateway => &["AI_GATEWAY_API_KEY"],
             Provider::Litellm => &["LITELLM_MASTER_KEY", "LITELLM_API_KEY"],
-            Provider::Bedrock | Provider::Vertex => &[],
+            Provider::Bedrock | Provider::Vertex | Provider::Other(_) => &[],
         }
     }
 
@@ -96,7 +172,7 @@ impl Provider {
             Provider::Openrouter => "a management key from openrouter.ai/settings/management-keys, read only with analytics:view. An ordinary key reads only its own spend this month",
             Provider::VercelAiGateway => "an AI Gateway API key from the AI Gateway tab of your Vercel team. Custom reporting needs a paid plan",
             Provider::Litellm => "the proxy master key, or a key allowed to read /spend endpoints. Set LITELLM_BASE_URL if the proxy is not on localhost:4000",
-            Provider::Bedrock | Provider::Vertex => "",
+            Provider::Bedrock | Provider::Vertex | Provider::Other(_) => "",
         }
     }
 

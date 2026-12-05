@@ -6,7 +6,7 @@
 //! | [`billing`] | stripe customers, subscriptions, invoices, meters | [`pricelab_core::connector::BillingSource`] |
 //! | [`providers`] | openai, anthropic, openrouter, vercel ai gateway, litellm cost apis | [`pricelab_core::connector::CostSource`] |
 //! | [`stripe`] | the raw stripe client (also used for invoice preview, schedules, credit grants) | |
-//! | [`metronome`] | the raw metronome client | |
+//! | [`metronome`] | metronome customers and billable metrics (and the raw client) | [`pricelab_core::connector::UsageBilling`] |
 //! | [`fetch`] | public web pages, with private and internal addresses refused | |
 //!
 //! every outside call lands in [`activity`], so a person can see what was read and why.
