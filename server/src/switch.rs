@@ -367,7 +367,7 @@ async fn ramp_grant(st: &Stripe, customer: &str, cents: i64, prices: &[String], 
 }
 
 fn describe(c: &crate::pricing::Component) -> String {
-    let money = |cents: f64| if cents >= 100.0 { format!("${:.2}", cents / 100.0) } else { format!("{cents}c") };
+    let money = crate::emails::money;
     match c.kind {
         Kind::Flat => format!("{}: {} a month", c.label, money(c.amount_cents as f64)),
         Kind::PerSeat => format!("{}: {} per seat a month", c.label, money(c.amount_cents as f64)),
