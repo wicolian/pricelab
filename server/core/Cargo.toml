@@ -10,6 +10,7 @@ publish = false
 anyhow.workspace = true
 chrono.workspace = true
 hex.workspace = true
+hmac.workspace = true
 pricelab-pricing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
