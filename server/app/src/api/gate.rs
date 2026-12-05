@@ -168,7 +168,14 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
     // an api key on a route that takes keys: its scopes decide, in Access
     if let Credential::ApiKey(key) = credential {
         if matches!(rule, Rule::Scoped(_)) {
-            return next.run(req).await;
+            // the route's key check names the key's workspace here, so its id is hidden from the answer
+            let slot = KeyWs::default();
+            req.extensions_mut().insert(slot.clone());
+            let res = next.run(req).await;
+            return match slot.0.get() {
+                Some(ws) => hide_workspace_id(res, ws).await,
+                None => res,
+            };
         }
         // a key never stands in for a browser session: it has scopes, not a role
         tracing::info!(target: "pricelab::roles", key = %crate::keys::shown_prefix(key), path = matched.as_str(), "api key refused on a browser route");
@@ -245,7 +252,7 @@ async fn audited(app: &App, caller: &Caller, matched: &MatchedPath, req: Request
     };
     if let Err(e) = app.gov.record(ev).await {
         // the write happened: say so loudly, the chain check will show nothing is missing from it
-        tracing::error!(target: "pricelab::audit", workspace = %ws, path, "audit row not written: {e:#}");
+        tracing::error!(target: "pricelab::audit", workspace = %crate::platform::handle(ws), path, "audit row not written: {e:#}");
     }
     res
 }
@@ -253,20 +260,23 @@ async fn audited(app: &App, caller: &Caller, matched: &MatchedPath, req: Request
 /// the actor id of a browser session in audit rows and `created_by`. a workspace has one session
 pub const SESSION_ACTOR: &str = "browser";
 
-/// what a member reads in place of the workspace id
-const HIDDEN_WS: &[u8] = b"this-workspace";
+/// set by the key check of a scoped route: the workspace the api key opened
+#[derive(Clone, Default)]
+pub struct KeyWs(pub Arc<std::sync::OnceLock<String>>);
 
-/// the largest answer checked for a member (an export is the largest). bigger is refused, not sent unchecked
+/// the largest answer checked for a member or a key (an export is the largest). bigger is refused, not sent unchecked
 const MEMBER_BODY_LIMIT: usize = 256 * 1024 * 1024;
 
 /// the workspace id is the browser session's credential (the `pl_ws` cookie), and that session is
-/// the owner. so no answer to an invited member holds it: it is replaced in the body (whatever the
-/// route put there: flags, audit rows, export rows, delete status) and a cookie that holds it is
-/// dropped. the server's own workspace is named `default` for everyone and is not hidden
+/// the owner. so no answer to an invited member or an api key holds it: it is replaced by the
+/// workspace's handle in the body (whatever the route put there: flags, audit rows, export rows,
+/// delete status, error messages) and a cookie that holds it is dropped. the server's own
+/// workspace is named `default` for everyone and is not hidden
 async fn hide_workspace_id(res: Response, id: &str) -> Response {
     if id == DEFAULT_WS || id.is_empty() {
         return res;
     }
+    let hidden = crate::platform::handle(id).into_bytes();
     let (mut parts, body) = res.into_parts();
     let kept: Vec<_> = parts.headers.get_all(header::SET_COOKIE).iter().filter(|v| !contains(v.as_bytes(), id.as_bytes())).cloned().collect();
     parts.headers.remove(header::SET_COOKIE);
@@ -278,21 +288,21 @@ async fn hide_workspace_id(res: Response, id: &str) -> Response {
         // each event is written whole, so each chunk is checked on its own
         use futures::StreamExt as _;
         let needle = id.as_bytes().to_vec();
-        let stream = body.into_data_stream().map(move |chunk| chunk.map(|b| axum::body::Bytes::from(replace_all(&b, &needle))));
+        let stream = body.into_data_stream().map(move |chunk| chunk.map(|b| axum::body::Bytes::from(replace_all(&b, &needle, &hidden))));
         return Response::from_parts(parts, axum::body::Body::from_stream(stream));
     }
     match axum::body::to_bytes(body, MEMBER_BODY_LIMIT).await {
         Ok(b) => {
             if contains(&b, id.as_bytes()) {
-                tracing::info!(target: "pricelab::roles", "workspace id hidden from a member's answer");
+                tracing::info!(target: "pricelab::roles", "workspace id hidden from an answer to a member or a key");
                 parts.headers.remove(header::CONTENT_LENGTH);
-                return Response::from_parts(parts, axum::body::Body::from(replace_all(&b, id.as_bytes())));
+                return Response::from_parts(parts, axum::body::Body::from(replace_all(&b, id.as_bytes(), &hidden)));
             }
             Response::from_parts(parts, axum::body::Body::from(b))
         }
         Err(e) => {
-            tracing::error!(target: "pricelab::roles", "a member's answer could not be checked: {e:#}");
-            refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "This answer is too large to send to a member")
+            tracing::error!(target: "pricelab::roles", "an answer to a member or a key could not be checked: {e:#}");
+            refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "This answer is too large to send to a member or an api key")
         }
     }
 }
@@ -301,12 +311,12 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
-fn replace_all(hay: &[u8], needle: &[u8]) -> Vec<u8> {
+fn replace_all(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(hay.len());
     let mut i = 0;
     while i < hay.len() {
         if !needle.is_empty() && hay[i..].starts_with(needle) {
-            out.extend_from_slice(HIDDEN_WS);
+            out.extend_from_slice(with);
             i += needle.len();
         } else {
             out.push(hay[i]);
@@ -314,4 +324,39 @@ fn replace_all(hay: &[u8], needle: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod hide_tests {
+    use super::*;
+
+    async fn body(res: Response) -> String {
+        String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+    }
+
+    /// the guard every answer to a member or an api key goes through: the id becomes the handle in
+    /// a json or text body and in each event of a stream, a cookie that holds it is dropped, and
+    /// the server's own workspace (`default`, a public name) is left alone
+    #[tokio::test]
+    async fn the_guard_puts_the_handle_where_the_id_was() {
+        let id = "6f1c2d3e-0000-4000-8000-123456789abc";
+        let h = crate::platform::handle(id);
+        let mut res = Json(json!({"workspace": id, "error": format!("no store at /data/ws/{id}.db")})).into_response();
+        res.headers_mut().append(header::SET_COOKIE, format!("pl_ws={id}; Path=/").parse().unwrap());
+        res.headers_mut().append(header::SET_COOKIE, "other=1".parse().unwrap());
+        let out = hide_workspace_id(res, id).await;
+        let cookies: Vec<_> = out.headers().get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap().to_string()).collect();
+        assert_eq!(cookies, vec!["other=1".to_string()]);
+        let b = body(out).await;
+        assert!(!b.contains(id) && b.contains(&h), "{b}");
+
+        let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(axum::body::Bytes::from(format!("data: {id}\n\n")))]);
+        let mut res = Response::new(axum::body::Body::from_stream(stream));
+        res.headers_mut().insert(header::CONTENT_TYPE, "text/event-stream".parse().unwrap());
+        let b = body(hide_workspace_id(res, id).await).await;
+        assert_eq!(b, format!("data: {h}\n\n"));
+
+        let b = body(hide_workspace_id(Json(json!({"workspace": DEFAULT_WS})).into_response(), DEFAULT_WS).await).await;
+        assert!(b.contains(DEFAULT_WS));
+    }
 }

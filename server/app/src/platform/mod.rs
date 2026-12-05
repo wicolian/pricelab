@@ -32,6 +32,19 @@ enum Backend {
 /// the tenant id of server-level rows on postgres (sign-in accounts, invoice links): what accounts.db holds on SQLite
 pub const SERVER_TENANT: &str = "_server";
 
+/// a workspace's non-secret name. the workspace id is the browser session's credential (the
+/// `pl_ws` cookie), so anything seen by someone other than that session (members, api keys,
+/// audit targets, logs, Stripe metadata and webhook urls) names the workspace by this instead.
+/// a one-way hash of the id: it opens nothing. the server's own workspace keeps its public name
+pub fn handle(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if id == crate::api::DEFAULT_WS {
+        return id.to_string();
+    }
+    let d = Sha256::digest(format!("pricelab:workspace-handle:{id}").as_bytes());
+    format!("wsh_{}", &hex::encode(d)[..24])
+}
+
 /// audit log and feature flags, behind one handle
 #[derive(Clone)]
 pub struct Gov {
@@ -253,7 +266,7 @@ impl Gov {
     /// ask for a workspace to be deleted after the grace period
     pub async fn request_delete(&self, tenant: &str, grace_secs: i64, by: Actor) -> Result<Deletion> {
         let at = now();
-        let ev = Event { tenant: tenant.into(), actor: by, action: "workspace.delete_requested".into(), target_type: "workspace".into(), target_id: tenant.into(), detail: json!({"purge_after": at + grace_secs}) };
+        let ev = Event { tenant: tenant.into(), actor: by, action: "workspace.delete_requested".into(), target_type: "workspace".into(), target_id: handle(tenant), detail: json!({"purge_after": at + grace_secs}) };
         match &self.backend {
             Backend::Sqlite(s) => s.request_delete(tenant, at, at + grace_secs, ev)?,
             Backend::Postgres(p) => p.request_delete(tenant, at, at + grace_secs, ev).await?,
@@ -262,7 +275,7 @@ impl Gov {
     }
 
     pub async fn cancel_delete(&self, tenant: &str, by: Actor) -> Result<bool> {
-        let ev = Event { tenant: tenant.into(), actor: by, action: "workspace.delete_cancelled".into(), target_type: "workspace".into(), target_id: tenant.into(), detail: json!({}) };
+        let ev = Event { tenant: tenant.into(), actor: by, action: "workspace.delete_cancelled".into(), target_type: "workspace".into(), target_id: handle(tenant), detail: json!({}) };
         match &self.backend {
             Backend::Sqlite(s) => s.cancel_delete(tenant, now(), ev),
             Backend::Postgres(p) => p.cancel_delete(tenant, now(), ev).await,
@@ -287,7 +300,7 @@ impl Gov {
     /// hard delete of the governed rows (and on postgres all tenant rows and the data key).
     /// the caller removes the workspace's own data store first
     pub async fn purge(&self, tenant: &str, by: Actor) -> Result<Entry> {
-        let ev = Event { tenant: tenant.into(), actor: by, action: "workspace.purged".into(), target_type: "workspace".into(), target_id: tenant.into(), detail: json!({}) };
+        let ev = Event { tenant: tenant.into(), actor: by, action: "workspace.purged".into(), target_type: "workspace".into(), target_id: handle(tenant), detail: json!({}) };
         match &self.backend {
             Backend::Sqlite(s) => s.purge(tenant, now(), ev),
             Backend::Postgres(p) => p.purge(tenant, now(), ev).await,
