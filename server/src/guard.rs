@@ -87,13 +87,13 @@ pub async fn account_rules(st: &Stripe, customer: &str, subscription: Option<&st
         let d = &c["dispute"];
         if let Some(status) = d["status"].as_str() {
             if matches!(status, "needs_response" | "under_review" | "warning_needs_response" | "warning_under_review") {
-                return Ok(block_on("dispute", format!("Dispute {} for {} is {}", s(&d["id"]), dollars(i(&d["amount"])), status.replace('_', " ")), s(&d["id"])));
+                return Ok(block_on("dispute", format!("Open dispute: the customer asked their bank to take back {}", dollars(i(&d["amount"]))), s(&d["id"])));
             }
         }
     }
     let open = st.get("/v1/invoices", &Form::new().set("customer", customer).set("status", "open").set("limit", 5)).await?;
     if let Some(inv) = open["data"].as_array().and_then(|a| a.first()) {
-        return Ok(block_on("unpaid", format!("Invoice {} for {} is not paid", inv["number"].as_str().unwrap_or(&s(&inv["id"])), dollars(i(&inv["amount_remaining"]))), s(&inv["id"])));
+        return Ok(block_on("unpaid", format!("Unpaid invoice: {} is still owed", dollars(i(&inv["amount_remaining"]))), s(&inv["id"])));
     }
     if let Some(sub) = subscription {
         let v = st.get(&format!("/v1/subscriptions/{sub}"), &Form::new()).await?;

@@ -267,7 +267,7 @@ table.ledger { width: 100%; border-collapse: collapse; font-size: 14px; }
 .sub.mono { overflow-wrap: anywhere; }
 
 /* a bar pinned to the bottom with the page's one action (switch) */
-.action-bar { position: fixed; left: var(--side); right: 0; bottom: 0; z-index: 20; background: var(--frost); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px); border-top: 1px solid var(--hairline); padding-bottom: env(safe-area-inset-bottom); }
+.action-bar { position: fixed; left: var(--side); right: 0; bottom: 0; z-index: 20; background: var(--canvas); box-shadow: 0 -8px 24px rgb(0 0 0 / 0.06); border-top: 1px solid var(--hairline); padding-bottom: env(safe-area-inset-bottom); }
 .action-bar-in { max-width: 1240px; margin: 0 auto; padding: 12px 32px; min-height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .action-bar-text { min-width: 0; }
 .page.with-bar { padding-bottom: 160px; }
