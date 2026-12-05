@@ -29,7 +29,7 @@ impl Actor {
     pub fn new(kind: &str, id: &str, role: &str) -> Self {
         Self { kind: kind.into(), id: id.into(), role: role.into() }
     }
-    /// the server owner, proved with PRICELAB_OWNER_TOKEN
+    /// the server owner, proved with `PRICELAB_OWNER_TOKEN`
     pub fn operator() -> Self {
         Self::new("operator", "owner_token", "owner")
     }
@@ -70,7 +70,7 @@ pub struct Entry {
 }
 
 /// the bytes that are hashed: every field but the hash itself, in a fixed order.
-/// serde_json writes struct fields in declaration order and object keys sorted
+/// `serde_json` writes struct fields in declaration order and object keys sorted
 #[derive(Serialize)]
 struct Hashed<'a> {
     id: &'a str,
@@ -137,8 +137,7 @@ pub struct Break {
 /// check rows of one tenant, in sequence order: no gap, each links to the one before, each hash is right
 pub fn verify(rows: &[Entry]) -> Result<(), Break> {
     let mut prev = GENESIS.to_string();
-    for (i, e) in rows.iter().enumerate() {
-        let want = i as i64 + 1;
+    for (want, e) in (1_i64..).zip(rows) {
         if e.seq != want {
             return Err(Break { seq: want, reason: "a row is missing" });
         }
@@ -148,7 +147,7 @@ pub fn verify(rows: &[Entry]) -> Result<(), Break> {
         if row_hash(e) != e.hash {
             return Err(Break { seq: e.seq, reason: "the row was changed after it was written" });
         }
-        prev = e.hash.clone();
+        prev.clone_from(&e.hash);
     }
     Ok(())
 }

@@ -25,7 +25,7 @@ pub const APP_ROLE: &str = "pricelab_app";
 
 /// the server's postgres (as the app role). unset: SQLite files, as before
 pub const DATABASE_URL_ENV: &str = "PRICELAB_DATABASE_URL";
-/// the owner's url, for `pricelab migrate` only. falls back to PRICELAB_DATABASE_URL
+/// the owner's url, for `pricelab migrate` only. falls back to `PRICELAB_DATABASE_URL`
 pub const MIGRATE_URL_ENV: &str = "PRICELAB_MIGRATE_URL";
 /// pool size per server process
 pub const POOL_ENV: &str = "PRICELAB_DATABASE_POOL";

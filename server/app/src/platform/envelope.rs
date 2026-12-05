@@ -7,7 +7,7 @@
 //! destroying a workspace's DEK makes every secret it sealed unreadable, even in a
 //! backup taken before the delete (crypto shredding).
 //!
-//! the master key is local today (PRICELAB_MASTER_KEY, 32 bytes base64). `Kek` is
+//! the master key is local today (`PRICELAB_MASTER_KEY`, 32 bytes base64). `Kek` is
 //! the seam for a cloud KMS: wrap and unwrap are the only calls a KMS has to answer.
 
 use anyhow::{Result, anyhow, bail};

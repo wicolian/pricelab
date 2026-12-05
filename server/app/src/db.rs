@@ -626,7 +626,7 @@ impl Db {
 
     /// the connection, for stores that keep their own tables in this file (api keys)
     /// every row this workspace holds, for an export: (kv, cost events, audr records)
-    pub fn export_rows(&self) -> Result<(Vec<(String, String)>, Vec<CostEvent>, Vec<serde_json::Value>)> {
+    pub fn export_rows(&self) -> Result<crate::db_pg::ExportRows> {
         if let Some(p) = &self.1 {
             return p.export_rows();
         }
