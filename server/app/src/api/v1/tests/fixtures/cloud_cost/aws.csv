@@ -1,0 +1,5 @@
+line_item_usage_start_date,line_item_unblended_cost,line_item_currency_code,resource_tags,tags
+2026-11-10T00:00:00Z,55.005,USD,"{user:customer_id=north, user:pool=shared}",{}
+2026-11-10T00:00:00Z,20.005,USD,"{""user:pool"":""shared""}",{}
+2026-11-10T00:00:00Z,3,USD,{},{}
+2026-11-10T00:00:00Z,-1E-2,USD,"{""user:customer_id"":""north""}",{}

@@ -34,6 +34,9 @@ getrandom.workspace = true
 chacha20poly1305.workspace = true
 sqlx.workspace = true
 utoipa.workspace = true
+csv = "1.4.0"
+flate2 = "1.1.11"
 
 [dev-dependencies]
+proptest.workspace = true
 pricelab-connect = { workspace = true, features = ["test-support"] }

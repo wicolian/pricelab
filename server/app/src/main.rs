@@ -2,6 +2,7 @@ mod alert;
 mod audr;
 mod api;
 mod config;
+mod cloud_cost;
 mod crash;
 mod context;
 mod db;

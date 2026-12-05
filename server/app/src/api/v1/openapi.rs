@@ -3,7 +3,7 @@
 //! the two differ; `PRICELAB_WRITE_OPENAPI=1 cargo test` (or `pricelab openapi > openapi/v1.json`)
 //! writes the file again.
 
-use super::{act, connect, decide, digest, embed, engine, error, lever_routes, quotes, see, webhooks};
+use super::{act, cloud_cost, connect, decide, digest, embed, engine, error, lever_routes, quotes, see, webhooks};
 use axum::{
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
@@ -26,6 +26,7 @@ use utoipa::{
         engine::contracts, engine::calculate, engine::what_if, engine::contract_replay, quotes::quote, quotes::paid,
         decide::drafts, decide::make_drafts, decide::start_replay, decide::replay,
         act::list, act::propose, act::get, act::confirm,
+        cloud_cost::upload, cloud_cost::sources, cloud_cost::get_rules, cloud_cost::put_rules, cloud_cost::get_allocations,
         connect::sync, connect::ontology, connect::ontology_draft, connect::ontology_approve,
         connect::keys_list, connect::keys_create, connect::keys_revoke, connect::unit_costs, connect::sources_run,
         webhooks::list, webhooks::create, webhooks::remove, webhooks::test_send, webhooks::deliveries,

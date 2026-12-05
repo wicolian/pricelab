@@ -2,6 +2,10 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## cloud cost
+
+- The default-off `cloud_cost` flag opens file uploads for AWS CUR 2.0 and Azure actual or amortized CSV. Ordered tag and usage share rules explain each allocation. Unallocated charges stay visible. Allocated costs enter v1 margin separately from AI cost. Viewers can read monthly allocations using HTTP or `cloud_cost_by_customer`.
+
 ## pricing engine, money levers and test quotes
 
 - `what_if` opens `GET /v1/contracts` for approved contract IDs and inline contract calculations at `POST /v1/contracts`, `/v1/whatif` and `/v1/replay`. API keys need `ontology:read`. Send recorded usage and a cutoff date. The API returns engine invoice lines and reports whether Stripe can represent the shape. Its label is `priced by pricelab, not by Stripe`.

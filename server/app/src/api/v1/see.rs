@@ -20,6 +20,8 @@ pub struct PlanRow {
     pub customers: usize,
     pub billed_cents: i64,
     pub ai_cost_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_cost_cents: Option<i64>,
     pub margin_pct: f64,
     pub customers_losing_money: usize,
 }
@@ -40,6 +42,8 @@ pub struct WorstCustomer {
     pub plan: String,
     pub billed_cents: i64,
     pub ai_cost_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_cost_cents: Option<i64>,
     pub margin_pct: f64,
     /// this customer's loss over the window divided by 3 and rounded down to the cent
     pub loss_per_month_cents: i64,
@@ -51,6 +55,8 @@ pub struct MarginOut {
     pub customers: usize,
     pub billed_cents: i64,
     pub ai_cost_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_cost_cents: Option<i64>,
     pub gross_margin_pct: f64,
     pub customers_losing_money: usize,
     /// the money lost on customers below zero margin, a month: each losing customer's
@@ -92,6 +98,7 @@ pub(super) fn worst(a: &Analysis) -> Option<WorstCustomer> {
         plan: c.plan_name.clone(),
         billed_cents: c.billed_cents,
         ai_cost_cents: c.cost_cents,
+        cloud_cost_cents: c.cloud_cost_cents,
         margin_pct: c.margin_pct,
         loss_per_month_cents: loss_per_month(c.margin_cents),
     })
@@ -102,7 +109,8 @@ pub(super) fn worst(a: &Analysis) -> Option<WorstCustomer> {
     responses((status = 200, body = MarginOut), (status = 409, description = "No margin check yet (not_ready)", body = super::error::ErrorBody)),
     security(("api_key" = ["read"])))]
 pub async fn margin(State(app): State<super::App>, c: Ctx<ReadScope>) -> Out<MarginOut> {
-    let mut out = margin_out(&c.ws, c.demo)?;
+    let (a, _) = super::cloud_cost::margin_analysis(&app, &c.ws, analysis(&c.ws)?).await?;
+    let mut out = margin_from_analysis(&c.ws, c.demo, &a);
     if app.gov.flag_on(crate::platform::flags::Flag::AgentQuote, &c.ws.id).await
         && !c.demo && super::quotes::need_sqlite(&app).is_ok() && super::quotes::need_test(&c.ws).is_ok()
     {
@@ -112,17 +120,21 @@ pub async fn margin(State(app): State<super::App>, c: Ctx<ReadScope>) -> Out<Mar
 }
 
 pub(super) fn margin_out(ws: &super::Ws, demo: bool) -> Result<MarginOut, V1Error> {
-    let a = analysis(ws)?;
-    let worst = worst(&a);
+    Ok(margin_from_analysis(ws, demo, &analysis(ws)?))
+}
+
+pub(super) fn margin_from_analysis(ws: &super::Ws, demo: bool, a: &Analysis) -> MarginOut {
+    let worst = worst(a);
     let next = match &worst {
         Some(w) => format!("pricelab customer {} (why {} loses money), then pricelab drafts --new", w.id, w.name),
         None => "Nobody loses money today. pricelab coverage shows how sure that is".into(),
     };
-    Ok(MarginOut {
+    MarginOut {
         meta: meta(ws, demo),
         customers: a.totals.customers,
         billed_cents: a.totals.billed_cents,
         ai_cost_cents: a.totals.cost_cents,
+        cloud_cost_cents: a.totals.cloud_cost_cents,
         gross_margin_pct: a.totals.margin_pct,
         customers_losing_money: a.totals.loss_customers,
         loss_per_month_cents: a.alarm.leak_per_month_cents,
@@ -133,6 +145,7 @@ pub(super) fn margin_out(ws: &super::Ws, demo: bool) -> Result<MarginOut, V1Erro
             customers: p.customers,
             billed_cents: p.billed_cents,
             ai_cost_cents: p.cost_cents,
+            cloud_cost_cents: p.cloud_cost_cents,
             margin_pct: p.margin_pct,
             customers_losing_money: p.loss_customers,
         }).collect(),
@@ -144,7 +157,7 @@ pub(super) fn margin_out(ws: &super::Ws, demo: bool) -> Result<MarginOut, V1Erro
             cost_on_losing_customers_cents: f.cost_on_loss_cents,
         }).collect(),
         next,
-    })
+    }
 }
 
 #[derive(Serialize, ToSchema, Clone)]
@@ -155,14 +168,16 @@ pub struct CustomerRow {
     pub plan: String,
     pub billed_cents: i64,
     pub ai_cost_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_cost_cents: Option<i64>,
     pub margin_cents: i64,
     pub margin_pct: f64,
-    /// AI cost is higher than what the customer was billed
+    /// Total attributed cost is higher than what the customer was billed
     pub losing_money: bool,
     pub loss_per_month_cents: i64,
     pub costliest_feature: String,
     pub failed_payment: bool,
-    /// where the cost came from: records (sent by your app or a provider), usage_x_unit_cost (an estimate), none
+    /// Where the AI cost came from: records, usage_x_unit_cost (an estimate), or none.
     pub cost_basis: String,
     /// confirmed only when the cost is from records and the Stripe read is complete
     pub certainty: String,
@@ -193,6 +208,7 @@ fn row(ws: &super::Ws, a: &Analysis, c: &crate::margin::CustomerMargin, complete
         plan: c.plan_name.clone(),
         billed_cents: c.billed_cents,
         ai_cost_cents: c.cost_cents,
+        cloud_cost_cents: c.cloud_cost_cents,
         margin_cents: c.margin_cents,
         margin_pct: c.margin_pct,
         losing_money: c.loss,
@@ -213,8 +229,8 @@ pub(super) fn row_json(ws: &super::Ws, a: &Analysis, c: &crate::margin::Customer
 #[utoipa::path(get, path = "/v1/customers", tag = "see", params(CustomersQuery),
     responses((status = 200, body = CustomerList), (status = 409, description = "No margin check yet (not_ready)", body = super::error::ErrorBody)),
     security(("api_key" = ["read"])))]
-pub async fn customers(c: Ctx<ReadScope>, Query(q): Query<CustomersQuery>) -> Out<CustomerList> {
-    let a = analysis(&c.ws)?;
+pub async fn customers(State(app): State<super::App>, c: Ctx<ReadScope>, Query(q): Query<CustomersQuery>) -> Out<CustomerList> {
+    let (a, _) = super::cloud_cost::margin_analysis(&app, &c.ws, analysis(&c.ws)?).await?;
     let m = meta(&c.ws, c.demo);
     let rows: Vec<CustomerRow> = a.customers.iter().filter(|x| !q.losing.unwrap_or(false) || x.loss).map(|x| row(&c.ws, &a, x, m.sync_complete)).collect();
     let p = page(rows, |r| (r.margin_cents, r.id.clone()), &PageQuery { limit: q.limit, cursor: q.cursor })?;
@@ -225,6 +241,9 @@ pub async fn customers(c: Ctx<ReadScope>, Query(q): Query<CustomersQuery>) -> Ou
 pub struct CustomerOut {
     pub meta: Meta,
     pub customer: CustomerRow,
+    /// Margin shortfalls caused by cloud spend in the workspace's billing windows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cloud_cost_findings: Vec<crate::cloud_cost::finding_parts::FindingParts>,
     /// usage per meter over the window
     pub usage: std::collections::BTreeMap<String, f64>,
 }
@@ -233,11 +252,12 @@ pub struct CustomerOut {
 #[utoipa::path(get, path = "/v1/customers/{id}", tag = "see", params(("id" = String, Path, description = "Stripe customer id")),
     responses((status = 200, body = CustomerOut), (status = 404, body = super::error::ErrorBody)),
     security(("api_key" = ["read"])))]
-pub async fn customer(c: Ctx<ReadScope>, Path(id): Path<String>) -> Out<CustomerOut> {
-    let a = analysis(&c.ws)?;
+pub async fn customer(State(app): State<super::App>, c: Ctx<ReadScope>, Path(id): Path<String>) -> Out<CustomerOut> {
+    let (a, mut findings) = super::cloud_cost::margin_analysis(&app, &c.ws, analysis(&c.ws)?).await?;
+    findings.retain(|finding| finding.customer_id == id);
     let m = meta(&c.ws, c.demo);
     let x = a.customers.iter().find(|x| x.id == id).ok_or_else(|| V1Error::not_found("No customer with that id in this workspace"))?;
-    Ok(Json(CustomerOut { customer: row(&c.ws, &a, x, m.sync_complete), usage: x.usage.clone(), meta: m }))
+    Ok(Json(CustomerOut { customer: row(&c.ws, &a, x, m.sync_complete), usage: x.usage.clone(), meta: m, cloud_cost_findings: findings }))
 }
 
 #[derive(Serialize, ToSchema)]

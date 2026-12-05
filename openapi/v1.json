@@ -9,6 +9,384 @@
     "version": "1.0.0"
   },
   "paths": {
+    "/v1/cloud-cost/allocation-rules": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "Read the ordered allocation rules stored for this workspace.",
+        "operationId": "get_rules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudAllocationRules"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "Replace all allocation rules in order. Unmatched amounts stay unallocated.",
+        "operationId": "put_rules",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudAllocationRules"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudAllocationRules"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/cloud-cost/allocations": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "Read signed monthly infrastructure costs and their row and rule evidence.",
+        "operationId": "get_allocations",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "description": "The UTC calendar month (YYYY-MM).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer",
+            "in": "query",
+            "description": "A customer ID, or omit to see all allocations including unallocated.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Number of evidence entries on a page, from 1 to 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/cloud-cost/sources": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "List complete uploaded files, their cost basis and signed USD totals.",
+        "operationId": "sources",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "how many items to return, 1 to 100, default 20",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` from the previous page; leave out for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourcesOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/cloud-cost/sources/{source}/{period}/{format}": {
+      "put": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "Replace the complete export for this source and UTC month. Upload raw CSV or gzip CSV,\nup to 1 MiB (4 MiB decoded), 10,000 rows and 512 columns. Charges must be in USD.",
+        "operationId": "upload",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Stable name for this billing scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "path",
+            "description": "UTC calendar month, YYYY-MM",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CloudExportFormat"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/gzip": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "text/csv": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudExportReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportFailure"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/contracts": {
       "get": {
         "tags": [
@@ -2284,6 +2662,185 @@
           }
         }
       },
+      "AllocationOut": {
+        "type": "object",
+        "required": [
+          "period",
+          "file_total_cents",
+          "allocated_cents",
+          "unallocated_cents",
+          "data",
+          "evidence",
+          "has_more"
+        ],
+        "properties": {
+          "period": {
+            "type": "string",
+            "format": "date"
+          },
+          "file_total_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Totals cover the whole workspace month, even when filtered by customer."
+          },
+          "allocated_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unallocated_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllocationTotal"
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRow"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AllocationTotal": {
+        "type": "object",
+        "required": [
+          "amount_cents"
+        ],
+        "properties": {
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null is the explicit unallocated row."
+          },
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AppliedCloudRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "priority",
+              "tag",
+              "value",
+              "method"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tag": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "tag"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "priority",
+              "meter",
+              "window_start",
+              "window_end",
+              "customer_millionths",
+              "total_millionths",
+              "method"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "meter": {
+                "type": "string"
+              },
+              "match_tag": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TagMatch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "window_start": {
+                "type": "integer",
+                "format": "int64",
+                "description": "UTC epoch seconds, inclusive."
+              },
+              "window_end": {
+                "type": "integer",
+                "format": "int64",
+                "description": "UTC epoch seconds, exclusive."
+              },
+              "customer_millionths": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "total_millionths": {
+                "type": "string",
+                "description": "Decimal string to preserve precision in API clients."
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "usage_share"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "method"
+            ],
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": [
+                  "unallocated"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "Ask": {
         "type": "object",
         "required": [
@@ -2299,6 +2856,258 @@
           }
         },
         "additionalProperties": false
+      },
+      "CloudAllocationEvidence": {
+        "type": "object",
+        "required": [
+          "source",
+          "file_sha256",
+          "row",
+          "day",
+          "amount_cents",
+          "rule"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "file_sha256": {
+            "type": "string"
+          },
+          "row": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Physical CSV line where the record starts, with the header on line 1.",
+            "minimum": 0
+          },
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/AppliedCloudRule"
+          }
+        }
+      },
+      "CloudAllocationRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "tag",
+              "mapping",
+              "method"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "mapping": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "tag"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "meter",
+              "method"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "meter": {
+                "type": "string"
+              },
+              "match_tag": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TagMatch",
+                    "description": "Omit to explicitly apply this rule to any row not allocated by earlier rules."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "usage_share"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "CloudAllocationRules": {
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudAllocationRule"
+            },
+            "description": "First matching rule with a valid customer or positive usage wins.",
+            "maxItems": 16
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudExportFormat": {
+        "type": "string",
+        "enum": [
+          "aws_cur_csv",
+          "azure_actual_csv",
+          "azure_amortized_csv"
+        ]
+      },
+      "CloudExportReceipt": {
+        "type": "object",
+        "required": [
+          "source",
+          "period",
+          "format",
+          "total_cents",
+          "rows",
+          "file_sha256"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "period": {
+            "type": "string",
+            "format": "date",
+            "description": "UTC calendar month represented as its first date."
+          },
+          "format": {
+            "$ref": "#/components/schemas/CloudExportFormat"
+          },
+          "total_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "file_sha256": {
+            "type": "string"
+          }
+        }
+      },
+      "CloudFindingConfidence": {
+        "type": "string",
+        "enum": [
+          "med",
+          "high"
+        ]
+      },
+      "CloudFindingEvidence": {
+        "type": "object",
+        "required": [
+          "kind",
+          "source",
+          "id",
+          "label"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CloudFindingEvidenceKind"
+          },
+          "source": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "amount_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "CloudFindingEvidenceKind": {
+        "type": "string",
+        "enum": [
+          "cost_line"
+        ]
+      },
+      "CloudFindingKind": {
+        "type": "string",
+        "enum": [
+          "margin"
+        ]
+      },
+      "CloudRowError": {
+        "type": "object",
+        "required": [
+          "row",
+          "column",
+          "reason"
+        ],
+        "properties": {
+          "row": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "column": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/CloudRowErrorReason"
+          }
+        }
+      },
+      "CloudRowErrorReason": {
+        "type": "string",
+        "enum": [
+          "missing_column",
+          "invalid_header",
+          "invalid_quote",
+          "column_count",
+          "invalid_record",
+          "invalid_date",
+          "outside_period",
+          "invalid_amount",
+          "unsupported_currency",
+          "invalid_tags",
+          "amount_limit",
+          "empty_export"
+        ]
       },
       "Code": {
         "type": "string",
@@ -2552,6 +3361,13 @@
           "customer": {
             "$ref": "#/components/schemas/CustomerRow"
           },
+          "cloud_cost_findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingParts"
+            },
+            "description": "Margin shortfalls caused by cloud spend in the workspace's billing windows."
+          },
           "usage": {
             "type": "object",
             "description": "usage per meter over the window",
@@ -2601,6 +3417,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "cloud_cost_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "margin_cents": {
             "type": "integer",
             "format": "int64"
@@ -2611,7 +3434,7 @@
           },
           "losing_money": {
             "type": "boolean",
-            "description": "AI cost is higher than what the customer was billed"
+            "description": "Total attributed cost is higher than what the customer was billed"
           },
           "loss_per_month_cents": {
             "type": "integer",
@@ -2625,7 +3448,7 @@
           },
           "cost_basis": {
             "type": "string",
-            "description": "where the cost came from: records (sent by your app or a provider), usage_x_unit_cost (an estimate), none"
+            "description": "Where the AI cost came from: records, usage_x_unit_cost (an estimate), or none."
           },
           "certainty": {
             "type": "string",
@@ -3075,6 +3898,24 @@
           }
         }
       },
+      "EvidenceRow": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CloudAllocationEvidence"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "customer": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "FeatureRow": {
         "type": "object",
         "required": [
@@ -3103,6 +3944,71 @@
           "cost_on_losing_customers_cents": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "FindingParts": {
+        "type": "object",
+        "required": [
+          "customer_id",
+          "customer_name",
+          "period",
+          "monthly_cents",
+          "kind",
+          "confidence",
+          "evidence"
+        ],
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "period": {
+            "type": "string",
+            "description": "Start (inclusive) and end (exclusive) of the workspace's billing window in UTC."
+          },
+          "monthly_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CloudFindingKind"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/CloudFindingConfidence"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudFindingEvidence"
+            }
+          },
+          "action": {
+            "default": null
+          },
+          "forecast_range": {
+            "default": null
+          }
+        }
+      },
+      "ImportFailure": {
+        "type": "object",
+        "required": [
+          "error",
+          "code",
+          "row_error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          },
+          "code": {
+            "$ref": "#/components/schemas/Code"
+          },
+          "row_error": {
+            "$ref": "#/components/schemas/CloudRowError"
           }
         }
       },
@@ -3278,6 +4184,13 @@
           },
           "ai_cost_cents": {
             "type": "integer",
+            "format": "int64"
+          },
+          "cloud_cost_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "gross_margin_pct": {
@@ -3643,6 +4556,13 @@
           },
           "ai_cost_cents": {
             "type": "integer",
+            "format": "int64"
+          },
+          "cloud_cost_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "margin_pct": {
@@ -4018,6 +4938,30 @@
           }
         }
       },
+      "SourcesOut": {
+        "type": "object",
+        "required": [
+          "data",
+          "has_more"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudExportReceipt"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Step": {
         "type": "object",
         "required": [
@@ -4178,6 +5122,22 @@
             "minimum": 0
           }
         }
+      },
+      "TagMatch": {
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "TestOut": {
         "type": "object",
@@ -4349,6 +5309,13 @@
           },
           "ai_cost_cents": {
             "type": "integer",
+            "format": "int64"
+          },
+          "cloud_cost_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "margin_pct": {

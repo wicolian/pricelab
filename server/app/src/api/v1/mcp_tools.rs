@@ -12,7 +12,7 @@
 //! owners and admins. every tool runs the same function as its /v1 route.
 
 use super::super::{App, Ws, make_proposals_for, start_replay_for};
-use super::{Principal, act, engine, lever_routes, quotes};
+use super::{Principal, act, cloud_cost, engine, lever_routes, quotes};
 use crate::keys::Scope;
 use crate::platform::flags::Flag;
 use serde_json::{Value, json};
@@ -195,7 +195,8 @@ fn quote_input() -> Value {
             "customer":{"type":"string","description":"Customer ID, omitted for an anonymous payer"}}})
 }
 
-const ENGINE_TOOLS: [EngineTool; 7] = [
+const ENGINE_TOOLS: [EngineTool; 8] = [
+    EngineTool { name: "cloud_cost_by_customer", title: "Cloud cost by customer", description: "Read USD cloud cost allocations and rule evidence for a workspace month.", flag: Flag::CloudCost, input: cloud_cost::mcp_input },
     EngineTool { name: "pricing_contracts", title: "Approved pricing contracts", description: "List approved pricing contracts in this workspace.", flag: Flag::WhatIf, input: no_input },
     EngineTool { name: "price_contract", title: "Price a contract", description: "Validate a pricing contract and compute invoice lines through a cutoff from supplied usage.", flag: Flag::WhatIf, input: contract_input },
     EngineTool { name: "pricing_whatif", title: "Compare two contracts", description: "Compute what current and proposed contracts would bill for the same recorded usage and cost.", flag: Flag::WhatIf, input: whatif_input },
@@ -207,17 +208,15 @@ const ENGINE_TOOLS: [EngineTool; 7] = [
 
 async fn engine_tools(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Vec<&'static EngineTool> {
     let Ok(flags) = app.gov.flags(Some(&ws.id)).await else { return vec![] };
-    if !flags.on(Flag::McpToolsV2) {
-        return vec![];
-    }
     let maker = match key {
-        Some(k) if flags.on(Flag::MoneyLevers) || flags.on(Flag::AgentQuote) => super::key_maker(app, ws, &k.id).await.ok(),
+        Some(k) if flags.on(Flag::McpToolsV2) && (flags.on(Flag::MoneyLevers) || flags.on(Flag::AgentQuote)) => super::key_maker(app, ws, &k.id).await.ok(),
         _ => None,
     };
     let money = matches!(maker, Some(super::KeyMaker::Active(role)) if crate::platform::roles::MONEY.has(role));
     let agent = money && key.is_some_and(|k| k.scopes.contains(&Scope::QuoteWrite))
         && !super::super::is_demo(app, ws) && quotes::need_test(ws).is_ok() && quotes::need_sqlite(app).is_ok();
-    ENGINE_TOOLS.iter().filter(|t| flags.on(t.flag) && match t.flag {
+    ENGINE_TOOLS.iter().filter(|t| flags.on(t.flag) && (flags.on(Flag::McpToolsV2) || t.flag == Flag::CloudCost) && match t.flag {
+        Flag::CloudCost => key.is_none_or(|k| k.scopes.contains(&Scope::Read)),
         Flag::MoneyLevers => money,
         Flag::AgentQuote => agent,
         Flag::WhatIf => key.is_none_or(|k| k.scopes.contains(&Scope::OntologyRead)),
@@ -242,8 +241,9 @@ fn text(e: super::error::V1Error) -> String {
 pub async fn call(app: &App, ws: &Arc<Ws>, key: Option<&crate::keys::KeyRecord>, demo: bool, name: &str, args: &Value) -> Option<Result<Value, String>> {
     if ENGINE_TOOLS.iter().any(|t| t.name == name) {
         let tool = engine_tools(app, ws, key).await.into_iter().find(|t| t.name == name)?;
-        tracing::info!(target: "pricelab::mcp", workspace = %ws.id, tool = tool.name, "pricing read called");
+        tracing::info!(target: "pricelab::mcp", workspace = %crate::platform::handle(&ws.id), tool = tool.name, "workspace read called");
         return Some(match tool.name {
+            "cloud_cost_by_customer" => tool_json(args_as(args).and_then(|query| cloud_cost::read(ws, query))),
             "pricing_contracts" => tool_json(engine::list(ws)),
             "price_contract" => tool_json(args_as(args).and_then(|input| engine::contract(ws, input))),
             "pricing_whatif" => tool_json(args_as(args).and_then(|input| engine::compare(ws, input))),
@@ -261,8 +261,12 @@ pub async fn call(app: &App, ws: &Arc<Ws>, key: Option<&crate::keys::KeyRecord>,
     let out = match tool.name {
         "customer_margin" => {
             let Some(id) = str_arg("customer") else { return Some(Err("Name a customer: {\"customer\": \"cus_...\"}".into())) };
-            let a = match super::see::analysis(ws) {
+            let baseline = match super::see::analysis(ws) {
                 Ok(a) => a,
+                Err(e) => return Some(Err(text(e))),
+            };
+            let a = match cloud_cost::margin_analysis(app, ws, baseline).await {
+                Ok((a, _)) => a,
                 Err(e) => return Some(Err(text(e))),
             };
             let m = super::meta(ws, demo);

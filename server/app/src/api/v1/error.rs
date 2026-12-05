@@ -276,6 +276,7 @@ pub async fn normalize(req: Request, next: Next) -> Response {
     if !req.uri().path().starts_with("/v1/") {
         return next.run(req).await;
     }
+    let cloud_upload = req.uri().path().starts_with("/v1/cloud-cost/sources/");
     let res = next.run(req).await;
     let status = res.status();
     if !(status.is_client_error() || status.is_server_error()) {
@@ -304,7 +305,13 @@ pub async fn normalize(req: Request, next: Next) -> Response {
             (Code::for_status(status), text)
         }
     };
-    let out = serde_json::to_vec(&body(code, &message)).unwrap_or_default();
+    let mut normalized = body(code, &message);
+    if cloud_upload && status == StatusCode::UNPROCESSABLE_ENTITY
+        && let Some(row) = parsed.as_ref().and_then(|v| v.get("row_error"))
+    {
+        normalized["row_error"] = row.clone();
+    }
+    let out = serde_json::to_vec(&normalized).unwrap_or_default();
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     Response::from_parts(parts, Body::from(out))

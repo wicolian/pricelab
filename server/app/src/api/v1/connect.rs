@@ -32,14 +32,15 @@ pub struct SyncOut {
     security(("api_key" = ["write"])))]
 pub async fn sync(State(app): State<App>, c: Ctx<WriteScope>) -> Out<SyncOut> {
     need_writable(c.demo, "check margin again")?;
-    do_sync(&app, &c.ws).await.map_err(|e| {
+    let baseline = do_sync(&app, &c.ws).await.map_err(|e| {
         tracing::warn!(target: "pricelab::v1", workspace = %c.ws.id, "sync failed: {e:#}");
         V1Error::new(StatusCode::BAD_GATEWAY, Code::UpstreamError, format!("Stripe could not be read: {e:#}"))
     })?;
     let snap: Option<crate::sync::Snapshot> = c.ws.db.get("snapshot")?;
     audit(&app, &c.ws, &c.who, "sync.ran", "workspace", &c.ws.id, json!({})).await;
+    let (analysis, _) = super::cloud_cost::margin_analysis(&app, &c.ws, baseline).await?;
     Ok(Json(SyncOut {
-        margin: super::see::margin_out(&c.ws, c.demo)?,
+        margin: super::see::margin_from_analysis(&c.ws, c.demo, &analysis),
         stripe_calls: snap.as_ref().map(|s| s.stripe_calls as u64),
         took_ms: snap.as_ref().map(|s| s.took_ms as u64),
     }))

@@ -40,10 +40,12 @@ pub enum Flag {
     AgentQuote,
     /// Publish the findings from the money lever checks on HTTP and MCP.
     MoneyLevers,
+    /// Attribute imported infrastructure costs to customers.
+    CloudCost,
 }
 
 impl Flag {
-    pub const ALL: [Flag; 12] = [
+    pub const ALL: [Flag; 13] = [
         Flag::Embed,
         Flag::LedgerCheck,
         Flag::OntologyApprove,
@@ -56,6 +58,7 @@ impl Flag {
         Flag::DigestDecision,
         Flag::AgentQuote,
         Flag::MoneyLevers,
+        Flag::CloudCost,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -72,6 +75,7 @@ impl Flag {
             Flag::DigestDecision => "digest_decision",
             Flag::AgentQuote => "agent_quote",
             Flag::MoneyLevers => "money_levers",
+            Flag::CloudCost => "cloud_cost",
         }
     }
 
@@ -106,6 +110,7 @@ impl Flag {
             Flag::DigestDecision => "The weekly margin digest in Slack and email (test destinations only)",
             Flag::AgentQuote => "HTTP 402 price quotes for agents, test mode only",
             Flag::MoneyLevers => "See money found and recovered across the five pricing checks",
+            Flag::CloudCost => "Import infrastructure costs and include allocated spend in margin",
         }
     }
 }

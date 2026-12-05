@@ -15,6 +15,7 @@
 
 pub mod act;
 pub mod connect;
+mod cloud_cost;
 pub mod decide;
 pub mod digest;
 pub mod error;
@@ -171,7 +172,9 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
     }
 
     let legacy = credential == gate::Credential::Legacy;
+    let cloud_write = matches!((path, &parts.method), (cloud_cost::UPLOAD | cloud_cost::RULES, &Method::PUT));
     let scope = match (path, &parts.method) {
+        _ if cloud_write => Scope::Write,
         ("/v1/ontology" | "/v1/contracts" | "/v1/whatif" | "/v1/replay", _) => Scope::OntologyRead,
         ("/v1/quotes" | "/v1/paid-requests", _) => Scope::QuoteWrite,
         ("/v1/switches", &Method::POST) | ("/v1/replays", &Method::POST) => Scope::SwitchWrite,
@@ -190,6 +193,9 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
         require_maker(&maker, scope).map_err(IntoResponse::into_response)?;
         if path == "/v1/levers" && !matches!(maker, KeyMaker::Active(role) if MONEY.has(role)) {
             return Err(V1Error::new(StatusCode::FORBIDDEN, Code::ForbiddenRole, "Money levers require a key made by an active finance, admin or owner member").into_response());
+        }
+        if cloud_write && !matches!(maker, KeyMaker::Active(role) if MONEY.has(role)) {
+            return Err(V1Error::new(StatusCode::FORBIDDEN, Code::ForbiddenRole, "Cloud cost writes need a key made by an active finance, admin or owner member").into_response());
         }
         (ws, Principal::key(app, &rec))
     } else {
@@ -211,6 +217,9 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
         (ws, who)
     };
     let demo = is_demo(app, &ws);
+    if matches!(path, cloud_cost::UPLOAD | cloud_cost::SOURCES | cloud_cost::RULES | cloud_cost::ALLOCATIONS) {
+        need_flag(app, &ws, Flag::CloudCost).await.map_err(IntoResponse::into_response)?;
+    }
     if !matches!(parts.method, Method::GET | Method::HEAD) && !contract_read {
         let flag = match path {
             "/v1/switches" | "/v1/switches/{id}/confirm" => Some(Flag::Approvals),
@@ -391,6 +400,11 @@ pub fn meta(ws: &Ws, demo: bool) -> Meta {
 pub fn routes(r: gate::Routes) -> gate::Routes {
     use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, KEY_ADMINS, MONEY, Rule::*};
     embed::routes(r).get("/v1/openapi.json", openapi::serve, Public("the public api description"))
+        .put(cloud_cost::UPLOAD, cloud_cost::upload, Scoped(MONEY))
+        .get(cloud_cost::SOURCES, cloud_cost::sources, Scoped(EVERYONE))
+        .get(cloud_cost::RULES, cloud_cost::get_rules, Scoped(EVERYONE))
+        .put(cloud_cost::RULES, cloud_cost::put_rules, Scoped(MONEY))
+        .get(cloud_cost::ALLOCATIONS, cloud_cost::get_allocations, Scoped(EVERYONE))
         // see
         .get("/v1/margin", see::margin, Scoped(EVERYONE))
         .get("/v1/levers", lever_routes::get, Scoped(MONEY))
