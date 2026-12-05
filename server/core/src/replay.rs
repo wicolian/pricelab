@@ -140,6 +140,19 @@ impl Replay {
             (true, true) => Mixed,
             _ if missing => Unknown,
             (true, false) if !zero_without_preview => Stripe,
+            // The legacy writer counted every completed native window in stripe_previews.
+            // With one engine-marked draft, any remaining completed windows belong to it.
+            (true, false)
+                if self.done > self.stripe_previews
+                    && self
+                        .results
+                        .iter()
+                        .filter(|m| !is_stripe(&m.priced_by))
+                        .count()
+                        == 1 =>
+            {
+                Mixed
+            }
             (false, true) => Engine,
             (false, false) if self.stripe_previews == 0 => Engine,
             _ => Unknown,

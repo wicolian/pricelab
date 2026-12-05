@@ -989,3 +989,32 @@ async fn review_r5_old_replay_totals_use_their_saved_preview_evidence() {
         }
     }
 }
+
+#[tokio::test]
+async fn review_r5_saved_counters_identify_a_zero_value_engine_window() {
+    let fx = Fx::start(Opts::default()).await;
+    let read = key(&fx, &["read"]).await;
+    save_old_replay(&fx, &[("Mixed", 100, "upcoming_mixed", 0, "")]);
+    let mut saved: Value = fx.b.db.get("replay").unwrap().unwrap();
+    // Both windows completed. The legacy writer counted one as native and one as engine.
+    saved["done"] = json!(2);
+    saved["total"] = json!(2);
+    fx.b.db.put("replay", &saved).unwrap();
+
+    let (status, replay) = fx.get("/v1/replays/latest", Some(&read), None).await;
+    let mcp = rpc(
+        &fx,
+        &read,
+        "tools/call",
+        json!({"name":"replay_results","arguments":{}}),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            replay["drafts"][0]["priced_by"].as_str(),
+            mcp["result"]["structuredContent"]["models"][0]["priced_by"].as_str(),
+        ),
+        (Http::OK, Some("mixed"), Some("mixed"))
+    );
+}
