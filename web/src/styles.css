@@ -1465,3 +1465,8 @@ button.mm-row:active { transform: scale(0.99); }
   .seg.margin-seg { grid-template-columns: repeat(5, 1fr); }
   .seg.margin-seg button { padding: 6px 4px; display: flex; align-items: center; justify-content: center; }
 }
+
+.cost-fix { display: grid; gap: 10px; margin-top: 12px; max-width: 520px; }
+.cost-fix .unit-cost { justify-content: space-between; }
+.cost-fix-name { font-weight: 600; color: var(--ink); margin-right: auto; overflow: hidden; text-overflow: ellipsis; }
+.cost-fix .btn { justify-self: start; }

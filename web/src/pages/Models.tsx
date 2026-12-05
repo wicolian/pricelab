@@ -23,6 +23,53 @@ const NAMES: Record<string, string> = { seat_overage: 'Seat plus overage', credi
 /** the text parts of a model while it streams, or after */
 type ModelText = { id: string; name: string; headline: string; explain: Claim[]; risks: string[] }
 
+/** shown when pricing stopped for lack of AI cost: set it right here, then run again */
+function CostFix({ meters, demo, onSaved, go }: { meters: Record<string, string>; demo?: boolean; onSaved: () => void; go: (to: string) => void }) {
+  const [costs, setCosts] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const ids = Object.keys(meters)
+  const filled = Object.values(costs).some((v) => v !== '' && Number(v) > 0)
+  const save = async () => {
+    setSaving(true)
+    setErr(null)
+    try {
+      const body = Object.fromEntries(Object.entries(costs).filter(([, v]) => v !== '').map(([k, v]) => [k, Number(v)]))
+      await api('/api/unit-costs', { method: 'POST', body })
+      onSaved()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not save the costs.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <div className="cost-fix">
+      <p className="sub">What does one unit of each meter cost you in AI? A rough number is fine; you can change it later.</p>
+      {ids.length === 0 ? (
+        <a className="link" href="/workspace" onClick={(e) => { e.preventDefault(); go('/workspace') }}>
+          Set AI cost on the Connections page
+        </a>
+      ) : (
+        <>
+          {ids.map((id) => (
+            <label className="sub unit-cost" key={id}>
+              <span className="cost-fix-name">{meters[id]}</span>
+              Cents per unit
+              <input type="number" min={0} step={0.1} placeholder="0" disabled={demo} value={costs[id] ?? ''} onChange={(e) => setCosts({ ...costs, [id]: e.target.value })} />
+            </label>
+          ))}
+          {err && <p className="sub bad">{err}</p>}
+          <button className="btn primary small" onClick={save} disabled={demo || saving || !filled}>
+            {saving ? <Spin /> : null}
+            Save cost and draft prices
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+
 function ModelCard({ m, text, rec, meters, i, sources, status, writing }: { m?: PricingModel; text: ModelText; rec: boolean; meters: Record<string, string>; i: number; sources: AiSource[]; status: AiStatus; writing: boolean }) {
   const Icon = ICONS[text.id] ?? Tags
   const claims = text.explain.length || status !== 'done' ? text.explain : (m?.reasoning ?? []).slice(0, 3).map((r) => ({ text: r, sources: [] }))
@@ -413,6 +460,7 @@ export default function Models() {
               </>
             )}
             {run && <AiFoot status={run.status} error={run.error} onStop={stop} onRetry={generate} kept={!!run.partial} />}
+            {run?.status === 'error' && /needs AI cost/.test(run.error ?? '') && <CostFix meters={meters} demo={state?.demo} go={go} onSaved={generate} />}
           </div>
         </div>
         <div className="grid-3" style={{ marginTop: 32 }}>
