@@ -3,11 +3,19 @@
 //! three counts of the same thing, compared like for like (same customer, same meter, same
 //! time bucket, same unit):
 //! - your records: per operation records (AUDR), one record is one unit of the meter whose
-//!   event name is the record's feature. only meters that add events up (`sum`, `count`) qualify
+//!   event name is the record's feature. only meters where one event is one unit qualify:
+//!   `count`, and `sum` when the source says each event carries 1. a source that can not say
+//!   so (Stripe sums a value per event: tokens, minutes, credits) writes [`SUM_VALUE`], which is
+//!   never compared
 //! - the Stripe meter: the daily meter event summaries
 //! - the invoice: the quantity on the invoice line of the meter's usage price
 //!
 //! the bucket is the invoice line's billing period when there is one, else the snapshot month.
+//! records and meter totals are kept per utc day, but a billing period starts at the
+//! subscription's anchor (14:23 utc, say). so a bucket counts two ways: the days wholly inside
+//! the period (the least it can hold) and the days that touch it (the most). a gap is only
+//! found when even the least the records hold is above the most that was billed, and it is
+//! valued at that least. when the two differ, the finding is an estimate that says why.
 //! the gap is reported as an observed discrepancy with all three counts, never as "duplicates".
 //! usage billed above the records is reported too, but never counted as money found.
 
@@ -16,10 +24,14 @@ use super::{
     Settings, Status,
 };
 use crate::engine::{money::fmt_qty, Cents, Qty, Rate};
-use crate::snapshot::Snapshot;
+use crate::snapshot::{Snapshot, DAY};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// the formula of a meter that adds up a value each event carries, which is not one unit per
+/// record: never compared with record counts
+pub const SUM_VALUE: &str = "sum_value";
 
 /// one compared bucket where the counts do not agree
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,13 +55,49 @@ pub struct Out {
     pub status: Status,
 }
 
+/// a count kept per utc day, over a period that may not start or end at midnight: the days
+/// wholly inside it and the days that touch it. the same when the period is whole days
+#[derive(Clone, Copy)]
+struct Span {
+    low: Qty,
+    high: Qty,
+}
+
+impl Span {
+    fn exact(q: Qty) -> Span {
+        Span { low: q, high: q }
+    }
+
+    fn is_exact(self) -> bool {
+        self.low == self.high
+    }
+}
+
+/// adds up day totals over [from, to): days wholly inside, and days that touch it
+fn span_of<I: Iterator<Item = (i64, Qty)>>(days: I, from: i64, to: i64) -> Result<Span, LeverError> {
+    let (mut low, mut high) = (0i64, 0i64);
+    for (d, q) in days {
+        if d < to && d + DAY > from {
+            high = high.checked_add(q.0).ok_or(LeverError::Overflow)?;
+            if d >= from && d + DAY <= to {
+                low = low.checked_add(q.0).ok_or(LeverError::Overflow)?;
+            }
+        }
+    }
+    Ok(Span { low: Qty(low), high: Qty(high) })
+}
+
+fn fmt_span(s: Span) -> String {
+    if s.is_exact() { fmt_qty(s.low) } else { format!("{} to {}", fmt_qty(s.low), fmt_qty(s.high)) }
+}
+
 struct Bucket {
     customer: String,
     meter: String,
     from: i64,
     to: i64,
-    recorded: Option<Qty>,
-    metered: Option<Qty>,
+    recorded: Option<Span>,
+    metered: Option<Span>,
     invoiced: Option<Qty>,
     rate: Option<Rate>,
     invoice: Option<String>,
@@ -66,10 +114,6 @@ fn qty_from_f64(v: f64) -> Qty {
     #[allow(clippy::cast_possible_truncation)]
     let q = (v * 1_000_000.0).round() as i64;
     Qty(q)
-}
-
-fn sum_qty<I: Iterator<Item = Qty>>(mut it: I) -> Result<Qty, LeverError> {
-    it.try_fold(Qty(0), |a, q| a.0.checked_add(q.0).map(Qty).ok_or(LeverError::Overflow))
 }
 
 /// # Errors
@@ -105,13 +149,12 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
         }
     };
 
-    let recorded_between = |customer: &str, meter: &str, from: i64, to: i64| -> Option<Qty> {
+    let recorded_between = |customer: &str, meter: &str, from: i64, to: i64| -> Result<Option<Span>, LeverError> {
         let rows: Vec<&RunRow> = runs.iter().filter(|r| r.customer == customer && r.feature == meter).collect();
         if rows.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let n: i64 = rows.iter().filter(|r| r.day >= from && r.day < to).map(|r| r.runs).sum();
-        Some(Qty::units(n))
+        span_of(rows.iter().map(|r| (r.day, Qty::units(r.runs))), from, to).map(Some)
     };
 
     let mut buckets: Vec<Bucket> = vec![];
@@ -128,8 +171,8 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
             continue;
         }
         let days_of_pair: Vec<_> = facts.meter_days.iter().filter(|d| d.customer == customer && d.meter == meter).collect();
-        let metered = if days_of_pair.is_empty() { None } else { Some(sum_qty(days_of_pair.iter().filter(|d| d.day >= from && d.day < to).map(|d| d.value))?) };
-        let recorded = recorded_between(&customer, &meter, from, to);
+        let metered = if days_of_pair.is_empty() { None } else { Some(span_of(days_of_pair.iter().map(|d| (d.day, d.value)), from, to)?) };
+        let recorded = recorded_between(&customer, &meter, from, to)?;
         buckets.push(Bucket { customer, meter, from, to, recorded, metered, invoiced: Some(qty), rate, invoice: Some(invoice) });
     }
     // 2. records with no invoice line: the snapshot month is the bucket, and the snapshot's
@@ -149,8 +192,8 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
             continue;
         }
         for (wi, w) in snap.windows.iter().enumerate() {
-            let recorded = recorded_between(&customer, &meter, w.start, w.end);
-            let metered = c.months.get(wi).map(|m| qty_from_f64(m.usage.get(&meter).copied().unwrap_or(0.0)));
+            let recorded = recorded_between(&customer, &meter, w.start, w.end)?;
+            let metered = c.months.get(wi).map(|m| Span::exact(qty_from_f64(m.usage.get(&meter).copied().unwrap_or(0.0))));
             buckets.push(Bucket {
                 customer: customer.clone(),
                 meter: meter.clone(),
@@ -168,7 +211,11 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
         notes.push(format!("{unnamed} customer and feature pairs in your records name no Stripe meter, so they were not compared. Set feature to the meter's event name"));
     }
     for m in &skipped_formula {
-        notes.push(format!("Meter {m} does not add events up (sum or count), so one record is not one unit; not compared"));
+        if rules.get(m.as_str()).is_some_and(|r| r.formula == SUM_VALUE) {
+            notes.push(format!("Meter {m} adds up a value each event carries (tokens, minutes or credits), not one unit per operation, so it is a different unit from your records; not compared"));
+        } else {
+            notes.push(format!("Meter {m} does not add events up (sum or count), so one record is not one unit; not compared"));
+        }
     }
 
     let mut findings = vec![];
@@ -179,22 +226,25 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
         // the truth is the records when there are some, else the meter; billed is the invoice
         // when there is a line, else the meter
         let (truth, billed) = match (b.recorded, b.metered, b.invoiced) {
-            (Some(r), _, Some(i)) => (r, i),
+            (Some(r), _, Some(i)) => (r, Span::exact(i)),
             (Some(r), Some(m), None) => (r, m),
-            (None, Some(m), Some(i)) => (m, i),
+            (None, Some(m), Some(i)) => (m, Span::exact(i)),
             _ => continue,
         };
         compared += 1;
-        let tolerance = Qty(((i128::from(truth.0) * i128::from(s.min_gap_bps)) / 10_000).try_into().unwrap_or(i64::MAX).max(1_000_000));
+        let exact = truth.is_exact() && billed.is_exact();
+        let tolerance = Qty(((i128::from(truth.low.0) * i128::from(s.min_gap_bps)) / 10_000).try_into().unwrap_or(i64::MAX).max(1_000_000));
         let Some(month) = window_of(&snap.windows, b.from).or_else(|| (b.from < snap.windows.first().map_or(0, |w| w.start)).then_some(0)) else { continue };
         let name = snap.customers.iter().find(|c| c.id == b.customer).map_or_else(|| b.customer.clone(), |c| c.name.clone());
         let counts = format!(
             "your records {}, Stripe meter {}, invoiced {}",
-            b.recorded.map_or_else(|| "not sent".to_string(), fmt_qty),
-            b.metered.map_or_else(|| "not read".to_string(), fmt_qty),
+            b.recorded.map_or_else(|| "not sent".to_string(), fmt_span),
+            b.metered.map_or_else(|| "not read".to_string(), fmt_span),
             b.invoiced.map_or_else(|| "no invoice line yet".to_string(), fmt_qty)
         );
-        let gap = truth.0 - billed.0;
+        // the least the records can hold above the most that was billed, and the other way round
+        let gap = truth.low.0 - billed.high.0;
+        let over = billed.low.0 - truth.high.0;
         if gap >= tolerance.0 {
             let units = Qty(gap);
             let Some(rate) = b.rate else {
@@ -206,7 +256,7 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
                 continue;
             }
             let closed = b.invoice.is_some();
-            let words = format!(
+            let mut words = format!(
                 "Meter {}, {name}, {} to {}: {counts}. Gap {} units, {} at {} a unit, not billed. This is an observed discrepancy between the counts, not a list of duplicate events.",
                 b.meter,
                 date(b.from),
@@ -215,6 +265,9 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
                 money(cents),
                 crate::engine::money::fmt_rate(rate)
             );
+            if !exact {
+                words.push_str(" The period does not start and end at midnight UTC and the counts are kept per day, so the first and last partial days are left out: the gap is at least this, an estimate.");
+            }
             findings.push(Finding {
                 id: finding_id(lever, &b.customer, &snap.windows, month, &format!("{}:{}", b.meter, b.from)),
                 lever,
@@ -223,7 +276,7 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
                 month,
                 month_label: label(&snap.windows, month),
                 found_cents: cents,
-                basis: if b.recorded.is_some() && closed { Basis::Confirmed } else { Basis::Estimate },
+                basis: if b.recorded.is_some() && closed && exact { Basis::Confirmed } else { Basis::Estimate },
                 explanation: words,
                 action: if closed {
                     Action {
@@ -244,8 +297,9 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
                     "meter": b.meter,
                     "from": b.from,
                     "to": b.to,
-                    "recorded": b.recorded.map(fmt_qty),
-                    "metered": b.metered.map(fmt_qty),
+                    "recorded": b.recorded.map(fmt_span),
+                    "metered": b.metered.map(fmt_span),
+                    "whole_days": exact,
                     "invoiced": b.invoiced.map(fmt_qty),
                     "gap_units": fmt_qty(units),
                     "rate": crate::engine::money::fmt_rate(rate),
@@ -253,8 +307,8 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
                     "days": days(b.to - b.from),
                 }),
             });
-        } else if -gap >= tolerance.0 {
-            let units = Qty(-gap);
+        } else if over >= tolerance.0 {
+            let units = Qty(over);
             let cents = b.rate.map(|r| units_cost(units, r)).transpose()?;
             over_billed.push(Discrepancy {
                 customer: b.customer,
@@ -262,8 +316,8 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
                 month,
                 from: b.from,
                 to: b.to,
-                recorded: b.recorded,
-                metered: b.metered,
+                recorded: b.recorded.map(|r| r.low),
+                metered: b.metered.map(|m| m.low),
                 invoiced: b.invoiced,
                 units,
                 cents,
@@ -281,6 +335,16 @@ pub fn detect(snap: &Snapshot, facts: &Facts, runs: &[RunRow], s: &Settings) -> 
             lever,
             "Your records and Stripe's usage name no meter in common, so nothing could be compared",
             "Send AUDR records whose feature is the Stripe meter's event name, on a meter that adds events up",
+        );
+        st.notes = notes;
+        return Ok(Out { findings, over_billed, status: st });
+    }
+    if findings.is_empty() && unpriced > 0 {
+        // gaps were seen but none could be valued: never show that as $0 checked
+        let mut st = Status::no_data(
+            lever,
+            format!("{unpriced} gaps between your records and Stripe were found, but their meters have no flat per unit price, so pricelab can not put a dollar value on them"),
+            "Give the meter a flat per unit price on the customer's plan, or check the gaps with the counts in the notes",
         );
         st.notes = notes;
         return Ok(Out { findings, over_billed, status: st });
