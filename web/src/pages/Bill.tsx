@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { ExternalLink, Receipt } from 'lucide-react'
 import { api, type Bill as BillT } from '../api'
 import { useApp } from '../App'
-import { day, DemoLock, ErrorBox, Fold, Skeleton, Spin, SubNav, usd, useLoad } from '../ui'
+import { markSeen, PAID_SEEN } from '../Start'
+import { day, ErrorBox, Fold, Skeleton, Spin, SubNav, usd, useLoad } from '../ui'
 
 /** an amount in the invoice's own currency */
 export const money = (cents: number, currency = 'usd') =>
@@ -10,7 +11,7 @@ export const money = (cents: number, currency = 'usd') =>
 
 /** pricelab's own bill: a share of the account's stripe revenue, with a floor and a cap, billed by a stripe meter */
 export default function Bill() {
-  const { toast, state, connect, go } = useApp()
+  const { toast, state, go } = useApp()
   const { data, setData, error, loading, reload } = useLoad(() => api<BillT>('/api/bill'), [state?.account?.id])
   const [busy, setBusy] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -141,7 +142,7 @@ export default function Bill() {
           <div className="card pad">
             <h3 style={{ margin: 0, font: '600 19px/1.3 var(--display)' }}>
               Payment{' '}
-              <span className={'tag ' + (lastPaid ? 'gain' : b.state?.has_card ? 'blue' : '')}>{lastPaid ? 'Paid' : b.state?.has_card ? 'Active' : 'Not started'}</span>
+              {!b.demo && <span className={'tag ' + (lastPaid ? 'gain' : b.state?.has_card ? 'blue' : '')}>{lastPaid ? 'Paid' : b.state?.has_card ? 'Active' : 'Not started'}</span>}
             </h3>
             {b.state?.has_card ? (
               <>
@@ -170,7 +171,7 @@ export default function Bill() {
                     : 'Start the plan with Stripe Checkout. In a sandbox, pay with the test card 4242 4242 4242 4242.'}
                 </p>
                 {b.demo ? (
-                  <DemoLock what="start the plan and pay with a test card" onConnect={connect} />
+                  <DemoPay />
                 ) : (
                   <button className="btn primary" disabled={!!busy} onClick={() => act('setup', '/api/bill/setup')}>
                     {busy === 'setup' ? <Spin /> : null}
@@ -299,5 +300,106 @@ export default function Bill() {
         </div>
       </div>
     </>
+  )
+}
+
+type Visit = { status: string; paid_at: number | null; invoice: string | null; amount: number; currency: string; via: string | null; events: number; invoice_url: string | null; has_webhook: boolean }
+const VISIT = 'pricelab-demo-visit'
+
+/** the demo's one writable step: start the plan in stripe checkout and pay with the test card.
+ * each visit gets its own checkout, so one visitor paying never shows "Paid" to the next */
+function DemoPay() {
+  const params = new URLSearchParams(location.search)
+  const [visit] = useState<string | null>(() => {
+    const v = params.get('visit')
+    if (v) {
+      try { localStorage.setItem(VISIT, v) } catch { /* private mode */ }
+      return v
+    }
+    try { return localStorage.getItem(VISIT) } catch { return null }
+  })
+  const [session] = useState(() => params.get('paid'))
+  const [v, setV] = useState<Visit | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [waited, setWaited] = useState(0)
+
+  // poll while back from checkout and not paid yet: the webhook flips it, usually in 2 to 5 seconds
+  useEffect(() => {
+    if (!visit) return
+    let stop = false
+    let n = 0
+    const tick = async () => {
+      const q = session ? `?session=${encodeURIComponent(session)}` : ''
+      const r = await api<Visit>(`/api/bill/demo/${visit}${q}`).catch(() => null)
+      if (stop) return
+      if (r) setV(r)
+      n += 1
+      setWaited(n)
+      if (session && r && r.status !== 'paid' && n < 40) setTimeout(tick, 1000)
+    }
+    tick()
+    return () => {
+      stop = true
+    }
+  }, [visit, session])
+
+  const start = async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      const r = await api<{ visit: string; url: string }>('/api/bill/demo', { method: 'POST' })
+      try { localStorage.setItem(VISIT, r.visit) } catch { /* private mode */ }
+      location.href = r.url
+    } catch (e) {
+      setErr((e as Error).message)
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (v?.status === 'paid') markSeen(PAID_SEEN)
+  }, [v?.status])
+
+  if (v?.status === 'paid')
+    return (
+      <div className="demo-paid" role="status">
+        <p style={{ margin: 0, font: '600 17px/1.4 var(--display)' }}>
+          <span className="tag gain">Paid</span> {money(v.amount, v.currency)} for the first month
+        </p>
+        <p className="muted" style={{ margin: '8px 0 12px' }}>
+          {v.via === 'webhook'
+            ? `Stripe sent the signed ${v.events > 1 ? `webhook (${v.events} events, counted once)` : 'webhook'}, and pricelab read the payment back before marking it paid.`
+            : 'pricelab read the finished checkout back from Stripe. The webhook had not arrived yet.'}
+        </p>
+        <div className="chips">
+          {v.invoice_url && (
+            <a className="btn plain" href={v.invoice_url} target="_blank" rel="noreferrer">
+              Invoice in Stripe <ExternalLink size={13} />
+            </a>
+          )}
+          <button className="btn plain" onClick={() => { try { localStorage.removeItem(VISIT) } catch { /* */ } location.href = '/bill' }}>
+            Pay again as someone new
+          </button>
+        </div>
+      </div>
+    )
+  if (session && v && v.status !== 'paid')
+    return (
+      <div className="demo-wait" role="status" aria-live="polite">
+        <Spin /> Waiting for Stripe to confirm the payment{waited > 6 ? '. Still waiting, checking with Stripe directly' : ''}.
+      </div>
+    )
+  return (
+    <div>
+      {err && <p className="err-line" style={{ margin: '0 0 12px', color: 'var(--loss, #c0392b)' }}>{err}</p>}
+      <button className="btn primary" disabled={busy} onClick={start}>
+        {busy ? <Spin /> : null}
+        Start the plan and pay $9 with a test card
+      </button>
+      <p className="sub" style={{ margin: '10px 0 0' }}>
+        Test mode only. Card 4242 4242 4242 4242, any future date, any CVC. Only this step writes on the demo; the rest stays view only.
+      </p>
+    </div>
   )
 }

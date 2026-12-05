@@ -38,10 +38,17 @@ pub fn rules() -> Value {
 pub struct Block {
     pub rule: String,
     pub detail: String,
+    /// the stripe object behind an account rule (dispute, invoice, subscription id)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact: Option<String>,
 }
 
 fn block(rule: &str, detail: String) -> Option<Block> {
-    Some(Block { rule: rule.into(), detail })
+    Some(Block { rule: rule.into(), detail, fact: None })
+}
+
+fn block_on(rule: &str, detail: String, fact: String) -> Option<Block> {
+    Some(Block { rule: rule.into(), detail, fact: Some(fact).filter(|f| !f.is_empty()) })
 }
 
 fn dollars(c: i64) -> String {
@@ -80,18 +87,18 @@ pub async fn account_rules(st: &Stripe, customer: &str, subscription: Option<&st
         let d = &c["dispute"];
         if let Some(status) = d["status"].as_str() {
             if matches!(status, "needs_response" | "under_review" | "warning_needs_response" | "warning_under_review") {
-                return Ok(block("dispute", format!("Dispute {} for {} is {}", s(&d["id"]), dollars(i(&d["amount"])), status.replace('_', " "))));
+                return Ok(block_on("dispute", format!("Dispute {} for {} is {}", s(&d["id"]), dollars(i(&d["amount"])), status.replace('_', " ")), s(&d["id"])));
             }
         }
     }
     let open = st.get("/v1/invoices", &Form::new().set("customer", customer).set("status", "open").set("limit", 5)).await?;
     if let Some(inv) = open["data"].as_array().and_then(|a| a.first()) {
-        return Ok(block("unpaid", format!("Invoice {} for {} is not paid", inv["number"].as_str().unwrap_or(&s(&inv["id"])), dollars(i(&inv["amount_remaining"])))));
+        return Ok(block_on("unpaid", format!("Invoice {} for {} is not paid", inv["number"].as_str().unwrap_or(&s(&inv["id"])), dollars(i(&inv["amount_remaining"]))), s(&inv["id"])));
     }
     if let Some(sub) = subscription {
         let v = st.get(&format!("/v1/subscriptions/{sub}"), &Form::new()).await?;
         if let Some(status @ ("past_due" | "unpaid")) = v["status"].as_str() {
-            return Ok(block("unpaid", format!("Subscription is {}", status.replace('_', " "))));
+            return Ok(block_on("unpaid", format!("Subscription is {}", status.replace('_', " ")), sub.to_string()));
         }
     }
     Ok(None)
@@ -120,6 +127,9 @@ pub struct Entry {
     pub model: String,
     /// "switch" when a real switch skipped them, "try" when someone tried one by hand
     pub source: String,
+    /// the stripe object behind the block, when the rule read one
+    #[serde(default)]
+    pub fact: Option<String>,
 }
 
 pub fn log(db: &Db, entries: Vec<Entry>) -> Result<()> {

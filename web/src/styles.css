@@ -1297,18 +1297,18 @@ body:has(.cinv) { background: var(--canvas); }
 .start-bar { height: 3px; margin: 8px 0 4px; border-radius: 3px; background: var(--hairline-2); overflow: hidden; }
 .start-bar > div { height: 100%; background: var(--gain); border-radius: 3px; transition: width var(--std) var(--ease-out); }
 .start-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
-.start-list button { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 5px 4px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font: 13px/1.35 var(--sans); text-align: left; cursor: pointer; }
-.start-list button:hover { background: var(--hairline-2); color: var(--ink); }
+.start-list > li > button { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 5px 4px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font: 13px/1.35 var(--sans); text-align: left; cursor: pointer; }
+.start-list > li > button:hover { background: var(--hairline-2); color: var(--ink); }
 .start-dot { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-top: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--hairline); font: 600 10px var(--sans); color: var(--ink-3); }
-.start-list li.done button { color: var(--ink-3); }
+.start-list li.done > button { color: var(--ink-3); }
 .start-list li.done .start-dot { background: var(--gain); box-shadow: none; color: var(--sheet); }
-.start-list li.next button { color: var(--ink); font-weight: 600; }
+.start-list li.next > button { color: var(--ink); font-weight: 600; }
 .start-list li.next .start-dot { box-shadow: inset 0 0 0 1.5px var(--blue); color: var(--blue); }
 @media (min-width: 1024px) {
   .side.rail .side-start, .side.rail .side-search kbd { display: none; }
 }
 @media (max-width: 760px) {
-  .start-list button { min-height: 44px; align-items: center; }
+  .start-list > li > button { min-height: 44px; align-items: center; }
   .start-x { width: 44px; height: 44px; }
   .side-search kbd { display: none; }
 }
@@ -1331,3 +1331,53 @@ body:has(.cinv) { background: var(--canvas); }
   .palette-scrim { padding: 12px; padding-top: 10vh; }
   .palette-item { min-height: 44px; }
 }
+
+/* start here: the full path on the home page, the step line on each step page */
+.start-home-wrap { max-width: 1240px; margin: 0 auto; padding: 20px 32px 0; }
+.start.start-home { margin: 0; padding: 16px 16px 14px; }
+.start-home .start-t { font: 600 15px var(--sans); }
+.start-home .start-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 2px 12px; }
+.start-home .start-list > li.open { grid-column: 1 / -1; }
+.start-go { margin-top: 12px; }
+.next-step { max-width: 1240px; margin: 0 auto; padding: 14px 32px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--ink-3); }
+.next-step-at { font-weight: 600; color: var(--ink-2); }
+.next-step .btn { margin-left: auto; }
+.next-step-hint { margin-left: auto; }
+.ways { margin: 6px 0 8px 26px; padding: 12px 14px; border-radius: 10px; background: var(--paper, transparent); box-shadow: inset 0 0 0 1px var(--hairline); font-size: 13px; line-height: 1.45; color: var(--ink-2); }
+.ways-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.ways-list > li { display: flex; gap: 10px; align-items: flex-start; }
+.ways-n { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--hairline); font: 600 11px var(--sans); color: var(--ink-3); }
+.ways-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.ways-sub { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; color: var(--ink-3); }
+.ways-sub li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ways-sub .link { padding: 0; border: 0; background: none; color: var(--blue); font: inherit; cursor: pointer; text-decoration: underline; }
+.ways-cli { margin: 12px 0 0; color: var(--ink-3); }
+.ways code, .ways-cli code { font: 12px var(--mono, ui-monospace, monospace); padding: 1px 5px; border-radius: 5px; background: var(--hairline-2); color: var(--ink); overflow-wrap: anywhere; }
+.ways-demo { margin-top: 12px; }
+.demo-paid, .demo-wait { padding: 14px 16px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--hairline); }
+.demo-wait { display: flex; gap: 10px; align-items: center; }
+@media (max-width: 760px) {
+  .start-home-wrap { padding: 14px 16px 0; }
+  .next-step { padding: 12px 16px 0; }
+  .ways { margin-left: 0; }
+}
+
+/* replay's three headline figures: they wrap to a new row before they can touch,
+   also when the Under the hood panel narrows the page */
+.replay-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 28px 40px; }
+.replay-figs > * { min-width: 0; }
+.replay-figs .big-delta { flex-wrap: wrap; row-gap: 4px; font-size: clamp(34px, 3.4vw, 48px); }
+.meta .where { margin-left: 8px; white-space: nowrap; }
+.meta .where::before { content: '·'; margin-right: 8px; color: var(--ink-4); }
+
+/* switch: why the server refused, the trust card */
+.why-card { margin-bottom: 20px; box-shadow: inset 0 0 0 1px var(--hairline), inset 3px 0 0 var(--loss, #c0392b); }
+.why-h { display: flex; align-items: center; gap: 10px; color: var(--ink); }
+.why-h h3 { margin: 0; font: 600 18px/1.3 var(--display); }
+.why-dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 14px 0 0; font-size: 14px; }
+.why-dl dt { color: var(--ink-3); }
+.why-dl dd { margin: 0; color: var(--ink-2); min-width: 0; overflow-wrap: anywhere; }
+.why-dl code { font: 12px var(--mono, ui-monospace, monospace); padding: 1px 5px; border-radius: 5px; background: var(--hairline-2); color: var(--ink); }
+.why-lock { margin: 14px 0 14px; font-size: 13px; color: var(--ink-3); }
+@media (max-width: 760px) { .why-dl { grid-template-columns: 1fr; gap: 2px; } .why-dl dd { margin-bottom: 8px; } }
+@media (max-width: 760px) { .meta .where { display: block; margin-left: 0; } .meta .where::before { content: none; } }
