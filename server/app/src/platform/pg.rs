@@ -48,6 +48,10 @@ impl TenantId {
         if id.is_empty() || id.len() > 128 {
             bail!("a tenant id is 1 to 128 characters");
         }
+        // a workspace id, `default`, `_server`, or `*` (global flags): never a path or a quote
+        if id != crate::platform::flags::GLOBAL_KEY && !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            bail!("a tenant id is letters, digits, - and _ only");
+        }
         Ok(Self(id.to_string()))
     }
     pub fn as_str(&self) -> &str {
@@ -440,5 +444,21 @@ impl PgGov {
         let e = append_in(&mut tx, ev, at).await?;
         tx.commit().await?;
         Ok(e)
+    }
+}
+
+#[cfg(test)]
+mod tenant_id_tests {
+    use super::TenantId;
+
+    /// a tenant id that came from a cookie or a header is never a path, a quote or a pattern
+    #[test]
+    fn a_tenant_id_is_a_plain_id() {
+        for ok in ["default", "_server", "*", "t_0a1b", "6f1c2d3e-0000-4000-8000-123456789abc"] {
+            assert!(TenantId::new(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "../../etc/passwd", "a/b", "a'b", "a b", "%", "**", "ws\\x", &"a".repeat(129)] {
+            assert!(TenantId::new(bad).is_err(), "{bad}");
+        }
     }
 }
