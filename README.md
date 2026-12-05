@@ -148,10 +148,10 @@ Or set a cost per unit for each meter on the **Connections** page.
 
 ## Pricing harness
 
-`harness/ts` (`@pricelab/harness`, not published yet) wraps each AI call in your app. It tags the Stripe customer, keeps a run id and a span id per call, and sends one AUDR record per call to `/api/audr`, batched in the background. It can also ask pricelab first (`check: true`): a customer who already costs more than they pay can be moved to a cheaper model or capped, if your workspace turns that rule on. Sending and checking fail open: if pricelab is slow (150 ms) or down, the call goes ahead and records are dropped with a warning.
+`harness/ts` (`@pricelab/sdk`, not published yet) wraps each AI call in your app. It tags the Stripe customer, keeps a run id and a span id per call, and sends one AUDR record per call to `/api/audr`, batched in the background. It can also ask pricelab first (`check: true`): a customer who already costs more than they pay can be moved to a cheaper model or capped, if your workspace turns that rule on. Sending and checking fail open: if pricelab is slow (150 ms) or down, the call goes ahead and records are dropped with a warning.
 
 ```ts
-import { createHarness } from '@pricelab/harness'
+import { createHarness } from '@pricelab/sdk'
 const pricelab = createHarness({ url: process.env.PRICELAB_URL!, token: process.env.PRICELAB_INGEST_TOKEN, check: true })
 
 const run = pricelab.run(customer.stripeId, { feature: 'agent_run' })

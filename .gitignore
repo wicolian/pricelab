@@ -11,5 +11,11 @@ web/dist/
 *.log
 deploy/node_modules/
 deploy/.wrangler/
-harness/ts/node_modules/
-harness/ts/dist/
+sdk/typescript/node_modules/
+sdk/typescript/dist/
+sdk/python/.venv/
+sdk/python/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/

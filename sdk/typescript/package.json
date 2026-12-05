@@ -1,0 +1,42 @@
+{
+  "name": "pricelab",
+  "version": "0.1.0",
+  "description": "Report what each AI call costs per Stripe customer to pricelab, and ask before a call runs. Wraps the OpenAI and Anthropic clients and the Vercel AI SDK. Fails open.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "LICENSE-APACHE", "README.md"],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wicolian/pricelab.git",
+    "directory": "sdk/typescript"
+  },
+  "homepage": "https://pricelab.kelashik.workers.dev",
+  "keywords": ["pricelab", "stripe", "pricing", "usage-based-billing", "ai", "llm", "cost", "margin", "audr", "openai", "anthropic", "vercel-ai-sdk"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test --test-concurrency=2 test/*.test.ts",
+    "prepack": "pnpm build",
+    "prepublishOnly": "pnpm test"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "@types/node": "^22.0.0",
+    "ai": "^7.1.1",
+    "openai": "^7.71.0",
+    "typescript": "^5.9.0"
+  }
+}

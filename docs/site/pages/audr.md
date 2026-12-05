@@ -10,11 +10,11 @@ Margin needs two numbers per customer: what Stripe billed them, and what their A
 
 ## Send records from TypeScript
 
-The harness in `harness/ts` (package `@pricelab/harness`, not published yet) wraps your calls, builds the records, batches them and sends them to `POST /api/audr`. It fails open: if pricelab is slow or down, your calls still run and the records are dropped with a warning. A wrapped `@pricelab/sdk` is <span class="soon">coming</span>; the record format stays the same.
+The TypeScript SDK in `sdk/typescript` (package `@pricelab/sdk`, pending publication) wraps your calls, builds the records, batches them and sends them to `POST /api/audr`. If pricelab is slow or down, your calls still run and dropped records produce a warning.
 
 ```ts run=local expect="stored 1 record, guard said"
 // run from the repo root: node sample.ts (Node 22.18 or newer runs TypeScript as is)
-import { createHarness } from './harness/ts/src/index.ts'
+import { createHarness } from './sdk/typescript/src/index.ts'
 
 const url = process.env.PRICELAB_URL!
 const key = process.env.PRICELAB_API_KEY!
