@@ -84,6 +84,7 @@ A charge puts a unit and a shape together. It can also have:
 - **Quantities** are integer millionths of a unit. In JSON they are strings, for example `"500.823"`. JSON numbers are also read.
 - **Exact amounts:** a line's amount is first worked out with no loss (an i128 at a trillionth of a cent). It is then rounded **once per invoice line** with the contract's `rounding`: `half_up` (the default, half away from zero), `half_even`, `up` or `down`.
 - **Discounts** come off the exact line amount, not the rate. 15% off $0.15 per 1M tokens on 1,000,000,000 tokens is $127.50. A rounded discounted rate shows only in the words.
+- **Stacked discounts** stay exact however many there are: each is kept as a reduced fraction, the line is multiplied out in a whole number with no size limit, and rounded once. Seven 0.01% discounts on a one-cent line bill 1 cent. `Error::Overflow` only when the rounded line does not fit in 64 bits of cents.
 - **Bad input is an error, never a panic or a wrong bill:** negative rates, amounts, caps and usage are refused (`Error::Invalid`). A sum or a quantity too large for 64 bits is `Error::Overflow`. Nothing is cut to the largest number.
 
 ## how a contract is billed
@@ -98,6 +99,7 @@ A charge puts a unit and a shape together. It can also have:
    2. Then credits, oldest grant first.
    3. Then the price.
    - Tiers count every unit billed in the whole period, across its splits.
+   - **Gauges** bill one count per period at one price. A `last` gauge bills its final count at the price in effect at the period end. A `max` gauge bills its peak at the price of the split where the peak was reached (the earliest split if tied). The allowance and credits come off that one count, so a gauge that falls never bills a line below zero. The rule is meant to match how Stripe bills a metered price that changes mid-period, so replay and Stripe agree. It is not yet checked in a Stripe sandbox.
 5. **Caps** add a negative line. A **minimum** adds a top-up line when the period's spend is under it.
 6. **Commit true-up:** at a contract-year end, the shortfall is billed. When the term ends mid-year, the commit is prorated by days.
 7. **Fixed fees in advance:** the invoice on a period's first day has that period's fixed fees and the previous period's usage. The last period's usage is billed on the day that period ends, also when the contract runs on past `to`. If it bills nothing, there is no invoice for it yet.
@@ -155,7 +157,7 @@ The ontology has a `pricing` book: `units`, `plans` (price books) and `contracts
 
 ## the fixtures
 
-`pricelab_pricing::fixtures` has six contracts. The customers are made up. Each one is billed to the cent in `server/pricing/tests/fixtures.rs` and kept line by line in `server/pricing/tests/golden/`.
+`pricelab_pricing::fixtures` has seven contracts. The customers are made up. Each one is billed to the cent in `server/pricing/tests/fixtures.rs` and kept line by line in `server/pricing/tests/golden/`.
 
 | fixture | the deal | checked to the cent |
 |---|---|---|
@@ -165,6 +167,7 @@ The ontology has a `pricing` book: `units`, `plans` (price books) and `contracts
 | 3 volume | 0 to 10,000 calls at $0.010, to 100,000 at $0.008, past that $0.006 | at the edge $100.00; one past it $80.01; 250,000 = $1,500.00; with a $1,000 cap; with a $150 monthly minimum (top-ups of $50.00 and $69.99, $75.00 for a half month) |
 | 4 prepaid credits | 1,000 credits a month for $100, one month rollover, 1,500 most held, $0.12 past them | rollover used first; 400 over = $48.00; 500 forfeited at the cap; 800 expired |
 | 5 ramped commit | $0.05 a job, $12,000 then $18,000 a year committed, $0.045 from year 2 | $3,000 true-up in year 1; $720 in year 2; a term that ends mid-year prorates the commit by days ($1,292.47) |
+| 6 gauges | running agents billed two ways on one meter: the month-end count (`last`, 5 included) and the peak (`max`), $2.00 an agent, $3.00 from 16 January to 16 February | January rises 4 to 9: $12.00 (4 past the allowance at the month-end $3.00) and $27.00 (peak 9 at $3.00); February falls 12 to 6: $2.00 (1 at the month-end $2.00, no negative line) and $36.00 (peak 12 reached at $3.00) |
 
 To change a golden file after an intended change, run the command below and review the diff:
 
@@ -178,5 +181,6 @@ Property tests (`tests/props.rs`, proptest) check these rules for random input:
 - Graduated tiers never bill less for more.
 - Volume tiers bill every unit at one rate.
 - A discount never raises a bill.
+- Any stack of up to 10 discounts on any line up to $10M is the exact amount rounded once, half up (checked against a decimal-digit reference).
 - An allowance takes exactly its units off the top.
 - Rates and quantities survive JSON.

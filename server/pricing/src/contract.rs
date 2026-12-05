@@ -309,7 +309,7 @@ impl Contract {
                 && ch.as_deref().is_none_or(|x| x == charge)
             {
                 shown = shown.less_bps(*bps);
-                keep = keep.less_bps(*bps)?;
+                keep = keep.less_bps(*bps);
             }
         }
         Ok(Quote {
