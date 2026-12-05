@@ -147,8 +147,8 @@ export default function Workspace() {
                 <div className="conn">
                   <Logo kind="ai" />
                   <div>
-                    <h4>OpenAI</h4>
-                    <p>Tunes three pricing models inside guard rails and explains each one.</p>
+                    <h4>OpenAI: writes pricing ideas</h4>
+                    <p>Drafts and explains three pricing models. It does not tell pricelab what AI costs you: set that under AI cost per unit below.</p>
                   </div>
                   <span className={'status' + (data.llm ? ' on' : '')}>{data.llm ? data.llm.model : 'Drafts without AI'}</span>
                 </div>
