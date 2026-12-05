@@ -50,6 +50,27 @@ pub struct ModelResult {
     /// default) or pricelab's engine, for shapes Stripe has no native object for
     #[serde(default, skip_serializing_if = "is_stripe")]
     pub priced_by: crate::engine::PricedBy,
+    /// True if the model total includes both an engine result and a Stripe preview.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mixed_pricing: bool,
+}
+
+impl ModelResult {
+    pub fn pricing_source(&self) -> &'static str {
+        match (self.priced_by, self.mixed_pricing) {
+            (crate::engine::PricedBy::Stripe, _) => "stripe",
+            (_, true) => "mixed",
+            _ => "pricelab",
+        }
+    }
+
+    pub fn engine_pricing_words(&self) -> Option<&'static str> {
+        match self.pricing_source() {
+            "mixed" => Some("includes rows priced by pricelab and Stripe invoice previews"),
+            "pricelab" => Some("priced by pricelab, not by Stripe"),
+            _ => None,
+        }
+    }
 }
 
 fn is_stripe(p: &crate::engine::PricedBy) -> bool {
@@ -143,6 +164,7 @@ pub fn summarise(
         biggest_rise: biggest,
         revenue_by_window: by_w,
         priced_by: crate::engine::PricedBy::Stripe,
+        mixed_pricing: false,
     }
 }
 

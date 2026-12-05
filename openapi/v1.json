@@ -2,13 +2,111 @@
   "openapi": "3.1.0",
   "info": {
     "title": "pricelab api",
-    "description": "See which customers cost more in AI than they pay, decide on new prices with Stripe-priced replays, and act with a confirmation step. Errors are {\"error\": {\"code\", \"message\"}}. Writes take an Idempotency-Key. Lists take limit and cursor.",
+    "description": "See margin and money levers, compare prices using the pricing engine or Stripe invoice previews, and switch with a confirmation step. Errors are {\"error\": {\"code\", \"message\"}}. Writes take an Idempotency-Key. Paginated lists take limit and cursor.",
     "license": {
       "name": "pricelab License 1.0"
     },
     "version": "1.0.0"
   },
   "paths": {
+    "/v1/contracts": {
+      "get": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "List approved contracts in this workspace. Requires the `what_if` flag.",
+        "operationId": "contracts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractList"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "ontology:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "Validate a contract and return its engine-priced invoice lines through a cutoff date.",
+        "operationId": "calculate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "ontology:read"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/coverage": {
       "get": {
         "tags": [
@@ -479,6 +577,51 @@
         ]
       }
     },
+    "/v1/levers": {
+      "get": {
+        "tags": [
+          "see"
+        ],
+        "summary": "Read money found and recovered. Requires `money_levers` and a finance, admin or owner role.",
+        "operationId": "get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeversOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/margin": {
       "get": {
         "tags": [
@@ -657,12 +800,265 @@
         ]
       }
     },
+    "/v1/paid-requests": {
+      "post": {
+        "tags": [
+          "act"
+        ],
+        "summary": "Record one simulated receipt for a quote. Requires `agent_quote` and sandbox mode.",
+        "operationId": "paid",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Required. Same key and body return the same receipt",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaidIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paid"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "quote:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/quotes": {
+      "post": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "Issue a five-minute sandbox quote and simulated 402 challenge values. Requires `agent_quote`.",
+        "operationId": "quote",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Same key and body return the same quote and expiry",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Quote"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "quote:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/replay": {
+      "post": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "Replay up to 100 contract periods through the pricing engine.",
+        "operationId": "contract_replay",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplayIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "ontology:read"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/replays": {
       "post": {
         "tags": [
           "decide"
         ],
-        "summary": "replay the last 90 days under each draft with Stripe invoice previews (runs in the background; poll GET /v1/replays/{id})",
+        "summary": "Replay the last 90 days under each draft and show its pricing source. Poll GET /v1/replays/{id} for results.",
         "operationId": "start_replay",
         "parameters": [
           {
@@ -1404,10 +1800,99 @@
           }
         ]
       }
+    },
+    "/v1/whatif": {
+      "post": {
+        "tags": [
+          "decide"
+        ],
+        "summary": "Compare two contracts on the same recorded usage and cost.",
+        "operationId": "what_if",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatIfIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatIfOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "ontology:read"
+            ]
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "AgentRevenue": {
+        "type": "object",
+        "required": [
+          "paid_requests",
+          "simulated_revenue_cents",
+          "expected_cost_micros",
+          "expected_gross_margin_pct"
+        ],
+        "properties": {
+          "paid_requests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "simulated_revenue_cents": {
+            "type": "integer"
+          },
+          "expected_cost_micros": {
+            "type": "integer"
+          },
+          "expected_gross_margin_pct": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "Code": {
         "type": "string",
         "description": "every error code a /v1 route can answer with. new codes are added here, never invented in a handler",
@@ -1435,6 +1920,8 @@
           "confirmation_mismatch",
           "confirmation_expired",
           "stale_proposal",
+          "mapped_shape_needs_push",
+          "quote_expired",
           "second_approver_needed",
           "needs_write",
           "needs_card",
@@ -1456,6 +1943,78 @@
             "description": "the confirmation_id the proposal returned"
           }
         }
+      },
+      "ContractIn": {
+        "type": "object",
+        "required": [
+          "contract",
+          "period"
+        ],
+        "properties": {
+          "contract": {
+            "$ref": "#/components/schemas/ContractRef"
+          },
+          "period": {
+            "$ref": "#/components/schemas/Period"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContractList": {
+        "type": "object",
+        "required": [
+          "contracts"
+        ],
+        "properties": {
+          "contracts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "ContractOut": {
+        "type": "object",
+        "required": [
+          "priced_by",
+          "priced_by_words",
+          "stripe_native",
+          "stripe_mapping",
+          "statement"
+        ],
+        "properties": {
+          "priced_by": {
+            "type": "string"
+          },
+          "priced_by_words": {
+            "type": "string"
+          },
+          "stripe_native": {
+            "type": "boolean"
+          },
+          "stripe_mapping": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "statement": {
+            "type": "object"
+          }
+        }
+      },
+      "ContractRef": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Inline pricing engine contract"
+          },
+          {
+            "type": "string",
+            "description": "Approved contract ID in this workspace"
+          }
+        ]
       },
       "CoverageOut": {
         "type": "object",
@@ -2168,6 +2727,59 @@
           }
         }
       },
+      "LeversOut": {
+        "type": "object",
+        "required": [
+          "flag",
+          "money_found",
+          "levers",
+          "findings",
+          "over_billed",
+          "target_margin_pct",
+          "run_at",
+          "synced_at",
+          "stripe_calls"
+        ],
+        "properties": {
+          "flag": {
+            "type": "string"
+          },
+          "money_found": {
+            "$ref": "#/components/schemas/MoneyFound"
+          },
+          "levers": {
+            "type": "array",
+            "items": {},
+            "description": "Each check's status, reason and found/recovered totals."
+          },
+          "findings": {
+            "type": "array",
+            "items": {},
+            "description": "Customer findings with basis, explanation, next action and counted/recovered amounts."
+          },
+          "over_billed": {
+            "type": "array",
+            "items": {}
+          },
+          "target_margin_pct": {
+            "type": "number",
+            "format": "double"
+          },
+          "run_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "synced_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "stripe_calls": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "MarginOut": {
         "type": "object",
         "required": [
@@ -2216,6 +2828,17 @@
               {
                 "$ref": "#/components/schemas/WorstCustomer",
                 "description": "the customer who loses the most; null when nobody loses money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent_requests": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentRevenue",
+                "description": "Simulated agent receipts and estimated costs for the trailing 90 days."
               },
               {
                 "type": "null"
@@ -2343,7 +2966,58 @@
           },
           "priced_by": {
             "type": "string",
-            "description": "who priced this row: \"stripe\" (invoice previews)"
+            "description": "Source of the total: Stripe invoice previews, pricelab calculations, or both."
+          },
+          "priced_by_words": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MoneyFound": {
+        "type": "object",
+        "required": [
+          "headline",
+          "months",
+          "recovered_cents",
+          "confirmed_monthly_cents",
+          "estimate_monthly_cents"
+        ],
+        "properties": {
+          "headline": {
+            "type": "string"
+          },
+          "monthly_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "trailing_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "months": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recovered_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "confirmed_monthly_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "estimate_monthly_cents": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -2399,6 +3073,82 @@
           }
         }
       },
+      "Paid": {
+        "type": "object",
+        "required": [
+          "quote_id",
+          "payment_reference",
+          "recorded_at",
+          "mode",
+          "price"
+        ],
+        "properties": {
+          "quote_id": {
+            "type": "string"
+          },
+          "payment_reference": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Price"
+          }
+        }
+      },
+      "PaidIn": {
+        "type": "object",
+        "required": [
+          "quote_id",
+          "payment_reference",
+          "amount_cents",
+          "currency"
+        ],
+        "properties": {
+          "quote_id": {
+            "type": "string"
+          },
+          "payment_reference": {
+            "type": "string",
+            "description": "A unique caller-reported test receipt reference starting with test_."
+          },
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Period": {
+        "type": "object",
+        "required": [
+          "usage",
+          "to"
+        ],
+        "properties": {
+          "usage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageRecord"
+            },
+            "description": "Recorded usage through the cutoff, including earlier history for credits and commitments."
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "description": "ISO date through which to issue invoices, measured from the start of the contract."
+          }
+        },
+        "additionalProperties": false
+      },
       "PlanRow": {
         "type": "object",
         "required": [
@@ -2435,6 +3185,47 @@
           }
         }
       },
+      "Price": {
+        "type": "object",
+        "required": [
+          "feature",
+          "unit",
+          "price_cents",
+          "expected_cost_micros",
+          "target_margin_bps",
+          "currency"
+        ],
+        "properties": {
+          "feature": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expected_cost_micros": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_margin_bps": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          }
+        }
+      },
       "ProposeIn": {
         "type": "object",
         "required": [
@@ -2454,6 +3245,75 @@
             "description": "Stripe customer ids to move"
           }
         }
+      },
+      "Quote": {
+        "type": "object",
+        "required": [
+          "id",
+          "expires_at",
+          "mode",
+          "price",
+          "x402",
+          "payment_required",
+          "mpp",
+          "www_authenticate"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Price"
+          },
+          "x402": {
+            "type": "object",
+            "description": "x402 v2 PaymentRequired object for protocol testing."
+          },
+          "payment_required": {
+            "type": "string",
+            "description": "HTTP header value, standard-base64 encoded x402 v2 PaymentRequired."
+          },
+          "mpp": {
+            "type": "object",
+            "description": "HTTP Payment challenge parameters from draft-httpauth-payment-01."
+          },
+          "www_authenticate": {
+            "type": "string",
+            "description": "HTTP header value for the synthetic MPP challenge."
+          }
+        }
+      },
+      "QuoteIn": {
+        "type": "object",
+        "required": [
+          "feature",
+          "expected_cost_micros"
+        ],
+        "properties": {
+          "feature": {
+            "type": "string",
+            "description": "Approved ontology feature event, or a meter event in the current ontology draft."
+          },
+          "expected_cost_micros": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Expected cost of one ontology unit, in millionths of a USD."
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Existing customer ID in this workspace. Omit for an anonymous payer."
+          }
+        },
+        "additionalProperties": false
       },
       "Receipt": {
         "type": "object",
@@ -2511,6 +3371,22 @@
             "type": "boolean"
           }
         }
+      },
+      "ReplayIn": {
+        "type": "object",
+        "required": [
+          "rows"
+        ],
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContractIn"
+            },
+            "description": "One row per contract and recorded period. Each row uses its own supplied usage history."
+          }
+        },
+        "additionalProperties": false
       },
       "ReplayOut": {
         "type": "object",
@@ -2875,6 +3751,107 @@
           }
         }
       },
+      "UsageRecord": {
+        "type": "object",
+        "required": [
+          "day",
+          "meter",
+          "quantity"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional UTC time of day for contracts that prorate a price change."
+          },
+          "meter": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "WhatIfIn": {
+        "type": "object",
+        "required": [
+          "current",
+          "proposed",
+          "period",
+          "cost_cents"
+        ],
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/ContractRef"
+          },
+          "proposed": {
+            "$ref": "#/components/schemas/ContractRef"
+          },
+          "period": {
+            "$ref": "#/components/schemas/Period"
+          },
+          "cost_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cost in the same currency and smallest units as both contract price books."
+          }
+        },
+        "additionalProperties": false
+      },
+      "WhatIfOut": {
+        "type": "object",
+        "required": [
+          "priced_by",
+          "priced_by_words",
+          "current_stripe_native",
+          "proposed_stripe_native",
+          "current",
+          "proposed",
+          "change_cents",
+          "change_pct"
+        ],
+        "properties": {
+          "priced_by": {
+            "type": "string"
+          },
+          "priced_by_words": {
+            "type": "string"
+          },
+          "current_stripe_native": {
+            "type": "boolean"
+          },
+          "proposed_stripe_native": {
+            "type": "boolean"
+          },
+          "current": {
+            "type": "object"
+          },
+          "proposed": {
+            "type": "object"
+          },
+          "change_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "change_pct": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "WorstCustomer": {
         "type": "object",
         "required": [
@@ -2934,15 +3911,15 @@
   "tags": [
     {
       "name": "see",
-      "description": "Margin, customers losing money, coverage"
+      "description": "Margin, money levers and coverage"
     },
     {
       "name": "decide",
-      "description": "Pricing drafts and Stripe-priced replays"
+      "description": "Pricing drafts, contract pricing, replays and sandbox quotes"
     },
     {
       "name": "act",
-      "description": "Propose a price switch, confirm it, read its receipts"
+      "description": "Confirmed price switches and simulated agent receipts"
     },
     {
       "name": "connect",

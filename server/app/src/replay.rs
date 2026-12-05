@@ -323,7 +323,15 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
     let results: Vec<ModelResult> = p
         .models
         .iter()
-        .map(|m| ModelResult { priced_by: m.priced_by(), ..summarise(&m.id, &m.name, &out_rows, |r| r.models[&m.id].clone(), Some(&baseline)) })
+        .map(|m| {
+            let engine = snap.customers.iter().any(|c| m.tier_for(&c.plan).is_some_and(|tier| !tier.native(m)));
+            let native = out_rows.iter().any(|row| row.previews[&m.id].iter().any(|id| !id.is_empty()));
+            ModelResult {
+                priced_by: if engine { pricelab_core::engine::PricedBy::Engine } else { pricelab_core::engine::PricedBy::Stripe },
+                mixed_pricing: engine && native,
+                ..summarise(&m.id, &m.name, &out_rows, |r| r.models[&m.id].clone(), Some(&baseline))
+            }
+        })
         .collect();
     let mut s = state.lock().unwrap();
     s.rows = out_rows;

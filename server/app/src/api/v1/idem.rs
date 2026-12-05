@@ -88,7 +88,8 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
     if !path.starts_with("/v1/") || path == "/v1/openapi.json" {
         return next.run(req).await;
     }
-    let write = matches!(*req.method(), Method::POST | Method::PUT | Method::DELETE | Method::PATCH);
+    let write = matches!(*req.method(), Method::POST | Method::PUT | Method::DELETE | Method::PATCH)
+        && !super::contract_calculation(&path);
     let key = if write {
         match req.headers().get(HEADER).map(|v| v.to_str().map(str::trim)) {
             None if REQUIRED.contains(&path.as_str()) => {

@@ -10,6 +10,7 @@ use axum::{
     http::StatusCode,
 };
 use serde::Serialize;
+use pricelab_core::engine::PricedBy;
 use serde_json::json;
 use utoipa::ToSchema;
 
@@ -100,8 +101,10 @@ pub struct ModelRow {
     pub pay_less: usize,
     pub same: usize,
     pub median_change_pct: f64,
-    /// who priced this row: "stripe" (invoice previews)
+    /// Source of the total: Stripe invoice previews, pricelab calculations, or both.
     pub priced_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priced_by_words: Option<&'static str>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -140,7 +143,8 @@ fn model_row(m: &ModelResult) -> ModelRow {
         pay_less: m.pay_less,
         same: m.same,
         median_change_pct: m.median_change_pct,
-        priced_by: "stripe".into(),
+        priced_by: m.pricing_source().into(),
+        priced_by_words: m.engine_pricing_words(),
     }
 }
 
@@ -159,11 +163,15 @@ pub(super) fn replay_out(ws: &super::Ws, r: &Replay) -> ReplayOut {
         today: done.then(|| model_row(&r.baseline)),
         drafts: if done { r.results.iter().map(model_row).collect() } else { vec![] },
         error: r.error.clone(),
-        note: "Each customer and month priced by a Stripe invoice preview of the last 90 days. A projection, not money.".into(),
+        note: if r.results.iter().any(|m| m.priced_by == PricedBy::Engine) {
+            "90-day projection using the pricing source shown on each model.".into()
+        } else {
+            "Each customer and month priced by a Stripe invoice preview of the last 90 days. A projection, not money.".into()
+        },
     }
 }
 
-/// replay the last 90 days under each draft with Stripe invoice previews (runs in the background; poll GET /v1/replays/{id})
+/// Replay the last 90 days under each draft and show its pricing source. Poll GET /v1/replays/{id} for results.
 #[utoipa::path(post, path = "/v1/replays", tag = "decide",
     params(("Idempotency-Key" = Option<String>, Header, description = "same key and body give the same answer")),
     responses((status = 202, body = ReplayOut), (status = 409, description = "No drafts, or a replay is already running", body = super::error::ErrorBody)),
@@ -179,10 +187,21 @@ pub async fn start_replay(State(app): State<App>, c: Ctx<SwitchScope>) -> Result
 #[utoipa::path(get, path = "/v1/replays/{id}", tag = "decide", params(("id" = String, Path, description = "rpl_... or latest")),
     responses((status = 200, body = ReplayOut), (status = 404, body = super::error::ErrorBody)),
     security(("api_key" = ["read"])))]
-pub async fn replay(c: Ctx<ReadScope>, Path(id): Path<String>) -> Out<ReplayOut> {
+pub async fn replay(State(app): State<App>, c: Ctx<ReadScope>, Path(id): Path<String>) -> Out<ReplayOut> {
     let r = replay_now(&c.ws)?;
     if r.status.is_empty() || (id != "latest" && id != replay_id(&r)) {
         return Err(V1Error::not_found("No such replay in this workspace. POST /v1/replays starts one"));
     }
+    if r.results.iter().any(|m| m.priced_by == PricedBy::Engine) {
+        super::need_flag(&app, &c.ws, crate::platform::flags::Flag::WhatIf).await?;
+    }
     Ok(Json(replay_out(&c.ws, &r)))
+}
+
+pub(super) async fn need_engine_replay(app: &App, ws: &super::Ws) -> Result<(), V1Error> {
+    let proposals: Option<crate::pricing::Proposals> = ws.db.get("proposals")?;
+    if proposals.is_some_and(|p| p.models.iter().any(|m| m.priced_by() == PricedBy::Engine)) {
+        super::need_flag(app, ws, crate::platform::flags::Flag::WhatIf).await?;
+    }
+    Ok(())
 }

@@ -10,7 +10,7 @@
 //!
 //! events: `customer.went_negative` (a customer's AI cost passed what they were billed, at
 //! a sync), `switch.approval_requested`, `price_switch.done`, `price_switch.failed`,
-//! `webhook.test`. the levers layer adds `ledger.gap_found` and `lever.found`.
+//! `webhook.test`, `ledger.gap_found` and `lever.found`.
 //! these are separate from the inbound Stripe webhook.
 
 use super::super::{App, Ws};
@@ -39,7 +39,7 @@ pub const BACKOFF: [i64; 5] = [30, 120, 600, 3600, 6 * 3600];
 pub const MAX_ENDPOINTS: usize = 10;
 
 /// every event type a webhook can ask for
-pub const EVENTS: [&str; 5] = ["customer.went_negative", "switch.approval_requested", "price_switch.done", "price_switch.failed", "webhook.test"];
+pub const EVENTS: [&str; 7] = ["customer.went_negative", "switch.approval_requested", "price_switch.done", "price_switch.failed", "webhook.test", "ledger.gap_found", "lever.found"];
 
 /// wakes the delivery loop when there is something to send now
 static WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
@@ -53,7 +53,9 @@ fn tables(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
             id text primary key, endpoint text not null, event_id text not null, event_type text not null,
             payload text not null, status text not null, attempts integer not null, next_at integer not null,
             last_status integer, last_error text, created integer not null, updated integer not null);
-         create index if not exists v1_webhook_due on v1_webhook_deliveries(status, next_at);",
+         create index if not exists v1_webhook_due on v1_webhook_deliveries(status, next_at);
+         create unique index if not exists v1_webhook_lever_finding on v1_webhook_deliveries(endpoint, event_id)
+             where event_type in ('lever.found', 'ledger.gap_found');",
     )
 }
 
@@ -474,15 +476,20 @@ fn event(ws: &Ws, kind: &str, data: Value) -> Value {
 }
 
 fn enqueue(ws: &Ws, e: &EndpointRow, ev: &Value) -> anyhow::Result<String> {
-    let id = format!("whd_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
-    let now = chrono::Utc::now().timestamp();
     let conn = ws.db.conn();
     tables(&conn)?;
-    conn.execute(
-        "insert into v1_webhook_deliveries(id, endpoint, event_id, event_type, payload, status, attempts, next_at, created, updated) values (?1, ?2, ?3, ?4, ?5, 'pending', 0, ?6, ?6, ?6)",
+    insert_delivery(&conn, e, ev, false)?.ok_or_else(|| anyhow::anyhow!("webhook delivery was not inserted"))
+}
+
+fn insert_delivery(conn: &rusqlite::Connection, e: &EndpointRow, ev: &Value, once: bool) -> rusqlite::Result<Option<String>> {
+    let id = format!("whd_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
+    let now = chrono::Utc::now().timestamp();
+    let conflict = if once { " on conflict(endpoint, event_id) where event_type in ('lever.found', 'ledger.gap_found') do nothing" } else { "" };
+    let count = conn.execute(
+        &format!("insert into v1_webhook_deliveries(id, endpoint, event_id, event_type, payload, status, attempts, next_at, created, updated) values (?1, ?2, ?3, ?4, ?5, 'pending', 0, ?6, ?6, ?6){conflict}"),
         params![id, e.id, ev["id"].as_str().unwrap_or(""), ev["type"].as_str().unwrap_or(""), ev.to_string(), now],
     )?;
-    Ok(id)
+    Ok((count > 0).then_some(id))
 }
 
 /// queue an event for every endpoint that asked for it. does nothing while the flag is off
@@ -509,6 +516,50 @@ pub async fn emit(app: &App, ws: &Ws, kind: &str, data: Value) {
         tracing::info!(target: "pricelab::webhooks", workspace = %ws.id, kind, queued, "event queued");
         WAKE.notify_one();
     }
+}
+
+/// Each endpoint sees a finding once per event type, even after a retry or concurrent read.
+pub(super) async fn emit_lever_findings(app: &App, ws: &Ws, view: &Value) {
+    if !app.gov.flag_on(Flag::WebhooksOut, &ws.id).await {
+        return;
+    }
+    let Some(findings) = view["findings"].as_array() else { return };
+    let result = queue_lever_findings(ws, findings);
+    match result {
+        Ok(queued) if queued > 0 => {
+            tracing::info!(target: "pricelab::webhooks", workspace = %ws.id, queued, "lever events queued");
+            WAKE.notify_one();
+        }
+        Ok(_) => {}
+        Err(e) => tracing::error!(target: "pricelab::webhooks", workspace = %ws.id, "lever events not queued: {e:#}"),
+    }
+}
+
+fn queue_lever_findings(ws: &Ws, findings: &[Value]) -> anyhow::Result<usize> {
+    use sha2::Digest;
+    let list = endpoints(ws)?;
+    let mut conn = ws.db.conn();
+    tables(&conn)?;
+    let tx = conn.transaction()?;
+    let mut queued = 0;
+    for f in findings.iter().filter(|f| f["state"] == "open") {
+        let Some(id) = f["id"].as_str() else { continue };
+        for kind in ["lever.found", "ledger.gap_found"] {
+            if kind == "ledger.gap_found" && f["lever"] != "unbilled" {
+                continue;
+            }
+            let mut ev = event(ws, kind, json!({
+                "finding_id": id, "lever": f["lever"], "customer": f["customer"],
+                "basis": f["basis"], "found_cents": f["found_cents"], "counted_cents": f["counted_cents"],
+            }));
+            ev["id"] = json!(format!("evt_{}", hex::encode(sha2::Sha256::digest(format!("{}\0{kind}\0{id}", ws.id)))));
+            for endpoint in list.iter().filter(|e| e.events.iter().any(|x| x == "*" || x == kind)) {
+                queued += usize::from(insert_delivery(&tx, endpoint, &ev, true)?.is_some());
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(queued)
 }
 
 struct RejectDns;
