@@ -72,6 +72,9 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
     let mut findings = vec![];
     let mut no_term = vec![];
     let mut unpriced = vec![];
+    // a plan that bills every quarter or year: Stripe's next invoice preview is a whole period,
+    // so a month of its discount is not known from it. listed, never counted as a month
+    let mut not_monthly = vec![];
     let mut push = |t: &Terms, wi: usize, cents: Cents, basis: Basis, detail: &str, words: String, numbers: serde_json::Value, action: Action| {
         if cents <= 0 {
             return;
@@ -107,6 +110,11 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
         if let (Some(until), false) = (t.discount_until, active.is_empty())
             && until <= snap.as_of
         {
+            if let Some(every) = &t.not_monthly {
+                let coupon = active.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+                not_monthly.push(format!("{} ({coupon}): billed {every}; not counted yet", c.name));
+                continue;
+            }
             let (monthly, basis, how) = match t.preview {
                 Some(p) => (p.without_discount_cents - p.with_discount_cents, Basis::Confirmed, "Stripe's invoice preview with and without the discount"),
                 None => (discount_month(t), Basis::Estimate, "list price times the discount, Stripe preview not available"),
@@ -140,6 +148,12 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
         // date, but it is used up on the first invoice), on a customer who uses AI
         if let Some(free) = active.iter().find(|d| d.percent_off_bps == Some(10_000) && d.end.is_none() && d.duration == "forever") {
             let normal_end = free.start + s.max_trial_days * DAY;
+            if let Some(every) = &t.not_monthly {
+                if (0..snap.windows.len()).any(|wi| ai(wi) > 0) {
+                    not_monthly.push(format!("{} ({}): billed {every}; not counted yet", c.name, free.name));
+                }
+                continue;
+            }
             // what the coupon takes off: Stripe's preview without it minus with it. a coupon
             // limited to some products leaves the rest billed, so the list price of the whole
             // plan is not the coupon; with no preview it is not priced
@@ -239,12 +253,18 @@ pub fn detect(snap: &Snapshot, facts: &Facts, s: &Settings) -> Out {
             unpriced.join(", ")
         ));
     }
-    if findings.is_empty() && !unpriced.is_empty() {
-        // it saw a free coupon it could not price: never show that as $0 checked
+    if !not_monthly.is_empty() {
+        notes.push(format!(
+            "A discount past its term or a 100% coupon on a plan that does not bill every month. Stripe's invoice preview prices a whole period, not a month, so it is not counted: {}",
+            not_monthly.join(", ")
+        ));
+    }
+    if findings.is_empty() && (!unpriced.is_empty() || !not_monthly.is_empty()) {
+        // it saw a discount it could not price to the month: never show that as $0 checked
         let mut st = Status::no_data(
             lever,
-            "A 100% coupon on a customer who uses AI was found, but Stripe gave no invoice preview to price it",
-            "Run the levers again; pricelab asks Stripe for an invoice preview with and without the coupon",
+            "A discount past its term or a 100% coupon on a customer who uses AI was found, but it could not be priced to the month. pricelab uses Stripe's invoice preview only when the plan bills every month and each invoice since the term took off the same amount; a discount that changes with usage, tax on the invoice, or a plan billed every quarter or year keeps it out",
+            "Check the customers in the notes by hand: the discount on their past invoices, before tax, month by month. Running the levers again gives the same answer until their invoices take off the same amount each month",
         );
         st.notes = notes;
         return Out { findings, status: st };

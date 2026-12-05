@@ -133,6 +133,23 @@ fn qty_of(v: &Value) -> Qty {
     Qty(q)
 }
 
+/// how often a subscription bills when that is not every month, for example `every 12 months`;
+/// none when every recurring item bills every month. the next invoice preview of such a plan is
+/// a whole period (a year's discount on a yearly plan), so it does not stand for a month
+fn not_monthly(sub: &Value) -> Option<String> {
+    sub["items"]["data"].as_array().into_iter().flatten().find_map(|item| {
+        let rec = &item["price"]["recurring"];
+        let every = rec["interval_count"].as_i64().unwrap_or(1);
+        match rec["interval"].as_str() {
+            Some("month") | None if every == 1 => None,
+            Some("year") => Some(format!("every {} months", every.saturating_mul(12))),
+            Some("month") | None => Some(format!("every {every} months")),
+            Some(unit) if every == 1 => Some(format!("every {unit}")),
+            Some(unit) => Some(format!("every {every} {unit}s")),
+        }
+    })
+}
+
 /// the business map's discount end for a customer: a discount override's end, else the initial term
 fn contract_until(contracts: &[Contract], id: &str, name: &str) -> Option<i64> {
     let c = contracts.iter().find(|c| c.customer == id || c.customer == name)?;
@@ -228,7 +245,9 @@ impl StripeFacts {
         // a `once` coupon has no end date either, but it is used up on the first invoice
         let free_since = discounts.iter().find(|d| d.percent_off_bps == Some(10_000) && d.end.is_none() && d.duration == "forever").map(|d| d.start);
         let past_term = until.is_some_and(|u| u <= as_of) && active;
-        let preview = if past_term || free_since.is_some() {
+        let every = not_monthly(&sub);
+        // a plan that does not bill every month gets no preview: it would price a whole period
+        let preview = if every.is_none() && (past_term || free_since.is_some()) {
             let both = async { Ok::<_, anyhow::Error>((self.total(&c.id, id, false).await?, self.total(&c.id, id, true).await?)) };
             calls += 2;
             match both.await {
@@ -265,6 +284,7 @@ impl StripeFacts {
                 discount_until: until,
                 term_source: source,
                 preview,
+                not_monthly: every,
             },
             metered,
             calls,
@@ -650,6 +670,15 @@ mod tests {
         assert!(!preview_holds(&d, 90, 2_500));
         // no invoice since the term: nothing confirms the preview
         assert!(!preview_holds(&d, 300, 1_980));
+    }
+
+    #[test]
+    fn only_a_plan_billed_every_month_has_a_preview_that_stands_for_a_month() {
+        let sub = |items: &[(&str, i64)]| json!({"items": {"data": items.iter().map(|(i, n)| json!({"price": {"recurring": {"interval": i, "interval_count": n}}})).collect::<Vec<_>>()}});
+        assert_eq!(not_monthly(&sub(&[("month", 1), ("month", 1)])), None);
+        assert_eq!(not_monthly(&sub(&[("year", 1)])).as_deref(), Some("every 12 months"));
+        assert_eq!(not_monthly(&sub(&[("month", 3)])).as_deref(), Some("every 3 months"));
+        assert_eq!(not_monthly(&sub(&[("month", 1), ("week", 2)])).as_deref(), Some("every 2 weeks"));
     }
 
     #[test]
