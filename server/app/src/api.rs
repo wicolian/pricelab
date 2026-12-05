@@ -551,6 +551,10 @@ async fn check_key_access(app: &App, headers: &HeaderMap, key: &str, scope: crat
 }
 
 pub fn router(app: App) -> Router {
+    router_with_embed(app, v1::embed::Signing::from_env())
+}
+
+fn router_with_embed(app: App, signing: Option<Arc<v1::embed::Signing>>) -> Router {
     let mut workspaces = app.workspaces.write().unwrap();
     workspaces.retain(|_, ws| match v1::act::recover(&ws.db) {
         Ok(()) => true,
@@ -563,9 +567,12 @@ pub fn router(app: App) -> Router {
     table()
         .router
         // inside the gate: an Idempotency-Key is kept per workspace, after the caller is known
-        .route_layer(axum::middleware::from_fn_with_state(app.clone(), v1::idem::layer))
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), v1::embed::versioned_layer))
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), gate::gate))
         .layer(axum::middleware::from_fn(workspace_routes::count))
+        .layer(axum::middleware::from_fn_with_state(
+            (app.clone(), signing), v1::embed::boundary,
+        ))
         // outside everything: every /v1 refusal leaves in the /v1 error shape
         .layer(axum::middleware::from_fn(v1::error::normalize))
         .with_state(app)
@@ -2838,12 +2845,16 @@ async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Exte
             }
         }
     };
+    // an embed key only mints browser tokens for read-only views: it never also moves money
+    if scopes.contains(&Scope::Embed) && scopes.iter().any(|s| Scope::MONEY.contains(s)) {
+        return Err(refusal(StatusCode::BAD_REQUEST, "error", "An embed key cannot also hold switch:write, switch:approve or quote:write. Make a separate key"));
+    }
     // a key never does more than its maker's role does in the app: each scope past the harness
     // and read ones needs the role set of the routes it opens
     let role = caller.as_ref().and_then(|c| c.role);
     for s in &scopes {
         let (needs_role, who) = match s {
-            Scope::IngestWrite | Scope::PolicyRead | Scope::OntologyRead | Scope::Read => (false, ""),
+            Scope::IngestWrite | Scope::PolicyRead | Scope::OntologyRead | Scope::Read | Scope::Embed => (false, ""),
             Scope::Write => (true, "an owner, admin, finance or developer member"),
             Scope::SwitchWrite | Scope::QuoteWrite => (true, "an owner, admin or finance member"),
             Scope::SwitchApprove | Scope::WebhooksWrite => (true, "an owner or admin"),

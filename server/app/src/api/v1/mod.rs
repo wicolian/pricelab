@@ -18,6 +18,7 @@ pub mod connect;
 pub mod decide;
 pub mod digest;
 pub mod error;
+pub(super) mod embed;
 mod engine;
 mod lever_routes;
 mod quotes;
@@ -272,7 +273,7 @@ impl KeyMaker {
     pub(super) fn permits(&self, scope: Scope) -> bool {
         match self {
             Self::Active(role) => scope_roles(scope).has(*role),
-            Self::Unknown => matches!(scope, Scope::Read | Scope::OntologyRead | Scope::PolicyRead | Scope::IngestWrite),
+            Self::Unknown => matches!(scope, Scope::Read | Scope::OntologyRead | Scope::PolicyRead | Scope::IngestWrite | Scope::Embed),
             Self::Inactive => false,
         }
     }
@@ -389,7 +390,7 @@ pub fn meta(ws: &Ws, demo: bool) -> Meta {
 /// checks an api key's scope
 pub fn routes(r: gate::Routes) -> gate::Routes {
     use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, KEY_ADMINS, MONEY, Rule::*};
-    r.get("/v1/openapi.json", openapi::serve, Public("the public api description"))
+    embed::routes(r).get("/v1/openapi.json", openapi::serve, Public("the public api description"))
         // see
         .get("/v1/margin", see::margin, Scoped(EVERYONE))
         .get("/v1/levers", lever_routes::get, Scoped(MONEY))

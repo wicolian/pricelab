@@ -109,10 +109,14 @@ pub enum Scope {
     /// ask for HTTP 402 price quotes and record paid requests. only an owner, admin or finance member makes one
     #[serde(rename = "quote:write")]
     QuoteWrite,
+    /// mint short-lived browser tokens for the read-only embed views. it never moves money: a key
+    /// with it cannot also hold a money scope (see [`Scope::MONEY`])
+    #[serde(rename = "embed")]
+    Embed,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 9] = [
+    pub const ALL: [Scope; 10] = [
         Scope::IngestWrite,
         Scope::PolicyRead,
         Scope::OntologyRead,
@@ -122,7 +126,10 @@ impl Scope {
         Scope::SwitchApprove,
         Scope::WebhooksWrite,
         Scope::QuoteWrite,
+        Scope::Embed,
     ];
+    /// the scopes that move money or approve a move. an `embed` key never holds one
+    pub const MONEY: [Scope; 3] = [Scope::SwitchWrite, Scope::SwitchApprove, Scope::QuoteWrite];
     /// what a harness key gets when the caller names no scopes
     pub const HARNESS_DEFAULT: [Scope; 3] = [Scope::IngestWrite, Scope::PolicyRead, Scope::OntologyRead];
 
@@ -137,6 +144,7 @@ impl Scope {
             Scope::SwitchApprove => "switch:approve",
             Scope::WebhooksWrite => "webhooks:write",
             Scope::QuoteWrite => "quote:write",
+            Scope::Embed => "embed",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {

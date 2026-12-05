@@ -40,10 +40,14 @@ pub enum Flag {
     AgentQuote,
     /// Publish the findings from the money lever checks on HTTP and MCP.
     MoneyLevers,
+    /// the embed views a host app shows its own end customers: usage, next invoice, questions
+    EmbedEndCustomer,
+    /// rehearse a price switch for one customer before approval, sandbox only
+    SwitchRehearsal,
 }
 
 impl Flag {
-    pub const ALL: [Flag; 12] = [
+    pub const ALL: [Flag; 14] = [
         Flag::Embed,
         Flag::LedgerCheck,
         Flag::OntologyApprove,
@@ -56,6 +60,8 @@ impl Flag {
         Flag::DigestDecision,
         Flag::AgentQuote,
         Flag::MoneyLevers,
+        Flag::EmbedEndCustomer,
+        Flag::SwitchRehearsal,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -72,6 +78,8 @@ impl Flag {
             Flag::DigestDecision => "digest_decision",
             Flag::AgentQuote => "agent_quote",
             Flag::MoneyLevers => "money_levers",
+            Flag::EmbedEndCustomer => "embed_end_customer",
+            Flag::SwitchRehearsal => "switch_rehearsal",
         }
     }
 
@@ -106,6 +114,8 @@ impl Flag {
             Flag::DigestDecision => "The weekly margin digest in Slack and email (test destinations only)",
             Flag::AgentQuote => "HTTP 402 price quotes for agents, test mode only",
             Flag::MoneyLevers => "See money found and recovered across the five pricing checks",
+            Flag::EmbedEndCustomer => "The billing view a host app shows each of its own customers",
+            Flag::SwitchRehearsal => "Rehearse a price switch for one customer before approval, sandbox only",
         }
     }
 }
@@ -215,5 +225,13 @@ mod tests {
         for f in Flag::ALL {
             assert!(all.contains(&format!("\"{}\"", f.as_str())), "FLAG_NAMES misses {}", f.as_str());
         }
+    }
+
+    /// the embed package ships its own copy of the contract: it must stay the same file
+    #[test]
+    fn the_embed_copy_of_the_flag_contract_matches_the_server_one() {
+        let server = include_str!("../../../contracts/flags.ts");
+        let embed = include_str!("../../../../embed/src/flags.ts");
+        assert!(embed == server, "embed/src/flags.ts differs from server/contracts/flags.ts: copy the server file over");
     }
 }
