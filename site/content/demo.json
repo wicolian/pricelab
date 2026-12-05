@@ -1,0 +1,327 @@
+{
+  "captured_at": "2026-12-05T13:37:39.172Z",
+  "endpoint": "https://pricelab.kelashik.workers.dev/mcp/demo",
+  "server": {
+    "name": "pricelab",
+    "title": "pricelab",
+    "version": "0.1.0"
+  },
+  "protocol": "2025-06-18",
+  "tools": [
+    {
+      "name": "margin_summary",
+      "title": "Margin summary",
+      "about": "Gross margin for the last 90 days: what customers were billed, what their AI cost, margin by plan and by feature, and this week's alarm.",
+      "read_only": true
+    },
+    {
+      "name": "losing_customers",
+      "title": "Customers losing money",
+      "about": "Customers whose AI cost is higher than what they pay, worst first, with plan, billed, cost, margin and the feature that costs most.",
+      "read_only": true
+    },
+    {
+      "name": "replay_results",
+      "title": "Replay results",
+      "about": "How each drafted pricing model would have billed the last 90 days, priced by Stripe invoice previews: revenue, AI cost, margin, customers losing money, who pays more or less.",
+      "read_only": true
+    },
+    {
+      "name": "pricing_models",
+      "title": "Pricing models",
+      "about": "The drafted pricing models with their tiers and prices, the recommended one, and why.",
+      "read_only": true
+    },
+    {
+      "name": "data_sources_coverage",
+      "title": "Data sources coverage",
+      "about": "Where the AI cost comes from (Stripe, Metronome, AI providers), the state of each source, and how much of the cost is matched to a customer exactly, by name, split by usage, or not at all.",
+      "read_only": true
+    }
+  ],
+  "losing_top": {
+    "business": "pipwick",
+    "customers": [
+      {
+        "ai_cost": "$11,203.49",
+        "billed": "$5,700.00",
+        "costliest_feature": "Agent runs",
+        "failed_payment": false,
+        "margin": "-$5,503.49",
+        "margin_pct": -96.6,
+        "name": "Uplander Logistics",
+        "plan": "pipwick Business"
+      }
+    ],
+    "demo_data": true,
+    "total_losing": 7,
+    "window": "last 90 days"
+  },
+  "losing_customers": {
+    "business": "pipwick",
+    "customers": [
+      {
+        "ai_cost": "$11,203.49",
+        "billed": "$5,700.00",
+        "costliest_feature": "Agent runs",
+        "failed_payment": false,
+        "margin": "-$5,503.49",
+        "margin_pct": -96.6,
+        "name": "Uplander Logistics",
+        "plan": "pipwick Business"
+      },
+      {
+        "ai_cost": "$349.45",
+        "billed": "$60.00",
+        "costliest_feature": "Agent runs",
+        "failed_payment": false,
+        "margin": "-$289.45",
+        "margin_pct": -482.4,
+        "name": "Yarrow Labs",
+        "plan": "pipwick Pro"
+      },
+      {
+        "ai_cost": "$343.67",
+        "billed": "$60.00",
+        "costliest_feature": "Agent runs",
+        "failed_payment": false,
+        "margin": "-$283.67",
+        "margin_pct": -472.8,
+        "name": "Bluefin Studio",
+        "plan": "pipwick Pro"
+      }
+    ],
+    "demo_data": true,
+    "total_losing": 7,
+    "window": "last 90 days"
+  },
+  "margin_summary": {
+    "ai_cost": "$30,535.89",
+    "alarm": {
+      "detail": "0 of them crossed the line again this week. Most of the leak is agent runs.",
+      "headline": "7 customers cost more in AI than they pay",
+      "leak_per_month": "$2,217.14",
+      "level": "red"
+    },
+    "as_of": "2026-12-05",
+    "billed": "$58,152.00",
+    "business": "pipwick",
+    "by_feature": [
+      {
+        "ai_cost": "$14,383.16",
+        "cost_on_losing_customers": "$11,347.54",
+        "cost_per_unit_cents": 118.92,
+        "feature": "Agent runs",
+        "share_of_cost_pct": 47.1,
+        "units": 12095
+      },
+      {
+        "ai_cost": "$8,423.87",
+        "cost_on_losing_customers": "$4,108.15",
+        "cost_per_unit_cents": 3.18,
+        "feature": "Chat messages",
+        "share_of_cost_pct": 27.6,
+        "units": 265042
+      },
+      {
+        "ai_cost": "$3,948.53",
+        "cost_on_losing_customers": "$2,185.97",
+        "cost_per_unit_cents": 19,
+        "feature": "PR reviews",
+        "share_of_cost_pct": 12.9,
+        "units": 20779
+      },
+      {
+        "ai_cost": "$3,780.32",
+        "cost_on_losing_customers": "$1,789.84",
+        "cost_per_unit_cents": 0.05,
+        "feature": "Code completions",
+        "share_of_cost_pct": 12.4,
+        "units": 7685606
+      }
+    ],
+    "by_plan": [
+      {
+        "ai_cost": "$1,484.85",
+        "billed": "$1,308.00",
+        "customers": 22,
+        "losing_money": 3,
+        "margin_pct": -13.5,
+        "plan": "pipwick Pro"
+      },
+      {
+        "ai_cost": "$22,570.41",
+        "billed": "$39,900.00",
+        "customers": 7,
+        "losing_money": 2,
+        "margin_pct": 43.4,
+        "plan": "pipwick Business"
+      },
+      {
+        "ai_cost": "$6,480.40",
+        "billed": "$16,944.00",
+        "customers": 16,
+        "losing_money": 2,
+        "margin_pct": 61.8,
+        "plan": "pipwick Team"
+      }
+    ],
+    "customers": 45,
+    "customers_losing_money": 7,
+    "demo_data": true,
+    "failed_payments": 3,
+    "gross_margin_pct": 47.5,
+    "window": "last 90 days"
+  },
+  "replay_results": {
+    "business": "pipwick",
+    "demo_data": true,
+    "models": [
+      {
+        "ai_cost": "$30,535.18",
+        "biggest_rise": {
+          "customer": "Yarrow Labs",
+          "pct": 1552.7
+        },
+        "customers_losing_money": 0,
+        "margin_pct": 76.9,
+        "median_change_pct": 7.7,
+        "model": "Seat plus overage",
+        "pay_less": 0,
+        "pay_more": 27,
+        "revenue": "$131,918.43",
+        "same": 18
+      },
+      {
+        "ai_cost": "$30,535.18",
+        "biggest_rise": {
+          "customer": "Pebble Labs",
+          "pct": 2040.3
+        },
+        "customers_losing_money": 0,
+        "margin_pct": 79,
+        "median_change_pct": 0,
+        "model": "Unified credits",
+        "pay_less": 0,
+        "pay_more": 20,
+        "revenue": "$145,598.76",
+        "same": 25
+      },
+      {
+        "ai_cost": "$30,535.18",
+        "biggest_rise": {
+          "customer": "Yarrow Labs",
+          "pct": 712.5
+        },
+        "customers_losing_money": 1,
+        "margin_pct": 68,
+        "median_change_pct": -15,
+        "model": "Pay per output",
+        "pay_less": 25,
+        "pay_more": 20,
+        "revenue": "$95,496.10",
+        "same": 0
+      }
+    ],
+    "stripe_previews": 405,
+    "today": {
+      "ai_cost": "$30,535.18",
+      "biggest_rise": null,
+      "customers_losing_money": 7,
+      "margin_pct": 47.5,
+      "median_change_pct": 0,
+      "model": "Current pricing",
+      "pay_less": 0,
+      "pay_more": 0,
+      "revenue": "$58,152.00",
+      "same": 0
+    },
+    "window": "last 90 days, each customer and month priced by a Stripe invoice preview"
+  },
+  "data_sources_coverage": {
+    "business": "pipwick",
+    "customers_with_cost": 45,
+    "demo_data": true,
+    "matched_by_name_pct": 34.3,
+    "matched_exactly_pct": 51.5,
+    "not_matched_pct": 0,
+    "sources": [
+      {
+        "cost": "$0.00",
+        "detail": "pipwick: 45 customers (45 with metadata), 43 subscriptions, 4 meters, 135 invoices in 90 days",
+        "next": "",
+        "source": "Stripe",
+        "state": "connected"
+      },
+      {
+        "cost": "$0.00",
+        "detail": "4 customers (0 share an id with a Stripe customer), 3 billable metrics",
+        "next": "",
+        "source": "Metronome",
+        "state": "connected"
+      },
+      {
+        "cost": "$14,383.16",
+        "detail": "Example data: agent runs on one shared project, two large customers on their own project",
+        "next": "",
+        "source": "OpenAI",
+        "state": "demo"
+      },
+      {
+        "cost": "$0.00",
+        "detail": "Not used by this business. A real run reads it with an Admin API key (sk-ant-admin01-...) from platform.claude.com/settings/admin-keys, with an expiry date.",
+        "next": "",
+        "source": "Anthropic",
+        "state": "not_set"
+      },
+      {
+        "cost": "$0.00",
+        "detail": "Not used by this business. A real run reads it with a management key from openrouter.ai/settings/management-keys, read only with analytics:view. An ordinary key reads only its own spend this month.",
+        "next": "",
+        "source": "OpenRouter",
+        "state": "not_set"
+      },
+      {
+        "cost": "$16,152.73",
+        "detail": "Example data: completions, chat and PR reviews, each request tagged with the Stripe customer id",
+        "next": "",
+        "source": "Vercel AI Gateway",
+        "state": "demo"
+      },
+      {
+        "cost": "$0.00",
+        "detail": "Not used by this business. A real run reads it with the proxy master key, or a key allowed to read /spend endpoints. Set LITELLM_BASE_URL if the proxy is not on localhost:4000.",
+        "next": "",
+        "source": "LiteLLM proxy",
+        "state": "not_set"
+      },
+      {
+        "cost": "$0.00",
+        "detail": "Bedrock cost lives in AWS Cost Explorer, split by cost allocation tags on application inference profiles. pricelab does not read Cost Explorer yet. Give each customer its own tagged inference profile and send cost events, or route Bedrock through LiteLLM or the AI Gateway.",
+        "next": "",
+        "source": "AWS Bedrock",
+        "state": "not_supported"
+      },
+      {
+        "cost": "$0.00",
+        "detail": "Vertex AI cost is in the Cloud Billing export to BigQuery, not in an API pricelab can read. Route the calls through LiteLLM or the AI Gateway with the customer as the user, or send cost events.",
+        "next": "",
+        "source": "Google Vertex AI",
+        "state": "not_supported"
+      }
+    ],
+    "split_by_usage_pct": 14.2,
+    "total_ai_cost": "$11,199.25",
+    "window": "last 30 days"
+  },
+  "api_replay": {
+    "status": "done",
+    "done": 405,
+    "total": 405,
+    "baseline": {
+      "name": "Current pricing",
+      "margin_pct": 47.5,
+      "loss_customers": 7
+    }
+  }
+}
