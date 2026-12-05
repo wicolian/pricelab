@@ -357,7 +357,8 @@ pub(super) async fn issue(
         .into_response());
     };
     // Session cookies carry no authority on this endpoint, even when sent by a proxy.
-    let (ws, issuer) = super::super::key_access(&app, &HeaderMap::new(), key, Scope::Read).await?;
+    // Only a key with the dedicated read-only `embed` scope mints browser tokens.
+    let (ws, issuer) = super::super::key_access(&app, &HeaderMap::new(), key, Scope::Embed).await?;
     let audience = canonical_origin(&input.audience).ok_or_else(|| {
         V1Error::bad("Send one HTTPS host origin, or an HTTP loopback origin").into_response()
     })?;
@@ -453,11 +454,10 @@ async fn authorize(
         .find(|rec| rec.id == claims.issuer && rec.revoked_at.is_none())
         .ok_or_else(invalid_token)?;
     let finance = check_permissions(app, &ws, &issuer, &claims).await?;
-    if let Err(wait) = app
-        .gov
-        .limits
-        .take(&issuer.id, Class::Reads, Instant::now())
-    {
+    // One bucket per issuer and end customer, so one busy customer page cannot slow the
+    // embeds of every other customer of the same host. Questions take the write bucket.
+    let (bucket, class) = limit_bucket(&issuer.id, &claims, route);
+    if let Err(wait) = app.gov.limits.take(&bucket, class, Instant::now()) {
         return Err(V1Error::new(
             StatusCode::TOO_MANY_REQUESTS,
             Code::RateLimited,
@@ -479,6 +479,9 @@ async fn check_permissions(
     claims: &Claims,
 ) -> Result<bool, V1Error> {
     need_flag(app, ws, Flag::Embed).await?;
+    if claims.customer.is_some() {
+        need_flag(app, ws, Flag::EmbedEndCustomer).await?;
+    }
     bound(
         issuer,
         super::super::ws_account(ws),
@@ -495,12 +498,17 @@ async fn check_permissions(
         })
     };
     let maker = super::key_maker(app, ws, &issuer.id).await?;
-    require(Scope::Read)?;
-    super::require_maker(&maker, Scope::Read)?;
-    if claims.customer.is_none() {
-        require(Scope::PolicyRead)?;
-        require(Scope::OntologyRead)?;
+    // The embed scope alone opens the read-only views. A key that can also move money is
+    // refused, so a host's embed key never doubles as a switch or quote key.
+    require(Scope::Embed)?;
+    if issuer.scopes.iter().any(|s| Scope::MONEY.contains(s)) {
+        return Err(V1Error::new(
+            StatusCode::FORBIDDEN,
+            Code::Forbidden,
+            "An embed key cannot also hold switch:write, switch:approve or quote:write",
+        ));
     }
+    super::require_maker(&maker, Scope::Embed)?;
     let finance = matches!(maker, super::KeyMaker::Active(role) if MONEY.has(role));
     if claims.question_create {
         if app.accounts.postgres().is_some() {
@@ -517,6 +525,16 @@ async fn check_permissions(
         super::need_writable(super::is_demo(app, ws), "ask about an invoice line")?;
     }
     Ok(finance)
+}
+
+fn limit_bucket(issuer: &str, claims: &Claims, route: &str) -> (String, Class) {
+    let who = claims.customer.as_deref().unwrap_or("workspace");
+    let class = if route == QUESTION {
+        Class::Writes
+    } else {
+        Class::Reads
+    };
+    (format!("embed:{issuer}:{who}"), class)
 }
 
 async fn record(app: &App, ws: &Ws, actor: &str, id: &str, action: &str, kind: &str, target: &str) {

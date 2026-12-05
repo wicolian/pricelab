@@ -2,6 +2,8 @@
 //!
 //! - ingest (`ingest:write`): 50 requests a second sustained, bursts up to 10x for 10 s (500)
 //! - reads (`policy:read`, `ontology:read`, `read`): 60 a minute, burst 60
+//! - writes from a browser embed (an end customer's invoice question): a sixth of the read
+//!   rate, 10 a minute and a burst of 10 by default
 //!
 //! over the limit: 429 with Retry-After. the numbers are the Free plan's and can be
 //! raised with `PRICELAB_KEY_INGEST_PER_SEC` and `PRICELAB_KEY_READS_PER_MIN`.
@@ -16,6 +18,7 @@ use std::time::Instant;
 pub enum Class {
     Ingest,
     Reads,
+    Writes,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -49,6 +52,7 @@ impl LimitConfig {
         match c {
             Class::Ingest => (self.ingest_per_sec, self.ingest_burst),
             Class::Reads => (self.reads_per_min / 60.0, self.reads_burst),
+            Class::Writes => (self.reads_per_min / 360.0, (self.reads_burst / 6.0).max(1.0)),
         }
     }
 }
@@ -119,5 +123,16 @@ mod tests {
         assert!(l.take("k1", Class::Ingest, t0 + Duration::from_millis(500)).is_ok(), "half a second refills one");
         assert!(l.take("k1", Class::Reads, t0).is_ok(), "reads are a separate bucket");
         assert_eq!(l.take("k1", Class::Reads, t0), Err(1));
+    }
+
+    #[test]
+    fn writes_have_their_own_smaller_bucket() {
+        let l = Limiter::default();
+        let t0 = Instant::now();
+        for _ in 0..10 {
+            assert!(l.take("k1", Class::Writes, t0).is_ok());
+        }
+        assert_eq!(l.take("k1", Class::Writes, t0), Err(6), "10 a minute: one every 6 s");
+        assert!(l.take("k1", Class::Reads, t0).is_ok(), "reads are untouched by writes");
     }
 }

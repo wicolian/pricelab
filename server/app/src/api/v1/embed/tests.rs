@@ -6,7 +6,11 @@ use crate::platform::{flags, roles::Role};
 use axum::{Router, extract::Query, routing::get};
 use reqwest::{Method as M, StatusCode as Http};
 use serde_json::Value;
-use std::{collections::HashMap, path::PathBuf, sync::atomic::AtomicBool};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicUsize},
+};
 
 const HOST: &str = "https://billing.pipwick.example";
 const CUSTOMER_A: &str = "cus_moss";
@@ -26,6 +30,7 @@ struct Lab {
     signing: Arc<Signing>,
     dir: PathBuf,
     finalized: Arc<AtomicBool>,
+    stripe_calls: Arc<AtomicUsize>,
 }
 
 impl Drop for Lab {
@@ -37,7 +42,7 @@ impl Drop for Lab {
 impl Lab {
     async fn new() -> Self {
         let (app, dir) = fixture::app(Opts::default());
-        let (mock, finalized) = stripe().await;
+        let (mock, finalized, stripe_calls) = stripe().await;
         {
             let mut map = app.workspaces.write().unwrap();
             for value in map.values_mut() {
@@ -71,6 +76,7 @@ impl Lab {
             Scope::PolicyRead,
             Scope::OntologyRead,
             Scope::Write,
+            Scope::Embed,
         ];
         let (key, record) = app
             .keys
@@ -93,7 +99,7 @@ impl Lab {
                 crate::keys::Environment::Test,
                 "acct_fixture",
                 false,
-                &[Scope::Read],
+                &[Scope::Read, Scope::Embed],
                 "Customer reader",
                 now(),
             )
@@ -119,8 +125,10 @@ impl Lab {
             signing,
             dir,
             finalized,
+            stripe_calls,
         };
         lab.flag(Flag::Embed, true).await;
+        lab.flag(Flag::EmbedEndCustomer, true).await;
         lab.flag(Flag::LedgerCheck, true).await;
         lab.flag(Flag::Approvals, true).await;
         lab
@@ -364,11 +372,185 @@ async fn embed_feature_flag_disables_issuance_and_existing_tokens() {
     assert_eq!(issue, Http::FORBIDDEN);
 }
 
+impl Lab {
+    fn key_with(&self, scopes: &[Scope]) -> String {
+        let id = WorkspaceId::new(&self.area.id);
+        let env = crate::keys::Environment::Test;
+        let made = self.app.keys.create(&id, env, "acct_fixture", false, scopes, "Host", now());
+        made.unwrap().0
+    }
+
+    fn issue_with(&self, key: &str, customer: Option<&str>) -> reqwest::RequestBuilder {
+        reqwest::Client::new()
+            .post(format!("{}{ISSUE}", self.base))
+            .bearer_auth(key)
+            .json(&json!({"audience": HOST, "customer": customer}))
+    }
+
+    /// Write the replay row the switch diff was made from, as a finished replay would.
+    fn replay_row_for_moss(&self) {
+        let mut replay: crate::replay::Replay = self.area.db.get("replay").unwrap().unwrap();
+        let mut models = std::collections::BTreeMap::new();
+        models.insert("studio_usage".to_owned(), vec![4100, 4250, 4360]);
+        replay.rows.push(pricelab_core::replay::Row {
+            customer: CUSTOMER_A.into(),
+            name: "Moss & Finch".into(),
+            currency: "usd".into(),
+            actual_cents: vec![3700, 3800, 3900],
+            models,
+            ..Default::default()
+        });
+        self.area.db.put("replay", &replay).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn embed_tokens_need_the_embed_scope_and_an_embed_key_never_moves_money() {
+    let lab = Lab::new().await;
+    let reader = lab.key_with(&[Scope::Read, Scope::PolicyRead, Scope::OntologyRead]);
+    let (status, body) = send(lab.issue_with(&reader, None)).await;
+    assert_eq!(status, Http::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "missing_scope", "{body}");
+
+    let embed = lab.key_with(&[Scope::Embed]);
+    let (status, issued) = send(lab.issue_with(&embed, None)).await;
+    assert_eq!(status, Http::CREATED, "{issued}");
+    let token = issued["token"].as_str().unwrap();
+    let (status, view) = send(lab.request(M::GET, &lab.margin(), token)).await;
+    assert_eq!(status, Http::OK, "{view}");
+    let (status, _) = send(lab.issue_with(&embed, Some(CUSTOMER_A))).await;
+    assert_eq!(status, Http::CREATED);
+
+    // The key itself opens nothing outside the embed: no reads, no switch, no question.
+    for (method, path) in [(M::GET, "/v1/margin"), (M::POST, "/v1/switches")] {
+        let request = reqwest::Client::new()
+            .request(method, format!("{}{path}", lab.base))
+            .bearer_auth(&embed)
+            .json(&json!({}));
+        let (status, body) = send(request).await;
+        assert_eq!(status, Http::FORBIDDEN, "{path} {body}");
+    }
+    let asks = reqwest::Client::new()
+        .post(format!("{}{ISSUE}", lab.base))
+        .bearer_auth(&embed)
+        .json(&json!({"audience": HOST, "customer": CUSTOMER_A, "question:create": true}));
+    let (status, body) = send(asks).await;
+    assert_eq!(status, Http::FORBIDDEN, "{body}");
+
+    // A key that holds embed and a money scope is refused at issuance and at creation.
+    let mixed = lab.key_with(&[Scope::Embed, Scope::SwitchWrite]);
+    let (status, body) = send(lab.issue_with(&mixed, None)).await;
+    assert_eq!(status, Http::FORBIDDEN, "{body}");
+    let create = |scopes: Value| {
+        reqwest::Client::new()
+            .post(format!("{}/api/keys", lab.base))
+            .header("cookie", format!("pl_ws={}", lab.area.id))
+            .json(&json!({"name": "Host", "scopes": scopes}))
+    };
+    let (status, body) = send(create(json!(["embed", "switch:write"]))).await;
+    assert_eq!(status, Http::BAD_REQUEST, "{body}");
+    let (status, body) = send(create(json!(["embed"]))).await;
+    assert_eq!(status, Http::OK, "{body}");
+    assert_eq!(body["scopes"], json!(["embed"]), "{body}");
+}
+
+#[tokio::test]
+async fn embed_end_customer_flag_gates_customer_tokens_only() {
+    let lab = Lab::new().await;
+    let customer = lab.issue(Some(CUSTOMER_A), false).await;
+    let workspace = lab.issue(None, false).await;
+    lab.flag(Flag::EmbedEndCustomer, false).await;
+    refuse(
+        lab.request(M::GET, &lab.customer(CUSTOMER_A), &customer),
+        Http::FORBIDDEN,
+        "flag_off",
+    )
+    .await;
+    let (status, body) = send(lab.issue_with(&lab.key, Some(CUSTOMER_A))).await;
+    assert_eq!(status, Http::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "flag_off", "{body}");
+    let (status, _) = send(lab.request(M::GET, &lab.margin(), &workspace)).await;
+    assert_eq!(status, Http::OK);
+}
+
+#[tokio::test]
+async fn embed_ledger_needs_the_money_levers_flag() {
+    let lab = Lab::new().await;
+    let token = lab.issue(None, false).await;
+    let ledger = format!("/v1/embed/{}/ledger", lab.ws);
+    refuse(lab.request(M::GET, &ledger, &token), Http::FORBIDDEN, "flag_off").await;
+    lab.flag(Flag::MoneyLevers, true).await;
+    let (status, body) = send(lab.request(M::GET, &ledger, &token)).await;
+    assert_eq!(status, Http::OK, "{body}");
+    assert_eq!(body["gap_count"], 1);
+}
+
+#[tokio::test]
+async fn embed_customer_change_shows_amounts_only_with_its_replay_row() {
+    let lab = Lab::new().await;
+    let token = lab.issue(Some(CUSTOMER_A), false).await;
+    let (status, own) = send(lab.request(M::GET, &lab.customer(CUSTOMER_A), &token)).await;
+    assert_eq!(status, Http::OK, "{own}");
+    assert_eq!(own["change"]["new_plan"], "Studio with usage");
+    assert_eq!(own["change"]["previous"], Value::Null, "{own}");
+    assert_eq!(own["change"]["projected"], Value::Null, "{own}");
+    assert_eq!(own["change"]["comparison"], json!([]));
+    lab.replay_row_for_moss();
+    let (_, own) = send(lab.request(M::GET, &lab.customer(CUSTOMER_A), &token)).await;
+    assert_eq!(own["change"]["previous"], 3900, "{own}");
+    assert_eq!(own["change"]["projected"], 4360);
+    assert_eq!(own["change"]["comparison"][2], json!({"previous": 3900, "projected": 4360}));
+}
+
+#[tokio::test]
+async fn embed_customer_view_reuses_its_stripe_reads_for_a_minute() {
+    let lab = Lab::new().await;
+    let token = lab.issue(Some(CUSTOMER_A), false).await;
+    let (status, first) = send(lab.request(M::GET, &lab.customer(CUSTOMER_A), &token)).await;
+    assert_eq!(status, Http::OK, "{first}");
+    let calls = lab.stripe_calls.load(Ordering::Relaxed);
+    assert!(calls >= 3, "the first read goes to Stripe: {calls}");
+    let (status, second) = send(lab.request(M::GET, &lab.customer(CUSTOMER_A), &token)).await;
+    assert_eq!(status, Http::OK);
+    assert_eq!(lab.stripe_calls.load(Ordering::Relaxed), calls, "no Stripe call on the second read");
+    assert_eq!(second["usage"], first["usage"]);
+    assert_eq!(second["invoice"], first["invoice"]);
+}
+
+#[tokio::test]
+async fn embed_rate_limit_is_per_customer_and_questions_have_their_own_bucket() {
+    let lab = Lab::new().await;
+    let moss = lab.issue(Some(CUSTOMER_A), true).await;
+    let finch = lab.issue(Some(CUSTOMER_B), true).await;
+    let mut served = 0;
+    loop {
+        let (status, body) = send(lab.request(M::GET, &lab.customer(CUSTOMER_A), &moss)).await;
+        if status == Http::TOO_MANY_REQUESTS {
+            assert_eq!(body["error"]["code"], "rate_limited", "{body}");
+            break;
+        }
+        assert_eq!(status, Http::OK, "{body}");
+        served += 1;
+        assert!(served <= 200, "the read bucket holds 60, plus one a second refilled");
+    }
+    assert!(served >= 58, "one customer gets the read bucket: {served}");
+    let (status, body) = send(lab.request(M::GET, &lab.customer(CUSTOMER_B), &finch)).await;
+    assert_eq!(status, Http::OK, "another customer of the same host is not slowed: {body}");
+    let (status, receipt) = send(lab.question(INVOICE, &moss)).await;
+    assert_eq!(status, Http::CREATED, "{receipt}");
+}
+
 #[tokio::test]
 #[ignore = "local demo fixture, stays up until its owner file is removed"]
 async fn embed_browser_fixture() {
     let path = PathBuf::from(std::env::var_os("PRICELAB_EMBED_FIXTURE_FILE").unwrap());
     let lab = Lab::new().await;
+    lab.flag(Flag::MoneyLevers, true).await;
+    // PRICELAB_EMBED_FIXTURE_CASE=replay_row writes the replay row behind the switch diff, so
+    // the change card can show its amounts. Unset, the replay has no row for the customer.
+    if std::env::var("PRICELAB_EMBED_FIXTURE_CASE").as_deref() == Ok("replay_row") {
+        lab.replay_row_for_moss();
+    }
     let config = json!({ "apiBase": lab.base, "key": lab.key, "customer": CUSTOMER_A });
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -384,9 +566,11 @@ async fn embed_browser_fixture() {
     }
 }
 
-async fn stripe() -> (std::net::SocketAddr, Arc<AtomicBool>) {
+async fn stripe() -> (std::net::SocketAddr, Arc<AtomicBool>, Arc<AtomicUsize>) {
     let flag = Arc::new(AtomicBool::new(false));
     let state = flag.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
     let router = Router::new()
         .route("/v1/subscriptions/{id}", get(|| async {
             Json(json!({"customer": CUSTOMER_A, "items":{"data":[
@@ -412,13 +596,17 @@ async fn stripe() -> (std::net::SocketAddr, Arc<AtomicBool>) {
                 {"id":"il_moss_plan","description":"Studio plan","amount":3900,"quantity":1},
                 {"id":LINE,"description":"Document reviews","amount":460,"quantity":23}
             ]}))
+        }))
+        .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            next.run(req)
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    (address, flag)
+    (address, flag, calls)
 }
 
 fn draft(finalized: bool) -> Value {

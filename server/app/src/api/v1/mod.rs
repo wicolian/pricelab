@@ -273,7 +273,7 @@ impl KeyMaker {
     pub(super) fn permits(&self, scope: Scope) -> bool {
         match self {
             Self::Active(role) => scope_roles(scope).has(*role),
-            Self::Unknown => matches!(scope, Scope::Read | Scope::OntologyRead | Scope::PolicyRead | Scope::IngestWrite),
+            Self::Unknown => matches!(scope, Scope::Read | Scope::OntologyRead | Scope::PolicyRead | Scope::IngestWrite | Scope::Embed),
             Self::Inactive => false,
         }
     }

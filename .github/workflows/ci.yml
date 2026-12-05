@@ -229,6 +229,7 @@ jobs:
           node-version: 26
           cache: pnpm
           cache-dependency-path: embed/pnpm-lock.yaml
+      - run: cmp ../server/contracts/flags.ts src/flags.ts
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test

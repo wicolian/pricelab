@@ -3205,7 +3205,7 @@
             "items": {
               "type": "string"
             },
-            "description": "read, ingest:write, ontology:read, write, switch:write, switch:approve, webhooks:write, quote:write"
+            "description": "read, ingest:write, ontology:read, write, switch:write, switch:approve, webhooks:write, quote:write, embed"
           },
           "environment": {
             "type": [

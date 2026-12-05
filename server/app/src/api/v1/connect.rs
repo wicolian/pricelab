@@ -123,7 +123,7 @@ pub async fn ontology_approve(State(app): State<App>, c: Ctx<OntologyScope>, Pat
 #[derive(Deserialize, ToSchema)]
 pub struct KeyIn {
     pub name: Option<String>,
-    /// read, ingest:write, ontology:read, write, switch:write, switch:approve, webhooks:write, quote:write
+    /// read, ingest:write, ontology:read, write, switch:write, switch:approve, webhooks:write, quote:write, embed
     pub scopes: Option<Vec<String>>,
     /// live or test; must be the workspace's own
     pub environment: Option<String>,

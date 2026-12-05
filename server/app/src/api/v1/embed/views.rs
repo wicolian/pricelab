@@ -33,6 +33,8 @@ pub(in crate::api::v1) async fn admin(
                 return Err(denied());
             }
             super::super::need_flag(&app, ws, Flag::LedgerCheck).await?;
+            // Saved findings are the money levers' output: GET /v1/levers needs this flag too.
+            super::super::need_flag(&app, ws, Flag::MoneyLevers).await?;
             ledger(ws, demo)
         }
         "ontology" => ontology(ws, demo),

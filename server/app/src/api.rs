@@ -2845,12 +2845,16 @@ async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Exte
             }
         }
     };
+    // an embed key only mints browser tokens for read-only views: it never also moves money
+    if scopes.contains(&Scope::Embed) && scopes.iter().any(|s| Scope::MONEY.contains(s)) {
+        return Err(refusal(StatusCode::BAD_REQUEST, "error", "An embed key cannot also hold switch:write, switch:approve or quote:write. Make a separate key"));
+    }
     // a key never does more than its maker's role does in the app: each scope past the harness
     // and read ones needs the role set of the routes it opens
     let role = caller.as_ref().and_then(|c| c.role);
     for s in &scopes {
         let (needs_role, who) = match s {
-            Scope::IngestWrite | Scope::PolicyRead | Scope::OntologyRead | Scope::Read => (false, ""),
+            Scope::IngestWrite | Scope::PolicyRead | Scope::OntologyRead | Scope::Read | Scope::Embed => (false, ""),
             Scope::Write => (true, "an owner, admin, finance or developer member"),
             Scope::SwitchWrite | Scope::QuoteWrite => (true, "an owner, admin or finance member"),
             Scope::SwitchApprove | Scope::WebhooksWrite => (true, "an owner or admin"),

@@ -49,7 +49,7 @@ fn upstream(_error: impl std::fmt::Display) -> V1Error {
     )
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Usage {
     label: String,
     used: f64,
@@ -308,7 +308,7 @@ fn approved_change(ws: &Ws, customer: &Customer) -> Result<Option<Value>, V1Erro
         return Ok(None);
     };
     let replay = ws.db.get::<crate::replay::Replay>("replay")?;
-    let comparison = replay
+    let projected_bills = replay
         .as_ref()
         .filter(|r| {
             r.status == "done"
@@ -325,13 +325,19 @@ fn approved_change(ws: &Ws, customer: &Customer) -> Result<Option<Value>, V1Erro
             Some(row.actual_cents.iter().zip(projected).take(3)
                 .map(|(previous, projected)| json!({"previous": previous, "projected": projected}))
                 .collect::<Vec<_>>())
-        })
-        .unwrap_or_default();
+        });
+    // The switch diff writes 0 for both amounts when its replay has no row for the customer.
+    // Show amounts only when that replay row exists, so the card never shows a made-up $0.00.
+    let (previous, projected) = if projected_bills.is_some() {
+        (amounts["pays_now_cents"].clone(), amounts["would_pay_cents"].clone())
+    } else {
+        (Value::Null, Value::Null)
+    };
     // Replay rows are already recorded in the customer's invoice currency.
     Ok(Some(json!({
         "new_plan": diff["model_name"], "starts_at": starts, "currency": customer.currency,
-        "previous": amounts["pays_now_cents"], "projected": amounts["would_pay_cents"],
-        "comparison": comparison,
+        "previous": previous, "projected": projected,
+        "comparison": projected_bills.unwrap_or_default(),
     })))
 }
 
@@ -356,8 +362,7 @@ pub(in crate::api::v1) async fn get(
         return Err(denied());
     }
     let (snapshot, customer) = find(ws, &customer)?;
-    let (usage, invoice) =
-        tokio::join!(usage(ws, &snapshot, &customer), invoice_view(ws, &customer));
+    let (usage, invoice) = stripe_reads(ws, &snapshot, &customer).await;
     let questions = invoice::questions(&ws.db, Some(&customer.id))
         .iter()
         .filter(|q| q.line_key.starts_with("embed:"))
@@ -380,6 +385,78 @@ pub(in crate::api::v1) async fn get(
             "change": change,
         }),
     ))
+}
+
+type StripeReads = (Result<Vec<Usage>, V1Error>, Result<Option<Value>, V1Error>);
+
+/// How long one customer's Stripe reads are reused. A host page in front of many customers
+/// would otherwise spend the workspace's Stripe rate limit on reloads.
+const CACHE_SECONDS: u64 = 60;
+/// Most customers kept at once in this process. Past it, expired entries go first, then all.
+const CACHE_ENTRIES: usize = 2_048;
+
+#[derive(Clone)]
+struct CachedReads {
+    at: std::time::Instant,
+    usage: Value,
+    invoice: Value,
+}
+
+type CacheKey = (String, String, String);
+
+fn cache() -> &'static std::sync::Mutex<std::collections::HashMap<CacheKey, CachedReads>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<CacheKey, CachedReads>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The customer's usage and next invoice from Stripe, reused for up to 60 seconds per
+/// workspace, Stripe account and customer. Failed reads are never kept.
+async fn stripe_reads(ws: &Ws, snapshot: &Snapshot, customer: &Customer) -> StripeReads {
+    let key = (
+        ws.id.clone(),
+        super::super::super::ws_account(ws).to_owned(),
+        customer.id.clone(),
+    );
+    let now = std::time::Instant::now();
+    let fresh = |entry: &CachedReads| {
+        now.saturating_duration_since(entry.at) < std::time::Duration::from_secs(CACHE_SECONDS)
+    };
+    let hit = cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .filter(|entry| fresh(entry))
+        .cloned();
+    if let Some(entry) = hit {
+        let usage = serde_json::from_value::<Vec<Usage>>(entry.usage).map_err(V1Error::internal);
+        return (usage, Ok(Some(entry.invoice).filter(|v| !v.is_null())));
+    }
+    let (usage, invoice) =
+        tokio::join!(usage(ws, snapshot, customer), invoice_view(ws, customer));
+    if let (Ok(read), Ok(draft)) = (&usage, &invoice)
+        && let Ok(usage) = serde_json::to_value(read)
+    {
+        let mut all = cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if all.len() >= CACHE_ENTRIES {
+            all.retain(|_, entry| fresh(entry));
+            if all.len() >= CACHE_ENTRIES {
+                all.clear();
+            }
+        }
+        all.insert(
+            key,
+            CachedReads {
+                at: now,
+                usage,
+                invoice: draft.clone().unwrap_or(Value::Null),
+            },
+        );
+    }
+    (usage, invoice)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
