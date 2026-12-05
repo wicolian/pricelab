@@ -1,0 +1,96 @@
+.job-tabs {
+  display: flex;
+  gap: 24px;
+  padding: 0 32px;
+  border-bottom: 1px solid var(--hairline);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.job-tabs a {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 52px;
+  padding: 0 4px;
+  border-bottom: 1px solid transparent;
+  color: var(--ink-3);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.job-tabs a:hover { color: var(--ink); }
+.job-tabs a[aria-current='page'] { border-color: var(--blue); color: var(--ink); }
+.job-tabs a:focus-visible { outline-offset: -3px; }
+.job-page { display: grid; min-width: 0; gap: 24px; }
+.job-page > * { min-width: 0; }
+.job-header, .job-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.job-header h1 { margin: 0 0 8px; }
+.job-header p { margin: 0; max-width: 60ch; color: var(--ink-3); line-height: 1.5; }
+.job-header > div, .job-row > div { min-width: 0; overflow-wrap: anywhere; }
+.job-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.job-action { width: fit-content; min-height: 40px; }
+.job-link { display: inline-flex; align-items: center; min-height: 36px; }
+.job-section { display: grid; gap: 16px; }
+.job-section :is(h2, p), .job-chart-card :is(h2, p), .job-row :is(h2, p), .job-meta { margin: 0; }
+.job-section h2, .job-chart-card h2, .job-row h2 { overflow-wrap: anywhere; }
+.job-row p + p, .job-row strong + p, .job-row h2 + p, .job-chart-card h2 + p { margin-top: 4px; }
+.job-number { font-size: clamp(32px, 5vw, 56px); font-variant-numeric: tabular-nums; }
+.job-list { list-style: none; margin: 0; padding: 0; }
+.job-list li { padding: 16px 0; overflow-wrap: anywhere; }
+.job-list li + li { border-top: 1px solid var(--hairline); }
+.job-list li:last-child { padding-bottom: 0; }
+.job-search { display: grid; gap: 8px; max-width: 100%; color: var(--ink-2); font-size: 14px; }
+.job-search :is(input, select) {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  background: var(--sheet);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  font: inherit;
+}
+.job-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.job-fee { display: grid; align-content: start; gap: 8px; }
+.job-fee input[type='range'] { width: 100%; min-height: 32px; margin: 0; accent-color: var(--blue); }
+.job-chart { width: 100%; min-width: 0; height: 248px; margin-top: 16px; }
+.job-grid > * { min-width: 0; }
+.job-chart-data { margin-top: 12px; }
+.job-chart-empty { padding: 16px 0 0; color: var(--ink-3); }
+.job-chart-data summary, .job-details summary, .job-ledger details summary { min-height: 36px; cursor: pointer; padding: 8px 0; }
+.job-chart-data table, .job-ledger { width: 100%; }
+.job-chart-data tbody th, .job-ledger tbody th { position: static; color: var(--ink); overflow-wrap: anywhere; white-space: normal; }
+.job-ledger { min-width: 700px; }
+.job-ledger th:first-child { min-width: 152px; }
+.job-ledger td { white-space: nowrap; }
+.job-ledger th, .job-ledger td { padding-inline: 12px; }
+.job-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.job-swatch { width: 8px; height: 8px; border-radius: 50%; }
+.job-legend .chip, .job-controls .chip { display: inline-flex; align-items: center; gap: 8px; height: auto; min-height: 36px; white-space: normal; text-align: left; }
+.job-legend .chip[aria-pressed='false'] { opacity: .64; }
+.job-controls .chip[aria-pressed='true'] { border-color: var(--blue); background: var(--blue-wash); color: var(--ink); }
+.job-meter-list { margin: 0; }
+.job-meter-list dd { margin: 0 0 8px; color: var(--ink-3); }
+.job-received { display: inline-flex; align-items: center; gap: 4px; }
+.job-estimate { display: flex; flex-wrap: wrap; gap: 24px; margin: 0; }
+.job-estimate dt { color: var(--ink-3); }
+.job-estimate dd { margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+.job-danger { color: var(--loss-t, var(--bar-loss)); border-color: currentColor; }
+.job-switch-next { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; }
+
+@media (max-width: 640px) {
+  .job-tabs { gap: 16px; padding-inline: 16px; }
+  .job-tabs a, .job-action, .job-link, .job-controls .btn, .job-controls .chip, .job-search :is(input, select) { min-height: 48px; }
+  .job-page { gap: 16px; }
+  .job-fields { grid-template-columns: minmax(0, 1fr); }
+  .job-chart { height: 224px; }
+  .job-page .job-search, .job-header .job-action { width: 100%; }
+  .job-page .figure .value { overflow-wrap: anywhere; }
+}

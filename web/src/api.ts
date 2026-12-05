@@ -435,11 +435,12 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, init?: { method?: string; body?: unknown; headers?: Record<string, string> }): Promise<T> {
+export async function api<T>(path: string, init?: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal }): Promise<T> {
   const res = await fetch(path, {
     method: init?.method ?? 'GET',
     headers: init?.body || init?.headers ? { ...(init.body ? { 'content-type': 'application/json' } : {}), ...init.headers } : undefined,
     body: init?.body ? JSON.stringify(init.body) : undefined,
+    signal: init?.signal,
   })
   const text = await res.text()
   let data: unknown = null
@@ -449,8 +450,11 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
     throw new ApiError(res.status, 'The pricelab server sent something that is not JSON. Is it running?')
   }
   if (!res.ok) {
-    const body = data as { error?: string; code?: string } | null
-    throw new ApiError(res.status, body?.error ?? `request failed (${res.status})`, body?.code)
+    const body = data as { error?: string | { message?: string; code?: string }; code?: string } | null
+    const detail = body?.error
+    const message = typeof detail === 'string' ? detail : detail?.message
+    const code = typeof detail === 'string' ? body?.code : detail?.code ?? body?.code
+    throw new ApiError(res.status, message ?? `Request failed (${res.status})`, code)
   }
   return data as T
 }
