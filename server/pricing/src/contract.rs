@@ -34,6 +34,9 @@ pub struct Contract {
     pub overrides: Vec<Override>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<Commit>,
+    /// a minimum spend each billing period; a shortfall is billed as a top-up
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<Minimum>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits: Option<Credits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,6 +154,16 @@ impl Override {
             | Override::Amount { charge, .. } => Some(charge),
         }
     }
+}
+
+/// a minimum spend for each billing period, for example at least $500 a month of usage. a
+/// period the term cuts short has the minimum prorated by days. the top-up does not count
+/// toward a yearly commit
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Minimum {
+    pub per_period: Cents,
+    #[serde(default)]
+    pub counts: Counts,
 }
 
 /// a yearly minimum spend. a shortfall is billed as a true-up at the end of each contract year
@@ -378,6 +391,9 @@ impl Contract {
 
     fn check_blocks(&self) -> Result<(), Error> {
         let bad = |m: String| Err(Error::Invalid(m));
+        if self.minimum.as_ref().is_some_and(|m| m.per_period < 0) {
+            return bad("minimum.per_period cannot be negative".into());
+        }
         if let Some(cm) = &self.commit
             && (cm.years.is_empty() || cm.years.iter().any(|y| *y < 0))
         {

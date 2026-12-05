@@ -342,3 +342,27 @@ fn stripe_mapping_says_which_blocks_stripe_prices_and_which_pricelab_computes() 
         .join("; ");
     assert!(words.contains("coupon with duration"), "{words}");
 }
+
+#[test]
+fn fixture_3_a_monthly_minimum_tops_up_a_short_month_and_is_prorated_when_the_term_ends_mid_month()
+{
+    let mut c = fixtures::volume_tiers();
+    c.minimum = Some(pricelab_pricing::Minimum {
+        per_period: 15_000,
+        counts: pricelab_pricing::Counts::Usage,
+    });
+    let s = statement(&c, &fixtures::volume_usage(), day(2026, 5, 1)).unwrap();
+    // $100.00 + $50.00 top-up; $80.01 + $69.99; $1,500.00 is past the minimum; no usage = $150.00
+    assert_eq!(totals(&s), vec![15_000, 15_000, 150_000, 15_000]);
+    assert_eq!(s.invoices[1].lines.last().unwrap().kind, LineKind::Minimum);
+    // the term ends on 16 april: 15 of 30 days of $150.00 = $75.00
+    c.end = Some(day(2026, 4, 16));
+    let s = statement(&c, &fixtures::volume_usage(), day(2026, 5, 1)).unwrap();
+    assert_eq!(s.invoices.last().unwrap().total, 7_500);
+    let words = pricelab_pricing::contract_words(&c).join(" ");
+    assert!(
+        words.contains("Minimum: at least $150.00 of usage each billing period")
+            && !words.contains("No minimum"),
+        "{words}"
+    );
+}

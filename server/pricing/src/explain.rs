@@ -194,8 +194,21 @@ fn window_words(from: Option<NaiveDate>, until: Option<NaiveDate>) -> String {
 /// the commit, credits, bands and tenants in plain words
 fn block_words(c: &Contract) -> Vec<String> {
     let mut out = vec![];
+    if let Some(m) = &c.minimum {
+        let what = match m.counts {
+            Counts::Usage => "of usage",
+            Counts::All => "in all",
+        };
+        out.push(format!(
+            "Minimum: at least {} {what} each billing period; a shortfall is billed as a top-up.",
+            fmt_cents(m.per_period)
+        ));
+    }
     match &c.commit {
-        None => out.push("No minimum: they pay only for what they use.".into()),
+        None if c.minimum.is_none() => {
+            out.push("No minimum: they pay only for what they use.".into());
+        }
+        None => {}
         Some(cm) => {
             let years: Vec<String> = cm
                 .years

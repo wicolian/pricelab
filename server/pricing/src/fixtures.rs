@@ -88,6 +88,7 @@ fn contract(
         billing: billing(fixed_fees),
         overrides: vec![],
         commit: None,
+        minimum: None,
         credits: None,
         bands: None,
         account: None,
