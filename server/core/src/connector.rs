@@ -48,3 +48,69 @@ impl CostSource for Unavailable {
         Box::pin(async move { (view, vec![]) })
     }
 }
+
+/// the cost sources one workspace reads besides the built-in providers. each
+/// workspace builds its own from its own config and keys when it is created, so a
+/// workspace only ever reads its own sources: there is no list shared by the server.
+#[derive(Clone, Default)]
+pub struct CostSources(Vec<std::sync::Arc<dyn CostSource>>);
+
+impl CostSources {
+    /// add a source. give its lines a [`crate::sources::Provider`] from
+    /// [`crate::sources::Provider::register`]. sources are read in the order added.
+    pub fn register(&mut self, source: std::sync::Arc<dyn CostSource>) {
+        self.0.push(source);
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &std::sync::Arc<dyn CostSource>> {
+        self.0.iter()
+    }
+}
+
+impl std::fmt::Debug for CostSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.iter().map(CostSource::id)).finish()
+    }
+}
+
+impl CostSource for std::sync::Arc<dyn CostSource> {
+    fn id(&self) -> &str {
+        self.as_ref().id()
+    }
+
+    fn collect(&self, from: i64, to: i64) -> BoxFuture<'_, (SourceView, Vec<CostLine>)> {
+        self.as_ref().collect(from, to)
+    }
+}
+
+/// one customer in a usage billing system, by every id it answers to
+/// (its external id and its ingest aliases)
+#[derive(Clone, Debug, Default)]
+pub struct UsageCustomer {
+    pub ids: Vec<String>,
+}
+
+/// what a usage billing system holds, read once for the data sources report
+#[derive(Clone, Debug, Default)]
+pub struct UsageAccount {
+    /// the first page of customers
+    pub customers: Vec<UsageCustomer>,
+    /// true when there are more customers than the first page
+    pub more: bool,
+    /// how many billable metrics it has
+    pub metrics: usize,
+}
+
+/// a usage billing system pricelab reads next to the main billing account, for
+/// example metronome. read only.
+pub trait UsageBilling: Send + Sync {
+    /// short lowercase id, for example "metronome"
+    fn id(&self) -> &str;
+    fn name(&self) -> &str;
+    fn read(&self) -> BoxFuture<'_, anyhow::Result<UsageAccount>>;
+}

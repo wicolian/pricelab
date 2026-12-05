@@ -3,6 +3,7 @@
 //! post), and outcome pricing gets a metronome rate card for contract deals.
 
 use anyhow::{bail, Result};
+use pricelab_core::connector::{BoxFuture, UsageAccount, UsageBilling, UsageCustomer};
 use serde_json::{json, Value};
 
 const BASE: &str = "https://api.metronome.com";
@@ -204,5 +205,46 @@ impl Metronome {
             products.push(json!({"label": label, "product_id": pid, "billable_metric_id": metric, "price_cents": cents}));
         }
         Ok(json!({"rate_card_id": card_id, "name": name, "products": products}))
+    }
+}
+
+/// metronome as a [`UsageBilling`] source: the first page of customers (with the ids
+/// each answers to) and the billable metrics, read only
+impl UsageBilling for Metronome {
+    fn id(&self) -> &str {
+        "metronome"
+    }
+
+    fn name(&self) -> &str {
+        "Metronome"
+    }
+
+    fn read(&self) -> BoxFuture<'_, Result<UsageAccount>> {
+        Box::pin(async move {
+            let m = self.clone().read_only().why("Connect your data: Metronome customers and billable metrics");
+            // both calls run, so the activity log shows both even when the first fails
+            let customers = m.get("/v1/customers?limit=100").await;
+            let metrics = m.get("/v1/billable-metrics?limit=100").await;
+            let (c, b) = (customers?, metrics?);
+            Ok(usage_account(&c, &b))
+        })
+    }
+}
+
+fn usage_account(customers: &Value, metrics: &Value) -> UsageAccount {
+    let customers_out = customers["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let ext = c["external_id"].as_str().into_iter();
+            let aliases = c["ingest_aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str());
+            UsageCustomer { ids: ext.chain(aliases).map(String::from).collect() }
+        })
+        .collect();
+    UsageAccount {
+        customers: customers_out,
+        more: customers["next_page"].is_string(),
+        metrics: metrics["data"].as_array().map_or(0, Vec::len),
     }
 }

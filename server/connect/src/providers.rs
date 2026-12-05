@@ -181,6 +181,8 @@ pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, 
         Provider::VercelAiGateway => vercel(owner, c, from, to).await,
         Provider::Litellm => litellm(owner, c, from, to).await,
         Provider::Bedrock | Provider::Vertex => Err(CallError { status: 0, message: p.unsupported().unwrap_or("").into() }),
+        // a registered source brings its own CostSource; a key alone can not read it
+        Provider::Other(r) => Err(CallError { status: 0, message: format!("{} has no built-in reader", r.name) }),
     };
     match res {
         Ok((lines, attribution, note)) => {
