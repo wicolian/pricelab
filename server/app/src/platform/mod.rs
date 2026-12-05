@@ -6,11 +6,15 @@
 
 pub mod audit;
 pub mod flags;
+pub mod members;
+pub mod roles;
 pub mod sqlite;
 
 use anyhow::Result;
 use audit::{Actor, Entry, Event};
 use flags::{Flag, FlagSet, Scope};
+use members::Member;
+use roles::Role;
 use serde_json::json;
 
 #[derive(Clone)]
@@ -88,6 +92,69 @@ impl Gov {
     pub async fn audit(&self, tenant: &str) -> Result<Vec<Entry>> {
         match &self.backend {
             Backend::Sqlite(s) => s.audit(tenant),
+        }
+    }
+
+    /// the role of a workspace's browser session: owner, recorded at first use
+    pub async fn session_role(&self, workspace: &str) -> Result<Role> {
+        match &self.backend {
+            Backend::Sqlite(s) => s.session_role(workspace, now()),
+        }
+    }
+
+    /// invite a member with a role. the token is returned once and never stored
+    pub async fn add_member(&self, workspace: &str, role: Role, name: &str, by: Actor) -> Result<(String, Member)> {
+        let token = members::new_token()?;
+        let m = Member {
+            id: format!("mem_{}", uuid::Uuid::new_v4().simple()),
+            workspace: workspace.into(),
+            kind: "member".into(),
+            role,
+            name: name.into(),
+            prefix: Some(members::shown_prefix(&token)),
+            created_at: now(),
+            created_by: format!("{}:{}", by.kind, by.id),
+            revoked_at: None,
+        };
+        let ev = Event {
+            tenant: workspace.into(),
+            actor: by,
+            action: "member.invited".into(),
+            target_type: "member".into(),
+            target_id: m.id.clone(),
+            detail: json!({"role": role, "prefix": m.prefix}),
+        };
+        match &self.backend {
+            Backend::Sqlite(s) => s.add_member(&m, &members::token_hash(&token), ev, now())?,
+        };
+        Ok((token, m))
+    }
+
+    /// the member a token belongs to, if it is known and not revoked
+    pub async fn find_member(&self, token: &str) -> Result<Option<Member>> {
+        let found = match &self.backend {
+            Backend::Sqlite(s) => s.find_member(&members::token_hash(token))?,
+        };
+        Ok(found.filter(|m| m.revoked_at.is_none()))
+    }
+
+    pub async fn members(&self, workspace: &str) -> Result<Vec<Member>> {
+        match &self.backend {
+            Backend::Sqlite(s) => s.members(workspace),
+        }
+    }
+
+    pub async fn revoke_member(&self, workspace: &str, id: &str, by: Actor) -> Result<bool> {
+        let ev = Event {
+            tenant: workspace.into(),
+            actor: by,
+            action: "member.revoked".into(),
+            target_type: "member".into(),
+            target_id: id.into(),
+            detail: json!({}),
+        };
+        match &self.backend {
+            Backend::Sqlite(s) => s.revoke_member(workspace, id, ev, now()),
         }
     }
 }
