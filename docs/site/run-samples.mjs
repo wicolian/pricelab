@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // runs every code sample in docs/site/pages and fails when one breaks.
 //
-//   node docs/site/run-samples.mjs            demo and offline samples (CI runs this; no secrets)
+//   node docs/site/run-samples.mjs            demo and offline samples (no secrets)
+//   node docs/site/run-samples.mjs --offline  offline samples only (CI blocks on this)
+//   node docs/site/run-samples.mjs --demo     live demo samples only (CI runs this without blocking)
 //   node docs/site/run-samples.mjs --local    local samples too, against PRICELAB_URL with PRICELAB_API_KEY
 //                                             (scripts/local-stack.sh starts a throwaway server and calls this)
 //   --only <page>   one page, for example --only quickstart
@@ -22,6 +24,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..', '..')
 const args = process.argv.slice(2)
 const local = args.includes('--local')
+const offlineOnly = args.includes('--offline')
+const demoOnly = args.includes('--demo')
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null
 const CODE = new Set(['sh', 'bash', 'js', 'mjs', 'ts', 'python', 'py'])
 const MODES = new Set(['demo', 'local', 'offline', 'none'])
@@ -80,7 +84,15 @@ function main() {
     console.error('run-samples: --local needs PRICELAB_URL and PRICELAB_API_KEY. scripts/local-stack.sh sets both.')
     process.exit(2)
   }
-  const want = (s) => s.run === 'demo' || s.run === 'offline' || (local && s.run === 'local')
+  if (offlineOnly && demoOnly) {
+    console.error('run-samples: use --offline or --demo, not both.')
+    process.exit(2)
+  }
+  const want = (s) => {
+    if (offlineOnly) return s.run === 'offline'
+    if (demoOnly) return s.run === 'demo'
+    return s.run === 'demo' || s.run === 'offline' || (local && s.run === 'local')
+  }
   if (args.includes('--list')) {
     for (const s of all) console.log(`${want(s) ? 'run ' : 'skip'}  ${s.run.padEnd(7)} ${s.page}.md:${s.line}${s.run === 'none' ? `  (${s.why})` : ''}`)
     return

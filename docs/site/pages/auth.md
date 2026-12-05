@@ -10,7 +10,7 @@ section: Reference
 
 A workspace api key looks like `pl_test_...` or `pl_live_...`. Keys belong to the workspace, not to a person. A test key works only in a test workspace and a live key only in a live one (`environment_mismatch`). pricelab stores a prefix and a peppered hash, never the key: the answer that makes a key shows it once.
 
-Make one in the app (Settings, API keys) or with `POST /v1/keys` from the app session. A key never opens more than its maker's role does: a developer cannot make a key that moves money.
+Make one with `POST /v1/keys` from a signed-in browser session. On your own local pricelab that session is the workspace owner, so the call needs no key. When the server has `PRICELAB_INGEST_TOKEN` set, send that token as the bearer instead. Keys are off until the server has `PRICELAB_KEY_PEPPER` (`keys_off`). An api key cannot make keys. A keys screen in the app is <span class="soon">coming</span>. A key never opens more than its maker's role does: a developer cannot make a key that moves money.
 
 The scopes, read from the server code when the docs build: {{scopes}}.
 

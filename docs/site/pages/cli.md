@@ -11,7 +11,7 @@ One file, `npm/cli.mjs`, no dependencies, Node 20 or newer. It does two jobs:
 - with no command (or `init`, `seed`), it downloads the pricelab server for your machine from the GitHub release, checks its SHA-256 and runs it on `http://localhost:8080`;
 - with an api command, it asks a running pricelab over `/v1` with an api key. No download.
 
-Until the npm package is published, run it as `npx github:wicolian/pricelab <command>`, or from a clone as `node npm/cli.mjs <command>`.
+Today, run it from a clone of this branch: `node npm/cli.mjs <command>`. The npx form, `npx github:wicolian/pricelab <command>`, serves v0.2.0, which has no api commands, so it works only after the next release.
 
 ## Help
 
