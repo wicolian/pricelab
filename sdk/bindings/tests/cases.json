@@ -1,0 +1,42 @@
+{
+  "contract": "fixture-1-enterprise",
+  "book": {
+    "from": "2026-04-01",
+    "to": "2026-05-01",
+    "rounding": "half_up",
+    "total": 45074
+  },
+  "margin": {
+    "to": "2026-05-01",
+    "cost_cents": 20000,
+    "revenue_cents": 40567,
+    "margin_pct": 50.7
+  },
+  "quote": {
+    "input": {"expected_cost_micros": 10000, "target_margin_pct": "83.33333333333334"},
+    "output": {"price_cents": 7, "currency": "usd"}
+  },
+  "wide_quote": {
+    "input": "{\"expected_cost_micros\":9223372036854775807,\"target_margin_pct\":\"99.99\"}",
+    "output": "{\"price_cents\":9223372036854775807,\"currency\":\"usd\"}"
+  },
+  "audr": {
+    "now": 1785542400,
+    "record": {
+      "spec_version": "1.1.0",
+      "record_id": "offline-record-1",
+      "emitter": {"component": "harness"},
+      "timing": {"event_time": "2026-08-01T00:00:00Z"},
+      "resource": {"name": "fictional-model", "type": "model", "operation": "generation"},
+      "run": {"run_id": "offline-run-1", "span_id": "call-1"},
+      "usage": {"llm": {"input_tokens": 10, "output_tokens": 3}},
+      "attribution": {"environment": "test", "account_id": "fictional-customer"}
+    },
+    "keep": {"status": "keep", "record_id": "offline-record-1"},
+    "ignore": {
+      "status": "ignore",
+      "record_id": "offline-record-1",
+      "reason": "attribution.environment is missing, so the spec says not to rate it"
+    }
+  }
+}

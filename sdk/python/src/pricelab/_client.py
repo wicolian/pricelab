@@ -37,6 +37,8 @@ from ._audr import (
     uuid7,
 )
 
+from .offline import _load_native
+
 SDK_NAME = "pricelab"
 SDK_VERSION = "0.1.0"
 
@@ -323,6 +325,34 @@ class Client:
             return None
         return Run(self, who, feature=feature or (c.feature if c else None), run_type="single_call")
 
+    def price_contract(self, request: Mapping[str, object]) -> dict[str, Any]:
+        """Price an inline contract locally when available, otherwise through the API."""
+        native = _load_native()
+        if native is not None:
+            return cast(dict[str, Any], json.loads(native.price_contract(json.dumps(dict(request)))))
+        return cast(dict[str, Any], self._pricing_post("contracts", request)["statement"])
+
+    def customer_margin(self, request: Mapping[str, object]) -> dict[str, Any]:
+        """Calculate margin from caller-provided usage and cost in the price book's currency."""
+        native = _load_native()
+        if native is not None:
+            return cast(dict[str, Any], json.loads(native.customer_margin(json.dumps(dict(request)))))
+        current = self._pricing_post("what_if", {
+            "current": request["contract"],
+            "proposed": request["contract"],
+            "period": request["period"],
+            "cost_cents": request["cost_cents"],
+        })["current"]
+        return {field: current[field] for field in ("revenue_cents", "cost_cents", "margin_pct", "statement")}
+
+    def _pricing_post(self, route: str, request: Mapping[str, object]) -> dict[str, Any]:
+        if not self.enabled:
+            raise ValueError("PRICELAB_URL is not set")
+        status, raw = self._request(route, json.dumps(dict(request)).encode(), "application/json", self._o.send_timeout)
+        if not 200 <= status < 300:
+            raise ValueError(f"pricelab answered HTTP {status}")
+        return cast(dict[str, Any], json.loads(raw))
+
     def quote(self, request: QuoteRequest, key: str) -> Quote:
         """Issue a sandbox quote. Reuse the same idempotency key when retrying."""
         return cast(Quote, self._payment_post("quote", request, key))
@@ -605,6 +635,12 @@ class Client:
 
 class AsyncClient(Client):
     """the same client for asyncio code: check, decide, flush and send_records are coroutines and never block the loop"""
+
+    async def price_contract(self, request: Mapping[str, object]) -> dict[str, Any]:  # type: ignore[override]
+        return await asyncio.to_thread(super().price_contract, request)
+
+    async def customer_margin(self, request: Mapping[str, object]) -> dict[str, Any]:  # type: ignore[override]
+        return await asyncio.to_thread(super().customer_margin, request)
 
     async def quote(self, request: QuoteRequest, key: str) -> Quote:  # type: ignore[override]
         return await asyncio.to_thread(super().quote, request, key)

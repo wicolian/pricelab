@@ -167,3 +167,20 @@ Records go out in the background every 2 seconds or 50 records. Before a handler
 - Context (`withCustomer`, `run.with`) uses `AsyncLocalStorage`: Node, Bun, Deno, and Cloudflare Workers with `nodejs_compat`.
 
 Source available under the [pricelab License](LICENSE).
+
+## Offline pricing
+
+Build the private addon from the repo with `cd sdk/node && pnpm build` and install that local package alongside `@pricelab/sdk`. The client loads it when you call `client.priceContract({ contract, period })` or `client.customerMargin({ contract, period, cost_cents })`. Without the addon, these calls use `POST /v1/contracts` and `POST /v1/whatif` with the workspace's `what_if` flag and `ontology:read` scope. Contract and usage inputs stay local when the binding is loaded.
+
+For an edge or browser bundle, build with `sh sdk/wasm/build.sh` using Rust's `wasm32-unknown-unknown` target and `wasm-bindgen-cli 0.2.127`. Initialize the generated module and pass it to the browser-safe adapter:
+
+```ts
+import init, * as wasm from '@pricelab/sdk-wasm'
+import { createOfflinePricing } from '@pricelab/sdk/offline'
+
+await init()
+const pricing = createOfflinePricing(wasm)
+const preview = pricing.quotePrice({ expected_cost_micros: 10_000, target_margin_pct: '80' })
+```
+
+For Node clients that prefer WebAssembly, pass the initialized module as `createClient({ offline: wasm })`. Edge runtimes that provide preloaded Wasm can pass the bytes or compiled module to `init({ module_or_path })`. The built modules also expose raw string-in, string-out methods for the full signed 64-bit range. Use the [request examples](../bindings/README.md) for price books, AUDR and other inputs.

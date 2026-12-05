@@ -2,6 +2,10 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## offline sdk bindings
+
+- Node, WebAssembly and Python can calculate contract and price book amounts, customer margin and 402 unit prices, and validate one AUDR record from caller-provided JSON. The TypeScript and Python clients try the local binding for inline contract pricing and margin, with the existing versioned API as the fallback.
+
 ## pricing engine, money levers and test quotes
 
 - `what_if` opens `GET /v1/contracts` for approved contract IDs and inline contract calculations at `POST /v1/contracts`, `/v1/whatif` and `/v1/replay`. API keys need `ontology:read`. Send recorded usage and a cutoff date. The API returns engine invoice lines and reports whether Stripe can represent the shape. Its label is `priced by pricelab, not by Stripe`.

@@ -8,6 +8,8 @@ ROUTES = {
     "records": "/api/audr",
     # POST {customer, model}: allow, downgrade or cap
     "check": "/api/harness/check",
+    "contracts": "/v1/contracts",
+    "what_if": "/v1/whatif",
     "quote": "/v1/quotes",
     "paid": "/v1/paid-requests",
 }

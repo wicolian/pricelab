@@ -213,3 +213,83 @@ jobs:
           fi
           # mpp lists this dependency through disabled optional features.
           cargo audit --ignore RUSTSEC-2026-0387
+
+  sdk-node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.3.4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdk
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+      - name: rust json contract and binding lints
+        working-directory: sdk
+        run: |
+          cargo fmt -p pricelab-offline -p pricelab-node -p pricelab-wasm -p pricelab-python -- --check
+          cargo test --locked -p pricelab-offline
+          cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+          cargo deny --locked --config rust/deny.toml check
+          cargo audit
+      - name: typescript api fallback
+        run: PRICELAB_BINDING=api node sdk/bindings/tests/javascript.test.mjs
+      - name: build the node addon
+        working-directory: sdk/node
+        run: pnpm build
+      - name: node golden contracts
+        run: |
+          mkdir -p sdk/typescript/node_modules/@pricelab
+          ln -s ../../../node sdk/typescript/node_modules/@pricelab/sdk-node
+          PRICELAB_BINDING=node node sdk/bindings/tests/javascript.test.mjs
+
+  sdk-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdk
+      - run: cargo install --locked wasm-bindgen-cli --version 0.2.127
+      - name: build the browser module and run its golden contracts in node
+        run: |
+          sh sdk/wasm/build.sh
+          PRICELAB_BINDING=wasm node sdk/bindings/tests/javascript.test.mjs
+
+  sdk-python-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v10
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdk
+      - name: python api fallback
+        working-directory: sdk/python
+        run: |
+          uv sync --locked
+          uv run python ../bindings/tests/python_golden.py
+      - name: build a native wheel and test the installed package
+        working-directory: sdk/python
+        run: |
+          uv tool install maturin==1.16.0
+          maturin build --locked --release --compatibility linux --out dist/native
+          uv venv "$RUNNER_TEMP/pricelab-native" --python 3.11
+          uv pip install --python "$RUNNER_TEMP/pricelab-native/bin/python" dist/native/*.whl
+          "$RUNNER_TEMP/pricelab-native/bin/python" ../bindings/tests/python_golden.py native

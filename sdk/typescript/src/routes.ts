@@ -6,6 +6,8 @@ export const ROUTES = {
   records: '/api/audr',
   /** POST {customer, model}: allow, downgrade or cap */
   check: '/api/harness/check',
+  contracts: '/v1/contracts',
+  whatIf: '/v1/whatif',
   quote: '/v1/quotes',
   paid: '/v1/paid-requests',
 } as const

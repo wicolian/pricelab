@@ -10,6 +10,12 @@ export type { CallInfo, HarnessOptions, ClientOptions, RunOptions, WrapOptions }
 export { SPEC_VERSION, providerSlug, reportedCostOf, usageOf, uuidv7 } from './audr.ts'
 export type { AudrRecord, CheckResult, Decision, Environment, IngestResult, Operation, Outcome, RunType, Usage } from './audr.ts'
 export type { MiddlewareOptions } from './aisdk.ts'
+export { createOfflinePricing } from './offline.ts'
+export type {
+  AudrValidation, AudrValidationRequest, CustomerMargin, CustomerMarginRequest, Invoice,
+  MeterUsage, OfflineBinding, PriceBookRequest, PriceContractRequest, QuotePrice,
+  QuotePriceRequest, Statement,
+} from './offline.ts'
 export { PaymentApiError } from './payments.ts'
 export type { Quote, QuoteRequest, QuotedPrice, PaidReceipt, PaidRequest } from './payments.ts'
 

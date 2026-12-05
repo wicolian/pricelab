@@ -160,3 +160,17 @@ For your own AUDR records: `pl.record(record)` queues one; `pl.send_records([...
 - Streams are patched in place (the stream's class is swapped for a subclass that reports as it is read). A stream you stop reading is reported when you close it or it is garbage collected; one you never start reading is not reported.
 
 Source available under the [pricelab License](LICENSE).
+
+## Offline pricing
+
+The usual Python wheel works with the API. To build a native wheel from the repo:
+
+```sh
+cd sdk/python
+uv tool install maturin==1.16.0
+maturin build --locked --release --compatibility linux --out dist/native
+```
+
+Install the generated wheel in your application's virtual environment. It keeps the same `pricelab` package name. `Client.price_contract({"contract": contract, "period": period})` and `Client.customer_margin({"contract": contract, "period": period, "cost_cents": cost_cents})` use the extension when available, or call `POST /v1/contracts` and `POST /v1/whatif` with the workspace's `what_if` flag and `ontology:read` scope. `AsyncClient` has the same methods as coroutines.
+
+Use `from pricelab import offline` for the native JSON entry points, including standalone price books, 402 unit prices and AUDR validation. See the [request examples](../bindings/README.md).

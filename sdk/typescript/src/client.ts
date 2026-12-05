@@ -24,7 +24,13 @@ import {
 import { wrapAnthropic } from './anthropic.ts'
 import { wrapOpenAI } from './openai.ts'
 import { middleware, type MiddlewareOptions } from './aisdk.ts'
-import { endpoint } from './routes.ts'
+import { endpoint, type RouteName } from './routes.ts'
+import { nodeOffline } from './node-offline.ts'
+import {
+  createOfflinePricing, pricingJson, readPricingJson,
+  type CustomerMargin, type CustomerMarginRequest, type OfflineBinding,
+  type PriceContractRequest, type Statement,
+} from './offline.ts'
 import { PaymentApiError, type Quote, type QuoteRequest, type PaidReceipt, type PaidRequest } from './payments.ts'
 
 export const SDK_NAME = '@pricelab/sdk'
@@ -69,6 +75,8 @@ export interface ClientOptions {
   /** where warnings go. Default console.warn */
   warn?: (message: string) => void
   fetch?: typeof fetch
+  /** An initialized Wasm module, or another pricelab offline binding. Default: try the Node addon. */
+  offline?: OfflineBinding
 }
 
 export type HarnessOptions = ClientOptions
@@ -287,6 +295,35 @@ export class Client {
     return new Run(this, who, { feature: feature ?? ctx?.feature, runType: 'single_call' })
   }
 
+  /** Price an inline contract locally when a binding is installed, otherwise through the API. */
+  async priceContract(input: PriceContractRequest): Promise<Statement> {
+    const binding = this.o.offline ?? nodeOffline()
+    if (binding) return createOfflinePricing(binding).priceContract(input)
+    return (await this.pricingPost<{ statement: Statement }>('contracts', input)).statement
+  }
+
+  /** Calculate margin from caller-provided usage and cost in the price book's currency. */
+  async customerMargin(input: CustomerMarginRequest): Promise<CustomerMargin> {
+    const binding = this.o.offline ?? nodeOffline()
+    if (binding) return createOfflinePricing(binding).customerMargin(input)
+    const { contract, period, cost_cents } = input
+    const { current } = await this.pricingPost<{ current: CustomerMargin }>('whatIf', {
+      current: contract, proposed: contract, period, cost_cents,
+    })
+    return {
+      revenue_cents: current.revenue_cents,
+      cost_cents: current.cost_cents,
+      margin_pct: current.margin_pct,
+      statement: current.statement,
+    }
+  }
+
+  private async pricingPost<T>(route: 'contracts' | 'whatIf', input: object): Promise<T> {
+    const res = await this.postJson(route, pricingJson(input))
+    if (!res.ok) throw new Error(`pricelab answered HTTP ${res.status}`)
+    return readPricingJson<T>(await res.text())
+  }
+
   /** Issue a sandbox quote. Reuse the same idempotency key when retrying this request. */
   async quote(input: QuoteRequest, key: string): Promise<Quote> {
     if (!Number.isSafeInteger(input.expected_cost_micros)) throw new RangeError('expected_cost_micros must be a safe integer')
@@ -300,20 +337,24 @@ export class Client {
   }
 
   private async paymentPost<T extends Quote | PaidReceipt>(route: 'quote' | 'paid', input: object, key: string): Promise<T> {
-    if (!this.url) throw new Error('PRICELAB_URL is not set')
-    const res = await this.fetcher(endpoint(this.url, route), {
-      method: 'POST',
-      headers: { ...this.headers(), 'idempotency-key': key },
-      body: JSON.stringify(input),
-      redirect: 'error',
-      signal: AbortSignal.timeout(this.o.sendTimeoutMs),
-    })
+    const res = await this.postJson(route, JSON.stringify(input), key)
     if (!res.ok) throw new PaymentApiError(res.status)
     const out = (await res.json()) as T
     if (!Number.isSafeInteger(out?.price?.price_cents) || !Number.isSafeInteger(out?.price?.expected_cost_micros)) {
       throw new RangeError('pricelab returned an invalid price or a price outside the safe integer range')
     }
     return out
+  }
+
+  private async postJson(route: RouteName, body: string, key?: string): Promise<Response> {
+    if (!this.url) throw new Error('PRICELAB_URL is not set')
+    return this.fetcher(endpoint(this.url, route), {
+      method: 'POST',
+      headers: { ...this.headers(), ...(key === undefined ? {} : { 'idempotency-key': key }) },
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(this.o.sendTimeoutMs),
+    })
   }
 
   // ---- the guard ----
