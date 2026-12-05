@@ -17,7 +17,7 @@ use crate::contract::{
 use crate::money::{Qty, Rate, Rounding};
 use crate::price::{Allowance, AllowancePer, Charge, Plan, Price, Tier, TierMode};
 use crate::unit::{OverTime, Source, TenantAggregation, UnitDef, UnitRounding, Usage};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 
 /// a calendar day of the fixtures (all valid; an impossible one would read as 1970-01-01)
 #[must_use]
@@ -30,9 +30,19 @@ pub fn day(y: i32, m: u32, d: u32) -> NaiveDate {
 pub fn usage(on: NaiveDate, meter: &str, tenant: &str, quantity: i64) -> Usage {
     Usage {
         day: on,
+        time: None,
         meter: meter.into(),
         tenant: tenant.into(),
         quantity,
+    }
+}
+
+/// one usage record at a time of day (UTC)
+#[must_use]
+pub fn usage_at(on: NaiveDate, hh: u32, mm: u32, meter: &str, quantity: i64) -> Usage {
+    Usage {
+        time: NaiveTime::from_hms_opt(hh, mm, 0),
+        ..usage(on, meter, "", quantity)
     }
 }
 
@@ -150,6 +160,7 @@ pub fn enterprise() -> Contract {
         window: Window {
             from: None,
             until: Some(day(2027, 4, 1)),
+            ..Window::default()
         },
     }];
     c.bands = Some(Bands {
@@ -404,6 +415,7 @@ pub fn ramped_commit() -> Contract {
         window: Window {
             from: Some(day(2027, 7, 1)),
             until: None,
+            ..Window::default()
         },
     }];
     c.commit = Some(Commit {
@@ -466,6 +478,7 @@ pub fn gauges() -> Contract {
     let window = Window {
         from: Some(day(2026, 1, 16)),
         until: Some(day(2026, 2, 16)),
+        ..Window::default()
     };
     c.overrides = ["running", "peak"]
         .into_iter()
@@ -640,6 +653,7 @@ fn stripe_gauge(id: &str, proration: Proration, until: Option<NaiveDate>) -> Con
         window: Window {
             from: Some(day(2026, 1, 16)),
             until,
+            ..Window::default()
         },
     }];
     c
@@ -657,10 +671,36 @@ fn swap_usage(after: bool) -> Vec<Usage> {
     u
 }
 
-/// the three Stripe sandbox cases of a `last` gauge across a price swap, billed through
-/// the day Stripe's invoice would be: `create_prorations` (7 at $1 + 3 at $5 = $22), `none`
-/// (only 3 at $5 = $15; in february a swap back to $1 on the 16th with no value after it
-/// bills $0), and `create_prorations` with no value after the swap (7 at $1 + 0 at $5 = $7)
+/// the Stripe sandbox run itself, all on one day: 10 at 10:00 and 7 at 10:05 UTC on 5
+/// january, the swap to $5.00 at 10:10, then 3 at 10:15 (or nothing after the swap)
+fn same_day(id: &str, proration: Proration, after: bool) -> (Contract, Vec<Usage>, NaiveDate) {
+    let mut c = stripe_gauge(id, proration, None);
+    c.overrides = vec![Override::Rate {
+        charge: "running".into(),
+        rate: dollars("5.00"),
+        window: Window {
+            from: Some(day(2026, 1, 5)),
+            from_time: NaiveTime::from_hms_opt(10, 10, 0),
+            ..Window::default()
+        },
+    }];
+    let on = day(2026, 1, 5);
+    let mut u = vec![
+        usage_at(on, 10, 0, "agents", 10),
+        usage_at(on, 10, 5, "agents", 7),
+    ];
+    if after {
+        u.push(usage_at(on, 10, 15, "agents", 3));
+    }
+    (c, u, day(2026, 2, 1))
+}
+
+/// the Stripe sandbox cases of a `last` gauge across a price swap, billed through the day
+/// Stripe's invoice would be. the first three spread the run over days: `create_prorations`
+/// (7 at $1 + 3 at $5 = $22), `none` (only 3 at $5 = $15; in february a swap back to $1 on
+/// the 16th with no value after it bills $0), and `create_prorations` with no value after
+/// the swap (7 at $1 + 0 at $5 = $7). the last four are the run as Stripe saw it, on one day
+/// with the swap at a time of day: $22, $15, and with nothing after the swap $7 and $0
 #[must_use]
 pub fn stripe_gauge_cases() -> Vec<(Contract, Vec<Usage>, NaiveDate)> {
     let mut none_usage = swap_usage(true);
@@ -692,6 +732,26 @@ pub fn stripe_gauge_cases() -> Vec<(Contract, Vec<Usage>, NaiveDate)> {
             ),
             swap_usage(false),
             day(2026, 2, 1),
+        ),
+        same_day(
+            "stripe-gauge-4-same-day-create-prorations",
+            Proration::CreateProrations,
+            true,
+        ),
+        same_day(
+            "stripe-gauge-5-same-day-none",
+            Proration::NewPriceOnly,
+            true,
+        ),
+        same_day(
+            "stripe-gauge-6-same-day-create-prorations-no-value-after",
+            Proration::CreateProrations,
+            false,
+        ),
+        same_day(
+            "stripe-gauge-7-same-day-none-no-value-after",
+            Proration::NewPriceOnly,
+            false,
         ),
     ]
 }

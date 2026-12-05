@@ -93,6 +93,7 @@ fn fixture_1_an_initial_term_that_ends_mid_month_splits_that_month_at_the_day() 
         window: Window {
             from: None,
             until: Some(day(2027, 3, 16)),
+            ..Window::default()
         },
     }];
     let u = [
@@ -391,6 +392,7 @@ fn arrears_seats_carry_the_last_count_into_a_month_and_a_part_with_no_new_record
         window: Window {
             from: None,
             until: Some(day(2026, 2, 16)),
+            ..Window::default()
         },
     }];
     // 10 seats on 15 january, never recorded again
@@ -529,6 +531,7 @@ fn a_gauge_that_falls_across_a_split_takes_the_allowance_off_its_final_count() {
         window: Window {
             from: None,
             until: Some(day(2026, 1, 16)),
+            ..Window::default()
         },
     }];
     // the gauge reads 10 on the 10th and 5 on the 20th: january ends at 5, all inside the 10 included
@@ -630,6 +633,7 @@ fn proration_none_drops_counter_usage_before_the_price_change() {
         window: Window {
             from: Some(day(2026, 1, 16)),
             until: None,
+            ..Window::default()
         },
     }];
     let u = [
@@ -656,4 +660,127 @@ fn a_stripe_price_change_maps_to_its_proration() {
     assert_eq!(p(Some("none"), Some("flexible")), NewPriceOnly);
     // classic billing ignores pre-swap usage whatever the behaviour
     assert_eq!(p(Some("create_prorations"), Some("classic")), NewPriceOnly);
+}
+
+#[test]
+fn events_on_the_swap_day_go_to_the_price_segment_their_time_falls_in() {
+    let cases = fixtures::stripe_gauge_cases();
+    let total = |i: usize| {
+        let (c, u, to) = &cases[i];
+        statement(c, u, *to).unwrap().total
+    };
+    // the stripe sandbox run, all on one day: 10 at 10:00 and 7 at 10:05, swap $1 -> $5 at
+    // 10:10, 3 at 10:15. create_prorations: 7 x $1.00 + 3 x $5.00 = $22.00
+    assert_eq!(total(3), 2_200);
+    // none: only the 3 after the swap, at $5.00 = $15.00
+    assert_eq!(total(4), 1_500);
+    // nothing reported after the swap. create_prorations: 7 x $1.00 + 0 = $7.00
+    assert_eq!(total(5), 700);
+    // none: the segment after the swap has no value, so $0.00
+    assert_eq!(total(6), 0);
+}
+
+#[test]
+fn an_untimed_record_on_the_day_of_a_timed_price_change_is_refused() {
+    let cases = fixtures::stripe_gauge_cases();
+    let (c, _, to) = &cases[3];
+    // a record with only a date on the swap day could be before or after the 10:10 swap
+    let u = [usage(day(2026, 1, 5), "agents", "", 7)];
+    let err = statement(c, &u, *to).unwrap_err().to_string();
+    assert!(err.contains("has no time"), "{err}");
+}
+
+#[test]
+fn two_stripe_prices_with_equal_terms_are_two_price_segments() {
+    let [(c, u, to), ..] = &fixtures::stripe_gauge_cases()[..] else {
+        panic!("cases")
+    };
+    let mut c = c.clone();
+    // the swap on the 16th goes to a second Price at the same $1.00
+    for o in &mut c.overrides {
+        if let Override::Rate { rate, .. } = o {
+            *rate = Rate::dollars("1.00").unwrap();
+        }
+    }
+    // create_prorations: the old Price's segment bills its last value 7 at $1.00, the new
+    // Price's segment its last value 3 at $1.00: $10.00
+    assert_eq!(statement(&c, u, *to).unwrap().total, 1_000);
+}
+
+#[test]
+fn a_discount_only_change_under_proration_none_keeps_the_usage_before_it() {
+    let mut c = fixtures::volume_tiers();
+    c.list.charges[0].price = pricelab_pricing::Price::PerUnit {
+        rate: Rate::cents(1),
+    };
+    // a 50% coupon from the 16th: the same Stripe Price, so no price change
+    c.overrides = vec![Override::Discount {
+        charge: Some("api".into()),
+        bps: 5_000,
+        window: Window {
+            from: Some(day(2026, 1, 16)),
+            ..Window::default()
+        },
+    }];
+    c.billing.proration = Some(pricelab_pricing::Proration::NewPriceOnly);
+    let u = [
+        usage(day(2026, 1, 10), "calls", "", 100),
+        usage(day(2026, 1, 20), "calls", "", 50),
+    ];
+    // nothing is dropped: 100 x $0.01 + 50 x $0.005 = $1.25
+    assert_eq!(statement(&c, &u, day(2026, 2, 1)).unwrap().total, 125);
+}
+
+#[test]
+fn proration_none_aggregates_the_new_price_from_the_swap_before_rounding_units() {
+    let mut c = fixtures::volume_tiers();
+    // a sum meter, 10 calls make one unit, every started unit counts
+    c.list.units[0].source = Source::Derived {
+        meter: "calls".into(),
+        per: 10,
+        rounding: UnitRounding::Up,
+        tenants: pricelab_pricing::TenantAggregation::RollUp,
+        decimals: 6,
+    };
+    c.list.charges[0].price = pricelab_pricing::Price::PerUnit {
+        rate: Rate::dollars("1.00").unwrap(),
+    };
+    c.overrides = vec![Override::Rate {
+        charge: "api".into(),
+        rate: Rate::dollars("5.00").unwrap(),
+        window: Window {
+            from: Some(day(2026, 1, 16)),
+            ..Window::default()
+        },
+    }];
+    c.billing.proration = Some(pricelab_pricing::Proration::NewPriceOnly);
+    let u = [
+        usage(day(2026, 1, 10), "calls", "", 1),
+        usage(day(2026, 1, 20), "calls", "", 1),
+    ];
+    // the new Price sees only the one call after the swap: 1 / 10 rounded up = 1 unit at
+    // $5.00 = $5.00 (not ceil(2/10) - ceil(1/10) = 0 units)
+    assert_eq!(statement(&c, &u, day(2026, 2, 1)).unwrap().total, 500);
+}
+
+#[test]
+fn a_counter_with_a_price_change_it_cannot_cut_by_day_is_refused() {
+    let mut c = fixtures::volume_tiers();
+    c.list.charges[0].price = pricelab_pricing::Price::PerUnit {
+        rate: Rate::cents(1),
+    };
+    // a swap at 10:00 on the period's first day: the counter's parts start at midnight
+    c.overrides = vec![Override::Rate {
+        charge: "api".into(),
+        rate: Rate::cents(2),
+        window: Window {
+            from: Some(day(2026, 1, 1)),
+            from_time: chrono::NaiveTime::from_hms_opt(10, 0, 0),
+            ..Window::default()
+        },
+    }];
+    c.billing.proration = Some(pricelab_pricing::Proration::CreateProrations);
+    let u = [fixtures::usage_at(day(2026, 1, 1), 9, 0, "calls", 100)];
+    let err = statement(&c, &u, day(2026, 2, 1)).unwrap_err().to_string();
+    assert!(err.contains("changes price twice on one day"), "{err}");
 }

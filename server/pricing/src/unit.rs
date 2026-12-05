@@ -9,7 +9,7 @@
 
 use crate::error::Error;
 use crate::money::{MICRO, Qty, Rounding, add, div_round, sum};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -98,10 +98,58 @@ pub enum TenantAggregation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub day: NaiveDate,
+    /// the time of day of the event, UTC, when it is known. only a contract that sets
+    /// `billing.proration` reads it: it puts an event on the day of a price change on the
+    /// right side of that change
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<NaiveTime>,
     pub meter: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tenant: String,
     pub quantity: i64,
+}
+
+impl Usage {
+    /// when the event happened: its day at its time, midnight when it has no time
+    #[must_use]
+    pub fn at(&self) -> NaiveDateTime {
+        self.day.and_time(self.time.unwrap_or(NaiveTime::MIN))
+    }
+}
+
+/// midnight UTC at the start of a day
+#[must_use]
+pub(crate) fn midnight(d: NaiveDate) -> NaiveDateTime {
+    d.and_time(NaiveTime::MIN)
+}
+
+/// a range `[from, to)` of a ledger read. a dated range reads each record by its day only, as
+/// every contract without `billing.proration` does; a timed range reads it at its day and time
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    from: NaiveDateTime,
+    to: NaiveDateTime,
+    timed: bool,
+}
+
+impl Span {
+    fn days(from: NaiveDate, to: NaiveDate) -> Self {
+        Span {
+            from: midnight(from),
+            to: midnight(to),
+            timed: false,
+        }
+    }
+
+    /// where a record sits on this range's clock
+    fn key(self, u: &Usage) -> NaiveDateTime {
+        if self.timed { u.at() } else { midnight(u.day) }
+    }
+
+    fn holds(self, u: &Usage) -> bool {
+        let k = self.key(u);
+        k >= self.from && k < self.to
+    }
 }
 
 impl UnitDef {
@@ -133,23 +181,31 @@ impl Ledger<'_> {
         &'s self,
         meter: &'s str,
         tenant: Option<&'s str>,
-        from: NaiveDate,
-        to: NaiveDate,
+        span: Span,
     ) -> impl Iterator<Item = &'s Usage> + 's {
         self.usage.iter().filter(move |u| {
-            u.meter == meter && u.day >= from && u.day < to && tenant.is_none_or(|t| u.tenant == t)
+            u.meter == meter && span.holds(u) && tenant.is_none_or(|t| u.tenant == t)
         })
     }
 
     /// the tenants with any usage of `meter` in `[from, to)`
     pub fn tenants(&self, meters: &[&str], from: NaiveDate, to: NaiveDate) -> BTreeSet<String> {
+        self.tenants_in(meters, Span::days(from, to))
+    }
+
+    fn tenants_in(&self, meters: &[&str], span: Span) -> BTreeSet<String> {
         self.usage
             .iter()
-            .filter(|u| {
-                meters.contains(&u.meter.as_str()) && u.day >= from && u.day < to && u.quantity != 0
-            })
+            .filter(|u| meters.contains(&u.meter.as_str()) && span.holds(u) && u.quantity != 0)
             .map(|u| u.tenant.clone())
             .collect()
+    }
+
+    /// whether a record of one of `meters` on `day` has no time
+    pub fn untimed_on(&self, meters: &[&str], day: NaiveDate) -> bool {
+        self.usage
+            .iter()
+            .any(|u| u.day == day && u.time.is_none() && meters.contains(&u.meter.as_str()))
     }
 
     /// raw events of one meter in `[from, to)`. max and last are taken per tenant, then added.
@@ -158,50 +214,49 @@ impl Ledger<'_> {
     ///
     /// # Errors
     /// [`Error::Overflow`] when the events do not add up in an `i64`
-    pub fn raw(
+    fn raw_in(
         &self,
         meter: &str,
         tenant: Option<&str>,
-        from: NaiveDate,
-        to: NaiveDate,
+        span: Span,
         over: OverTime,
         carry: bool,
     ) -> Result<i64, Error> {
         if over == OverTime::Sum {
-            return sum(self.records(meter, tenant, from, to).map(|u| u.quantity));
+            return sum(self.records(meter, tenant, span).map(|u| u.quantity));
         }
-        let mut per: BTreeMap<&str, (NaiveDate, i64)> = if carry {
-            self.latest(meter, tenant, from)
+        let mut per: BTreeMap<&str, (NaiveDateTime, i64)> = if carry {
+            self.latest(meter, tenant, span)
         } else {
             BTreeMap::new()
         };
-        for u in self.records(meter, tenant, from, to) {
-            let e = per.entry(u.tenant.as_str()).or_insert((u.day, u.quantity));
+        for u in self.records(meter, tenant, span) {
+            let k = span.key(u);
+            let e = per.entry(u.tenant.as_str()).or_insert((k, u.quantity));
             match over {
                 OverTime::Max => e.1 = e.1.max(u.quantity),
-                _ if u.day >= e.0 => *e = (u.day, u.quantity),
+                _ if k >= e.0 => *e = (k, u.quantity),
                 _ => {}
             }
         }
         sum(per.values().map(|v| v.1))
     }
 
-    /// per tenant, the last record of `meter` on or before `day`
+    /// per tenant, the last record of `meter` at or before the start of `span`
     fn latest<'s>(
         &'s self,
         meter: &str,
         tenant: Option<&str>,
-        day: NaiveDate,
-    ) -> BTreeMap<&'s str, (NaiveDate, i64)> {
-        let mut per: BTreeMap<&str, (NaiveDate, i64)> = BTreeMap::new();
-        for u in self
-            .usage
-            .iter()
-            .filter(|u| u.meter == meter && u.day <= day && tenant.is_none_or(|t| u.tenant == t))
-        {
-            let e = per.entry(u.tenant.as_str()).or_insert((u.day, u.quantity));
-            if u.day >= e.0 {
-                *e = (u.day, u.quantity);
+        span: Span,
+    ) -> BTreeMap<&'s str, (NaiveDateTime, i64)> {
+        let mut per: BTreeMap<&str, (NaiveDateTime, i64)> = BTreeMap::new();
+        for u in self.usage.iter().filter(|u| {
+            u.meter == meter && span.key(u) <= span.from && tenant.is_none_or(|t| u.tenant == t)
+        }) {
+            let k = span.key(u);
+            let e = per.entry(u.tenant.as_str()).or_insert((k, u.quantity));
+            if k >= e.0 {
+                *e = (k, u.quantity);
             }
         }
         per
@@ -212,7 +267,10 @@ impl Ledger<'_> {
     /// # Errors
     /// [`Error::Overflow`] when the counts do not add up in an `i64`
     pub fn at(&self, meter: &str, day: NaiveDate) -> Result<i64, Error> {
-        sum(self.latest(meter, None, day).values().map(|v| v.1))
+        sum(self
+            .latest(meter, None, Span::days(day, day))
+            .values()
+            .map(|v| v.1))
     }
 
     /// the quantity of `unit` in `[from, to)`, for one tenant or the whole account. a seat
@@ -227,13 +285,40 @@ impl Ledger<'_> {
         from: NaiveDate,
         to: NaiveDate,
     ) -> Result<Qty, Error> {
+        self.qty_in(unit, tenant, Span::days(from, to))
+    }
+
+    /// the quantity of `unit` from one instant to another, each event read at its day and
+    /// time (midnight when it has none): how a price change at a time of day splits a period
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when the quantity does not fit in a [`Qty`]
+    pub fn qty_at(
+        &self,
+        unit: &UnitDef,
+        tenant: Option<&str>,
+        from: NaiveDateTime,
+        to: NaiveDateTime,
+    ) -> Result<Qty, Error> {
+        self.qty_in(
+            unit,
+            tenant,
+            Span {
+                from,
+                to,
+                timed: true,
+            },
+        )
+    }
+
+    fn qty_in(&self, unit: &UnitDef, tenant: Option<&str>, span: Span) -> Result<Qty, Error> {
         let micro = |raw: i64| i128::from(raw) * i128::from(MICRO);
         let v: i128 = match &unit.source {
             Source::Meter { meter } => {
-                micro(self.raw(meter, tenant, from, to, unit.over_time, false)?)
+                micro(self.raw_in(meter, tenant, span, unit.over_time, false)?)
             }
             Source::Seats { meter } => {
-                micro(self.raw(meter, tenant, from, to, unit.over_time, true)?)
+                micro(self.raw_in(meter, tenant, span, unit.over_time, true)?)
             }
             Source::Derived {
                 meter,
@@ -244,21 +329,21 @@ impl Ledger<'_> {
             } => match (tenants, tenant) {
                 (TenantAggregation::PerTenant, None) => {
                     let mut total = 0_i128;
-                    for t in self.tenants(&[meter.as_str()], from, to) {
-                        let raw = self.raw(meter, Some(&t), from, to, unit.over_time, false)?;
+                    for t in self.tenants_in(&[meter.as_str()], span) {
+                        let raw = self.raw_in(meter, Some(&t), span, unit.over_time, false)?;
                         total = add(total, derive(raw, *per, *rounding, *decimals))?;
                     }
                     total
                 }
                 _ => derive(
-                    self.raw(meter, tenant, from, to, unit.over_time, false)?,
+                    self.raw_in(meter, tenant, span, unit.over_time, false)?,
                     *per,
                     *rounding,
                     *decimals,
                 ),
             },
             Source::ActiveTenants { meter } => {
-                let mut active = self.tenants(&[meter.as_str()], from, to);
+                let mut active = self.tenants_in(&[meter.as_str()], span);
                 if let Some(t) = tenant {
                     active.retain(|x| x == t);
                 }
@@ -267,7 +352,7 @@ impl Ledger<'_> {
             Source::Credits { burn } => {
                 let mut total = 0_i128;
                 for (m, per_event) in burn {
-                    let raw = self.raw(m, tenant, from, to, unit.over_time, false)?;
+                    let raw = self.raw_in(m, tenant, span, unit.over_time, false)?;
                     let burned = i128::from(raw)
                         .checked_mul(i128::from(per_event.0))
                         .ok_or(Error::Overflow)?;
@@ -307,6 +392,7 @@ mod tests {
     fn rec(d: u32, tenant: &str, q: i64) -> Usage {
         Usage {
             day: day(d),
+            time: None,
             meter: "api_requests".into(),
             tenant: tenant.into(),
             quantity: q,

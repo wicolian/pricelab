@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::money::{Cents, Keep, Qty, Rate, Rounding};
 use crate::price::{Plan, Price, TierMode};
 use crate::unit::Source;
-use chrono::{Datelike, Months, NaiveDate};
+use chrono::{Datelike, Months, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -92,7 +92,9 @@ pub enum Proration {
 
 impl Proration {
     /// the behaviour of a real Stripe price change: `proration_behavior` of the update or
-    /// schedule phase, and the subscription's `billing_mode.type`. classic billing ignores
+    /// schedule phase, and the subscription's `billing_mode.type`. nothing in this crate reads
+    /// Stripe subscriptions into contracts; a reader that does must set `billing.proration`
+    /// with this. classic billing ignores
     /// usage before the change whatever the behaviour; a missing behaviour is Stripe's
     /// default `create_prorations`, and a missing mode is flexible (the default since API
     /// version 2025-09-30.clover)
@@ -171,12 +173,40 @@ pub struct Window {
     pub from: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<NaiveDate>,
+    /// the time of day, UTC, at which the window starts on `from`, as a Stripe price swap
+    /// happens at an instant. read only when the contract sets `billing.proration`; every
+    /// other rule counts the window from the start of `from`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_time: Option<NaiveTime>,
+    /// the time of day, UTC, at which the window ends on `until`; read as `from_time` is
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_time: Option<NaiveTime>,
 }
 
 impl Window {
     #[must_use]
     pub fn contains(&self, d: NaiveDate) -> bool {
         self.from.is_none_or(|f| d >= f) && self.until.is_none_or(|u| d < u)
+    }
+
+    /// the instant the window starts: `from` at `from_time` (midnight when none)
+    #[must_use]
+    pub fn starts_at(&self) -> Option<NaiveDateTime> {
+        self.from
+            .map(|f| f.and_time(self.from_time.unwrap_or(NaiveTime::MIN)))
+    }
+
+    /// the instant the window ends: `until` at `until_time` (midnight when none)
+    #[must_use]
+    pub fn ends_at(&self) -> Option<NaiveDateTime> {
+        self.until
+            .map(|u| u.and_time(self.until_time.unwrap_or(NaiveTime::MIN)))
+    }
+
+    /// whether the window holds an instant, with its times of day
+    #[must_use]
+    pub fn contains_at(&self, t: NaiveDateTime) -> bool {
+        self.starts_at().is_none_or(|f| t >= f) && self.ends_at().is_none_or(|u| t < u)
     }
 }
 
@@ -319,12 +349,31 @@ impl Contract {
         day: NaiveDate,
         band_rate: Option<Rate>,
     ) -> Result<Quote, Error> {
+        self.quote_when(charge, |w| w.contains(day), band_rate)
+    }
+
+    /// a charge's price at an instant, each window read with its times of day
+    pub(crate) fn quote_at(
+        &self,
+        charge: &str,
+        at: NaiveDateTime,
+        band_rate: Option<Rate>,
+    ) -> Result<Quote, Error> {
+        self.quote_when(charge, |w| w.contains_at(at), band_rate)
+    }
+
+    fn quote_when(
+        &self,
+        charge: &str,
+        live: impl Fn(&Window) -> bool,
+        band_rate: Option<Rate>,
+    ) -> Result<Quote, Error> {
         let c = self
             .list
             .charge(charge)
             .ok_or_else(|| Error::Invalid(format!("no charge {charge}")))?;
         let mut p = band_rate.map_or_else(|| c.price.clone(), |rate| Price::PerUnit { rate });
-        for o in self.overrides.iter().filter(|o| o.window().contains(day)) {
+        for o in self.overrides.iter().filter(|o| live(o.window())) {
             match o {
                 Override::Rate {
                     charge: ch, rate, ..
@@ -340,7 +389,7 @@ impl Contract {
         }
         let mut shown = p.clone();
         let mut keep = Keep::ALL;
-        for o in self.overrides.iter().filter(|o| o.window().contains(day)) {
+        for o in self.overrides.iter().filter(|o| live(o.window())) {
             if let Override::Discount {
                 charge: ch, bps, ..
             } = o
@@ -355,6 +404,48 @@ impl Contract {
             shown,
             keep,
         })
+    }
+
+    /// which Stripe Price bills a charge at an instant: the override that sets its price
+    /// (the last one when several hold), `None` for the list price. a discount is a coupon on
+    /// the same Price, so it is not part of the answer; two overrides with equal terms are
+    /// two Prices
+    fn price_of(&self, charge: &str, at: NaiveDateTime) -> Option<usize> {
+        self.overrides.iter().rposition(|o| {
+            !matches!(o, Override::Discount { .. })
+                && o.charge() == Some(charge)
+                && o.window().contains_at(at)
+        })
+    }
+
+    /// a charge's Stripe price segments in `[from, to)`: cut at each instant its Price
+    /// changes (an override that sets its price starts or ends), not where only a discount
+    /// changes. one segment when its Price does not change
+    pub(crate) fn price_segments(
+        &self,
+        charge: &str,
+        from: NaiveDateTime,
+        to: NaiveDateTime,
+    ) -> Vec<(NaiveDateTime, NaiveDateTime)> {
+        let mut cuts = vec![from, to];
+        for o in &self.overrides {
+            if !matches!(o, Override::Discount { .. }) && o.charge() == Some(charge) {
+                cuts.extend(o.window().starts_at());
+                cuts.extend(o.window().ends_at());
+            }
+        }
+        cuts.retain(|t| *t >= from && *t <= to);
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out: Vec<((NaiveDateTime, NaiveDateTime), Option<usize>)> = vec![];
+        for w in cuts.windows(2) {
+            let price = self.price_of(charge, w[0]);
+            match out.last_mut() {
+                Some((seg, p)) if *p == price => seg.1 = w[1],
+                _ => out.push(((w[0], w[1]), price)),
+            }
+        }
+        out.into_iter().map(|x| x.0).collect()
     }
 
     /// the start of contract year `y` (1 is the first)
@@ -410,10 +501,15 @@ impl Contract {
         check_plan(&self.list)?;
         for o in &self.overrides {
             let w = o.window();
-            if let (Some(f), Some(u)) = (w.from, w.until)
+            if let (Some(f), Some(u)) = (w.starts_at(), w.ends_at())
                 && u <= f
             {
                 return bad("an override window must end after it starts".into());
+            }
+            if (w.from_time.is_some() && w.from.is_none())
+                || (w.until_time.is_some() && w.until.is_none())
+            {
+                return bad("an override window has a time of day but no day for it".into());
             }
             if let Some(ch) = o.charge() {
                 let Some(c) = self.list.charge(ch) else {
