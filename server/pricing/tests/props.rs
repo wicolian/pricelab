@@ -137,3 +137,39 @@ proptest! {
         prop_assert_eq!((r, back), (Rate(rate), Qty(q)));
     }
 }
+
+fn discounted(rate: i64, bps: u32) -> pricelab_pricing::Contract {
+    let mut c = pricelab_pricing::fixtures::volume_tiers();
+    c.list.charges[0].price = Price::PerUnit { rate: Rate(rate) };
+    c.overrides = vec![pricelab_pricing::Override::Discount {
+        charge: None,
+        bps,
+        window: pricelab_pricing::Window::default(),
+    }];
+    c
+}
+
+proptest! {
+    // review E4: a discount is taken off the exact line amount and rounded once, also on tiny per-token rates
+    #[test]
+    fn a_discount_on_a_small_rate_is_exact_line_math_rounded_once(rate in 1_i64..=100, bps in 0_u32..=10_000, q in 0_i64..5_000_000_000) {
+        let s = pricelab_pricing::statement(&discounted(rate, bps), &[usage(day(2026, 1, 10), "calls", "", q)], day(2026, 2, 1)).unwrap();
+        // q units x rate millionths of a cent x (10000 - bps) / 10000, in cents, half up
+        let n = i128::from(q) * i128::from(rate) * i128::from(10_000 - bps);
+        let d = 1_000_000_i128 * 10_000;
+        prop_assert_eq!(i128::from(s.total), (2 * n + d) / (2 * d));
+    }
+
+    // review E6: any i64 rate, amount or quantity gives a bill or an error, never a panic or a wrapped number
+    #[test]
+    fn any_i64_input_is_a_bill_or_an_error_never_a_panic(rate in any::<i64>(), amount in any::<i64>(), q1 in any::<i64>(), q2 in any::<i64>(), bps in 0_u32..=10_000) {
+        let mut c = discounted(rate, bps);
+        c.list.charges.push(Charge { id: "fee".into(), label: "fee".into(), unit: None, price: Price::Flat { amount }, included: None, cap: None, per_tenant: false });
+        let u = [usage(day(2026, 1, 10), "calls", "", q1), usage(day(2026, 1, 11), "calls", "", q2)];
+        if let Ok(s) = pricelab_pricing::statement(&c, &u, day(2026, 3, 1)) {
+            // when it bills, the total is the exact sum of its lines
+            let sum: i128 = s.invoices.iter().flat_map(|i| &i.lines).map(|l| i128::from(l.amount)).sum();
+            prop_assert_eq!(i128::from(s.total), sum);
+        }
+    }
+}

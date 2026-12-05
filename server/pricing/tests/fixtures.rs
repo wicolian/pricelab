@@ -366,3 +366,120 @@ fn fixture_3_a_monthly_minimum_tops_up_a_short_month_and_is_prorated_when_the_te
         "{words}"
     );
 }
+
+// review fixes (E2, E3, E4, E6, E7, E8): each test fails on e3e0522
+
+#[test]
+fn fixture_2_advance_billing_through_a_period_end_bills_that_period_usage_on_its_end_day() {
+    let mut u = fixtures::seat_overage_usage();
+    u.push(usage(day(2026, 3, 10), "tasks", "", 14_000));
+    // through 1 april, the contract runs on: march's 14,000 tasks less 12 seats x 1,000 = 2,000 x $0.02 = $40.00
+    let s = statement(&fixtures::seat_overage(), &u, day(2026, 4, 1)).unwrap();
+    assert_eq!(on(&s, 2026, 4, 1).total, 4_000);
+    // a month later the same march overage sits on the 1 april invoice next to april's fees
+    let s = statement(&fixtures::seat_overage(), &u, day(2026, 5, 1)).unwrap();
+    assert_eq!(on(&s, 2026, 4, 1).total, 50_000 + 48_000 + 4_000);
+}
+
+#[test]
+fn arrears_seats_carry_the_last_count_into_a_month_and_a_part_with_no_new_record() {
+    let mut c = fixtures::seat_overage();
+    c.billing.fixed_fees = pricelab_pricing::Timing::Arrears;
+    c.overrides = vec![Override::Discount {
+        charge: None,
+        bps: 1_000,
+        window: Window {
+            from: None,
+            until: Some(day(2026, 2, 16)),
+        },
+    }];
+    // 10 seats on 15 january, never recorded again
+    let u = vec![
+        usage(day(2026, 1, 15), "seats", "", 10),
+        usage(day(2026, 2, 15), "tasks", "", 15_000),
+    ];
+    let s = statement(&c, &u, day(2026, 4, 1)).unwrap();
+    // february, split on the 16th: platform $450 x 15/28 = $241.07 and $500 x 13/28 = $232.14;
+    // 10 seats at $36 x 15/28 = $192.86 and at $40 x 13/28 = $185.71;
+    // 15,000 tasks less 10 x 1,000 included = 5,000 x $0.018 = $90.00
+    let feb = on(&s, 2026, 3, 1);
+    assert_eq!(
+        feb.lines.iter().map(|l| l.amount).collect::<Vec<_>>(),
+        vec![24_107, 23_214, 19_286, 18_571, 9_000]
+    );
+    assert_eq!(feb.total, 94_178);
+    // march: no record at all, still 10 seats: $500 + $400 and no tasks
+    assert_eq!(on(&s, 2026, 4, 1).total, 90_000);
+}
+
+#[test]
+fn a_discount_on_a_small_per_token_rate_is_taken_off_the_line_not_the_rate() {
+    let mut c = fixtures::volume_tiers();
+    // $0.15 per 1M tokens is 15 millionths of a cent a token
+    c.list.charges[0].price = pricelab_pricing::Price::PerUnit { rate: Rate(15) };
+    c.overrides = vec![Override::Discount {
+        charge: None,
+        bps: 1_500,
+        window: Window::default(),
+    }];
+    let u = [usage(day(2026, 1, 10), "calls", "", 1_000_000_000)];
+    let s = statement(&c, &u, day(2026, 2, 1)).unwrap();
+    // 1,000,000,000 tokens x $0.15 / 1M = $150.00, less 15% = $127.50 (not $130.00 from a rounded rate)
+    assert_eq!(s.total, 12_750);
+}
+
+#[test]
+fn usage_too_large_to_count_is_an_overflow_error_not_a_saturated_bill() {
+    let c = fixtures::volume_tiers();
+    // 10^13 calls is 10^19 millionths of a call: past an i64
+    let one = [usage(day(2026, 1, 10), "calls", "", 10_000_000_000_000)];
+    assert_eq!(
+        statement(&c, &one, day(2026, 2, 1)),
+        Err(pricelab_pricing::Error::Overflow)
+    );
+    // two records whose sum is past an i64
+    let two = [
+        usage(day(2026, 1, 10), "calls", "", 6_000_000_000_000_000_000),
+        usage(day(2026, 1, 11), "calls", "", 6_000_000_000_000_000_000),
+    ];
+    assert_eq!(
+        statement(&c, &two, day(2026, 2, 1)),
+        Err(pricelab_pricing::Error::Overflow)
+    );
+}
+
+#[test]
+fn negative_rates_amounts_caps_and_usage_are_refused() {
+    let to = day(2026, 3, 1);
+    let mut c = fixtures::enterprise();
+    c.overrides = vec![Override::Rate {
+        charge: "units".into(),
+        rate: Rate(-1),
+        window: Window::default(),
+    }];
+    assert!(matches!(
+        statement(&c, &[], to),
+        Err(pricelab_pricing::Error::Invalid(_))
+    ));
+    let mut c = fixtures::seat_overage();
+    c.overrides = vec![Override::Amount {
+        charge: "platform".into(),
+        amount: -100,
+        window: Window::default(),
+    }];
+    assert!(matches!(
+        statement(&c, &[], to),
+        Err(pricelab_pricing::Error::Invalid(_))
+    ));
+    let mut c = fixtures::volume_tiers();
+    c.list.charges[0].cap = Some(-1);
+    assert!(matches!(
+        statement(&c, &[], to),
+        Err(pricelab_pricing::Error::Invalid(_))
+    ));
+    let neg = [usage(day(2026, 1, 10), "calls", "", -5)];
+    assert!(matches!(
+        statement(&fixtures::volume_tiers(), &neg, to),
+        Err(pricelab_pricing::Error::Invalid(_))
+    ));
+}

@@ -7,19 +7,27 @@
 //!    so a discount that ends mid-month prices each part at its own rate.
 //! 3. fixed fees (flat fees and seats) are prorated by days: amount x days used / days in
 //!    the full period. in advance they go on the invoice at the period's start; in arrears
-//!    on the one at its end. seats in advance are the count on the period's first day.
+//!    on the one at its end. seats in advance are the count on the period's first day; in
+//!    arrears the last (or highest) count in each part, carried in from before it when the
+//!    part has no new record.
 //! 4. usage is always billed after the period. per charge: the period's units, less the
 //!    included allowance, less prepaid credits; the rest is priced by the charge's shape.
 //!    tiers count the billed units of the whole period, across its parts.
 //! 5. a cap cuts a usage charge to its cap with a negative line.
 //! 6. at the end of a contract year, a commit shortfall is billed as a true-up. a year cut
 //!    short by the contract's end has its commit prorated by days.
-//! 7. each invoice line is rounded once, to the cent, by the contract's rounding rule.
+//! 7. each invoice line is rounded once, to the cent, by the contract's rounding rule. a
+//!    discount comes off the exact amount, not the rate.
+//! 8. with fixed fees in advance, the last period's usage is billed on the day it ends, also
+//!    when the contract runs on past `to` (when it bills something).
 
 use crate::contract::{Billing, Contract, Counts, Timing};
 use crate::error::Error;
 use crate::explain::price_words;
-use crate::money::{Cents, MICRO, Qty, Rounding, exact_cents, fmt_cents, fmt_qty, share, to_cents};
+use crate::money::{
+    Cents, MICRO, Qty, Rounding, add, exact_cents, fmt_cents, fmt_qty, share, share_kept, sum,
+    to_cents_kept,
+};
 use crate::price::{AllowancePer, Charge, Plan, Price};
 use crate::unit::{Ledger, Source, Usage};
 use chrono::NaiveDate;
@@ -131,6 +139,7 @@ fn qmin(a: Qty, b: Qty) -> Qty {
 #[tracing::instrument(level = "debug", skip_all, fields(contract = %c.id, to = %to, records = usage.len()))]
 pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Statement, Error> {
     c.validate()?;
+    check_usage(usage)?;
     let ledger = Ledger { usage };
     let periods = periods(c, to)?;
     let mut run = Run::default();
@@ -144,7 +153,7 @@ pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Stateme
             for (p, g) in periods.iter().zip(groups) {
                 let mut lines = g.fixed;
                 lines.extend(g.usage);
-                invoices.push(invoice(p.ce, lines, g.notes, g.credits));
+                invoices.push(invoice(p.ce, lines, g.notes, g.credits)?);
             }
         }
         Timing::Advance => {
@@ -163,7 +172,7 @@ pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Stateme
                     n = prev.notes;
                     cr = prev.credits;
                 }
-                invoices.push(invoice(p.cs, lines, n, cr));
+                invoices.push(invoice(p.cs, lines, n, cr)?);
                 carry = Some(Group {
                     fixed: vec![],
                     usage,
@@ -171,15 +180,20 @@ pub fn statement(c: &Contract, usage: &[Usage], to: NaiveDate) -> Result<Stateme
                     credits,
                 });
             }
+            // the last period's usage goes on the invoice issued the day it ends. a contract
+            // that runs on bills it there too: that day is on or before `to`, so it is due. a
+            // run on bills it only when there is something on it; nothing billed is no invoice
             if let (Some(prev), Some(last)) = (carry, periods.last())
-                && c.end == Some(last.ce)
+                && (c.end == Some(last.ce)
+                    || !prev.notes.is_empty()
+                    || prev.usage.iter().any(|l| l.amount != 0))
             {
-                invoices.push(invoice(last.ce, prev.usage, prev.notes, prev.credits));
+                invoices.push(invoice(last.ce, prev.usage, prev.notes, prev.credits)?);
             }
         }
     }
     invoices.retain(|i| !i.lines.is_empty() || !i.notes.is_empty());
-    let total = invoices.iter().map(|i| i.total).sum();
+    let total = sum(invoices.iter().map(|i| i.total))?;
     tracing::debug!(invoices = invoices.len(), total, "priced");
     Ok(Statement {
         contract: c.id.clone(),
@@ -223,6 +237,7 @@ pub fn price_window(
         account: None,
     };
     c.validate()?;
+    check_usage(usage)?;
     let p = Period {
         ns: from,
         ne: to,
@@ -232,7 +247,18 @@ pub fn price_window(
     let g = period(&c, &Ledger { usage }, p, 0, &mut Run::default())?;
     let mut lines = g.fixed;
     lines.extend(g.usage);
-    Ok(invoice(to, lines, g.notes, None))
+    invoice(to, lines, g.notes, None)
+}
+
+/// usage is a count of events: never below zero (credit notes are not modelled)
+fn check_usage(usage: &[Usage]) -> Result<(), Error> {
+    match usage.iter().find(|u| u.quantity < 0) {
+        Some(u) => Err(Error::Invalid(format!(
+            "usage of {} on {} is negative; usage must be 0 or more",
+            u.meter, u.day
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn invoice(
@@ -240,15 +266,15 @@ fn invoice(
     lines: Vec<Line>,
     notes: Vec<String>,
     credits: Option<CreditState>,
-) -> Invoice {
-    let total = lines.iter().map(|l| l.amount).sum();
-    Invoice {
+) -> Result<Invoice, Error> {
+    let total = sum(lines.iter().map(|l| l.amount))?;
+    Ok(Invoice {
         issued_on,
         lines,
         total,
         notes,
         credits,
-    }
+    })
 }
 
 fn periods(c: &Contract, to: NaiveDate) -> Result<Vec<Period>, Error> {
@@ -311,7 +337,7 @@ fn period(
     let mut fixed = fixed_lines(con, ledger, per, &segs)?;
     let mut credits = None;
     if let Some(cr) = &con.credits {
-        let (line, state) = open_credits(cr, per, idx, run);
+        let (line, state) = open_credits(cr, per, idx, run)?;
         fixed.push(line);
         credits = Some(state);
     }
@@ -328,7 +354,7 @@ fn period(
         )?);
     }
     if let Some(state) = credits.as_mut() {
-        state.balance = Qty(run.grants.iter().map(|gr| gr.left.0).sum());
+        state.balance = Qty(sum(run.grants.iter().map(|gr| gr.left.0))?);
     }
     let counted = |line: &Line| match con.commit.as_ref().map(|cm| cm.counts) {
         Some(Counts::All) => !matches!(line.kind, LineKind::TrueUp | LineKind::Minimum),
@@ -342,7 +368,8 @@ fn period(
         .chain(usage.iter())
         .filter(|line| counted(line))
     {
-        *run.spend.entry(con.year_of(line.start)?).or_default() += line.amount;
+        let spent = run.spend.entry(con.year_of(line.start)?).or_default();
+        *spent = add(*spent, line.amount)?;
     }
     let mut notes = vec![];
     if let Some(cm) = &con.commit {
@@ -365,23 +392,24 @@ fn open_credits(
     per: Period,
     idx: usize,
     run: &mut Run,
-) -> (Line, CreditState) {
-    let mut state = CreditState::default();
-    run.grants.retain(|gr| {
-        if gr.last_period < idx {
-            state.expired.0 += gr.left.0;
-            false
-        } else {
-            true
-        }
-    });
+) -> Result<(Line, CreditState), Error> {
+    let expired = sum(run
+        .grants
+        .iter()
+        .filter(|gr| gr.last_period < idx)
+        .map(|gr| gr.left.0))?;
+    let mut state = CreditState {
+        expired: Qty(expired),
+        ..CreditState::default()
+    };
+    run.grants.retain(|gr| gr.last_period >= idx);
     let mut grant = Grant {
         left: cr.grant,
         last_period: idx.saturating_add(usize::try_from(cr.rollover).unwrap_or(usize::MAX)),
     };
     if let Some(max) = cr.max_balance {
-        let held: i64 = run.grants.iter().map(|gr| gr.left.0).sum();
-        let room = (max.0 - held).max(0);
+        let held = sum(run.grants.iter().map(|gr| gr.left.0))?;
+        let room = max.0.checked_sub(held).ok_or(Error::Overflow)?.max(0);
         state.forfeited = Qty((grant.left.0 - room).max(0));
         grant.left = qmin(grant.left, Qty(room));
     }
@@ -402,7 +430,7 @@ fn open_credits(
             fmt_cents(cr.price)
         ),
     };
-    (line, state)
+    Ok((line, state))
 }
 
 /// the top-up when a period's spend is under its minimum (prorated by days for a cut period)
@@ -417,12 +445,11 @@ fn minimum_line(
         Counts::All => !matches!(line.kind, LineKind::TrueUp | LineKind::Minimum),
         Counts::Usage => matches!(line.kind, LineKind::Usage | LineKind::Cap),
     };
-    let spend: Cents = fixed
+    let spend: Cents = sum(fixed
         .iter()
         .chain(usage.iter())
         .filter(counts)
-        .map(|l| l.amount)
-        .sum();
+        .map(|l| l.amount))?;
     let (used, full) = (days(per.cs, per.ce), days(per.ns, per.ne));
     let floor = if used < full {
         share(
@@ -434,7 +461,7 @@ fn minimum_line(
     } else {
         min.per_period
     };
-    let short = floor - spend;
+    let short = floor.checked_sub(spend).ok_or(Error::Overflow)?;
     if short <= 0 {
         return Ok(None);
     }
@@ -494,7 +521,7 @@ fn trueups(
                 full
             };
             let spend = run.spend.get(&year).copied().unwrap_or(0);
-            let short = (commit - spend).max(0);
+            let short = commit.checked_sub(spend).ok_or(Error::Overflow)?.max(0);
             let cut = if ye < nominal {
                 format!(
                     " ({} of {} days of {})",
@@ -556,7 +583,7 @@ fn band_rate(
     let last_day = per.ce.pred_opt().ok_or(Error::Date)?;
     let ys = con.year_start(con.year_of(last_day)?)?;
     Ok(rates
-        .get(bands.band(ledger.qty(unit, None, ys, per.ce)))
+        .get(bands.band(ledger.qty(unit, None, ys, per.ce)?))
         .copied())
 }
 
@@ -570,7 +597,7 @@ fn band_note(con: &Contract, ledger: &Ledger, per: Period) -> Result<Option<Stri
     };
     let last_day = per.ce.pred_opt().ok_or(Error::Date)?;
     let ys = con.year_start(con.year_of(last_day)?)?;
-    let ytd = ledger.qty(unit, None, ys, per.ce);
+    let ytd = ledger.qty(unit, None, ys, per.ce)?;
     let idx = bands.band(ytd);
     let band = match bands.edges.get(idx) {
         Some(edge) => format!("in the {} {}s a year band", fmt_qty(*edge), unit.name),
@@ -614,19 +641,21 @@ fn fixed_lines(
     for ch in c.list.charges.iter().filter(|ch| c.list.is_fixed(ch)) {
         let unit = ch.unit.as_deref().and_then(|u| c.list.unit(u));
         for (a, b) in segs {
-            let price = c.price_on(&ch.id, *a)?;
+            let quote = c.quote(&ch.id, *a, None)?;
+            let price = quote.shown;
             let q = match unit {
                 None => Qty::units(1),
                 Some(u) => match (&u.source, c.billing.fixed_fees) {
-                    (Source::Seats { meter }, Timing::Advance) => {
-                        Qty(ledger.at(meter, *a).saturating_mul(MICRO))
-                    }
-                    _ => ledger.qty(u, None, *a, *b),
+                    (Source::Seats { meter }, Timing::Advance) => Qty(ledger
+                        .at(meter, *a)?
+                        .checked_mul(MICRO)
+                        .ok_or(Error::Overflow)?),
+                    _ => ledger.qty(u, None, *a, *b)?,
                 },
             };
-            let select = select_qty(c, ledger, &price, None, p);
+            let select = select_qty(c, ledger, &price, None, p)?;
             let used = days(*a, *b);
-            let amount = share(price.fixed(q, select), used, full, r)?;
+            let amount = share_kept(quote.base.fixed(q, select)?, used, full, quote.keep, r)?;
             let what = if unit.is_some() {
                 format!(
                     "{} {}s at {}",
@@ -664,12 +693,16 @@ fn select_qty(
     price: &Price,
     tenant: Option<&str>,
     p: Period,
-) -> Option<Qty> {
+) -> Result<Option<Qty>, Error> {
     match price {
         Price::Tiered {
             select_by: Some(u), ..
-        } => c.list.unit(u).map(|u| ledger.qty(u, tenant, p.cs, p.ce)),
-        _ => None,
+        } => c
+            .list
+            .unit(u)
+            .map(|u| ledger.qty(u, tenant, p.cs, p.ce))
+            .transpose(),
+        _ => Ok(None),
     }
 }
 
@@ -705,8 +738,8 @@ fn usage_lines(
         let mut qs = Vec::with_capacity(segs.len());
         let mut before = Qty(0);
         for (_, b) in segs {
-            let cum = ledger.qty(unit, gt, per.cs, *b);
-            qs.push(Qty(cum.0 - before.0));
+            let cum = ledger.qty(unit, gt, per.cs, *b)?;
+            qs.push(Qty(cum.0.checked_sub(before.0).ok_or(Error::Overflow)?));
             before = cum;
         }
         let allowance = match &ch.included {
@@ -714,7 +747,7 @@ fn usage_lines(
             Some(a) => match a.times.as_deref().and_then(|t| con.list.unit(t)) {
                 None => a.units,
                 Some(t) => {
-                    let n = ledger.qty(t, gt, per.cs, per.ce);
+                    let n = ledger.qty(t, gt, per.cs, per.ce)?;
                     Qty(
                         i64::try_from(i128::from(a.units.0) * i128::from(n.0) / i128::from(MICRO))
                             .map_err(|_| Error::Overflow)?,
@@ -728,7 +761,8 @@ fn usage_lines(
             let included = match ch.included.as_ref().map(|x| x.per) {
                 None => Qty(0),
                 Some(AllowancePer::Period) => {
-                    let take = qmin(left_in_period, *q);
+                    // a part whose units went down (a last or max gauge) takes nothing from the allowance
+                    let take = Qty(qmin(left_in_period, *q).0.max(0));
                     left_in_period.0 -= take.0;
                     take
                 }
@@ -739,44 +773,46 @@ fn usage_lines(
                         group.clone().unwrap_or_default(),
                     );
                     let used = run.year_allowance.entry(key).or_default();
-                    let take = qmin(Qty((allowance.0 - used.0).max(0)), *q);
-                    used.0 += take.0;
+                    let take = Qty(qmin(Qty((allowance.0 - used.0).max(0)), *q).0.max(0));
+                    used.0 = add(used.0, take.0)?;
                     take
                 }
             };
             let mut covered = Qty(0);
             if draws {
-                let mut want = q.0 - included.0;
+                // never a negative draw: that would refill a grant
+                let mut want = (q.0 - included.0).max(0);
                 for gr in &mut run.grants {
-                    let take = want.min(gr.left.0);
+                    let take = want.min(gr.left.0).max(0);
                     gr.left.0 -= take;
-                    covered.0 += take;
+                    covered.0 = add(covered.0, take)?;
                     want -= take;
                 }
                 if let Some(st) = credits.as_deref_mut() {
-                    st.used.0 += covered.0;
+                    st.used.0 = add(st.used.0, covered.0)?;
                 }
             }
             parts.push((included, covered, Qty(q.0 - included.0 - covered.0)));
         }
-        let total = Qty(parts.iter().map(|x| x.2.0).sum());
-        let all = Qty(qs.iter().map(|q| q.0).sum());
+        let total = Qty(sum(parts.iter().map(|x| x.2.0))?);
+        let all = Qty(sum(qs.iter().map(|q| q.0))?);
         let mut sofar = Qty(0);
         let mut lines = vec![];
         let n = segs.len();
         for (i, ((a, b), (q, (included, covered, over)))) in
             segs.iter().zip(qs.iter().zip(parts)).enumerate()
         {
-            let price = con.price_with(&ch.id, *a, band_rate)?;
-            let select = select_qty(con, ledger, &price, gt, per);
+            let quote = con.quote(&ch.id, *a, band_rate)?;
+            let price = quote.shown;
+            let select = select_qty(con, ledger, &price, gt, per)?;
             let last = i + 1 == n;
             let ex = if total.is_zero() {
                 0
             } else {
-                price.slice(sofar, over, total, select, last)
+                quote.base.slice(sofar, over, total, select, last)?
             };
-            let amount = to_cents(ex, rnd)?;
-            sofar.0 += over.0;
+            let amount = to_cents_kept(ex, quote.keep, rnd)?;
+            sofar.0 = add(sofar.0, over.0)?;
             if q.is_zero() && amount == 0 && !(last && lines.is_empty() && group.is_none()) {
                 continue;
             }
@@ -787,7 +823,7 @@ fn usage_lines(
             if !covered.is_zero() {
                 let _ = write!(how, ", {} from prepaid credits", fmt_qty(covered));
             }
-            if included.0 + covered.0 > 0 || total.0 != all.0 {
+            if !included.is_zero() || !covered.is_zero() || total.0 != all.0 {
                 let _ = write!(how, ", {} billed", fmt_qty(over));
             }
             let _ = write!(how, " at {} = {}", price_words(&price), fmt_cents(amount));
@@ -812,8 +848,8 @@ fn usage_lines(
             });
         }
         if let Some(cap) = ch.cap {
-            let sum: Cents = lines.iter().map(|l| l.amount).sum();
-            if sum > cap {
+            let billed: Cents = sum(lines.iter().map(|l: &Line| l.amount))?;
+            if billed > cap {
                 lines.push(Line {
                     kind: LineKind::Cap,
                     charge: ch.id.clone(),
@@ -822,10 +858,10 @@ fn usage_lines(
                     start: per.cs,
                     end: per.ce,
                     quantity: Qty(0),
-                    amount: cap - sum,
+                    amount: cap - billed,
                     how: format!(
                         "{} is capped at {} a period",
-                        fmt_cents(sum),
+                        fmt_cents(billed),
                         fmt_cents(cap)
                     ),
                 });

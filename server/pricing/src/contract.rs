@@ -8,12 +8,20 @@
 //! rollover, illustrative volume bands, and the account's own tenants.
 
 use crate::error::Error;
-use crate::money::{Cents, Qty, Rate, Rounding};
+use crate::money::{Cents, Keep, Qty, Rate, Rounding};
 use crate::price::{Plan, Price, TierMode};
 use crate::unit::Source;
 use chrono::{Datelike, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+/// a charge's price on one day: the shape before discounts, the same shape with the discounts
+/// rounded in (for words), and the discounts as an exact factor (for amounts)
+pub(crate) struct Quote {
+    pub base: Price,
+    pub shown: Price,
+    pub keep: Keep,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contract {
@@ -260,16 +268,19 @@ impl Contract {
     /// # Errors
     /// [`Error::Invalid`] when the charge is not in the price book
     pub fn price_on(&self, charge: &str, day: NaiveDate) -> Result<Price, Error> {
-        self.price_with(charge, day, None)
+        self.quote(charge, day, None).map(|q| q.shown)
     }
 
-    /// as [`Contract::price_on`], starting from `band_rate` instead of the list shape when a priced band sets it
-    pub(crate) fn price_with(
+    /// as [`Contract::price_on`], starting from `band_rate` instead of the list shape when a
+    /// priced band sets it, with the discounts kept apart as an exact factor: the bill takes them
+    /// off the exact line amount, so a line is rounded once (a rounded discounted rate is only
+    /// for people to read)
+    pub(crate) fn quote(
         &self,
         charge: &str,
         day: NaiveDate,
         band_rate: Option<Rate>,
-    ) -> Result<Price, Error> {
+    ) -> Result<Quote, Error> {
         let c = self
             .list
             .charge(charge)
@@ -289,16 +300,23 @@ impl Contract {
                 _ => {}
             }
         }
+        let mut shown = p.clone();
+        let mut keep = Keep::ALL;
         for o in self.overrides.iter().filter(|o| o.window().contains(day)) {
             if let Override::Discount {
                 charge: ch, bps, ..
             } = o
                 && ch.as_deref().is_none_or(|x| x == charge)
             {
-                p = p.less_bps(*bps);
+                shown = shown.less_bps(*bps);
+                keep = keep.less_bps(*bps)?;
             }
         }
-        Ok(p)
+        Ok(Quote {
+            base: p,
+            shown,
+            keep,
+        })
     }
 
     /// the start of contract year `y` (1 is the first)
@@ -385,6 +403,19 @@ impl Contract {
             {
                 return bad("a discount is at most 10000 basis points (100%)".into());
             }
+            match o {
+                Override::Rate { rate, charge, .. } if rate.0 < 0 => {
+                    return bad(format!(
+                        "charge {charge}: a rate override cannot be negative"
+                    ));
+                }
+                Override::Amount { amount, charge, .. } if *amount < 0 => {
+                    return bad(format!(
+                        "charge {charge}: an amount override cannot be negative"
+                    ));
+                }
+                _ => {}
+            }
         }
         self.check_blocks()
     }
@@ -460,6 +491,11 @@ pub(crate) fn check_plan(plan: &Plan) -> Result<(), Error> {
         {
             return bad(format!("unit {}: per must be above zero", u.id));
         }
+        if let Source::Credits { burn } = &u.source
+            && burn.values().any(|q| q.0 < 0)
+        {
+            return bad(format!("unit {}: a credit burn cannot be negative", u.id));
+        }
     }
     let mut charge_ids = BTreeSet::new();
     for c in &plan.charges {
@@ -483,6 +519,9 @@ pub(crate) fn check_plan(plan: &Plan) -> Result<(), Error> {
         }
         if c.cap.is_some() && fixed {
             return bad(format!("charge {}: a cap is only for usage charges", c.id));
+        }
+        if c.cap.is_some_and(|cap| cap < 0) {
+            return bad(format!("charge {}: a cap cannot be negative", c.id));
         }
         if let Some(a) = &c.included {
             if fixed {

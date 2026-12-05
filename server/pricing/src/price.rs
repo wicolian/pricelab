@@ -5,7 +5,8 @@
 //! with the tier picked by another unit (for example the number of active tenants).
 //! included allowances, overage, caps, prepaid credits and commits are blocks on top.
 
-use crate::money::{Cents, MICRO, Qty, Rate, Rounding, div_round, exact, exact_cents};
+use crate::error::Error;
+use crate::money::{Cents, MICRO, Qty, Rate, Rounding, add, div_round, exact, exact_cents};
 use serde::{Deserialize, Serialize};
 
 /// a price shape
@@ -156,7 +157,7 @@ pub(crate) fn tier_for(tiers: &[Tier], q: Qty) -> Option<&Tier> {
         .or_else(|| tiers.last())
 }
 
-fn graduated(tiers: &[Tier], x: Qty) -> i128 {
+fn graduated(tiers: &[Tier], x: Qty) -> Result<i128, Error> {
     let mut lo = 0_i64;
     let mut sum = 0_i128;
     for t in tiers {
@@ -164,11 +165,11 @@ fn graduated(tiers: &[Tier], x: Qty) -> i128 {
             break;
         }
         let hi = t.top();
-        let n = x.0.min(hi) - lo;
-        sum += exact(Qty(n), t.rate) + exact_cents(t.flat);
+        let n = x.0.min(hi).checked_sub(lo).ok_or(Error::Overflow)?;
+        sum = add(sum, add(exact(Qty(n), t.rate), exact_cents(t.flat))?)?;
         lo = hi;
     }
-    sum
+    Ok(sum)
 }
 
 fn packs(q: Qty, size: Qty, down: bool) -> i128 {
@@ -183,6 +184,9 @@ impl Price {
     /// the exact amount for `q` more units after `before` units this period. `total` is the
     /// period's billed total and `select` the tier-picking quantity, when the shape has one.
     /// stair-step tiers bill once, on the `last` slice
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when the amount does not fit
     pub(crate) fn slice(
         &self,
         before: Qty,
@@ -190,8 +194,8 @@ impl Price {
         total: Qty,
         select: Option<Qty>,
         last: bool,
-    ) -> i128 {
-        match self {
+    ) -> Result<i128, Error> {
+        Ok(match self {
             Price::Flat { amount } => {
                 if last {
                     exact_cents(*amount)
@@ -205,25 +209,31 @@ impl Price {
                 amount,
                 round_down,
             } => {
-                (packs(Qty(before.0 + q.0), *size, *round_down) - packs(before, *size, *round_down))
-                    * exact_cents(*amount)
+                let after = Qty(add(before.0, q.0)?);
+                (packs(after, *size, *round_down) - packs(before, *size, *round_down))
+                    .checked_mul(exact_cents(*amount))
+                    .ok_or(Error::Overflow)?
             }
             Price::Tiered { mode, tiers, .. } => {
                 let pick = select.unwrap_or(total);
                 match mode {
                     TierMode::Graduated if select.is_none() => {
-                        graduated(tiers, Qty(before.0 + q.0)) - graduated(tiers, before)
+                        let after = Qty(add(before.0, q.0)?);
+                        graduated(tiers, after)?
+                            .checked_sub(graduated(tiers, before)?)
+                            .ok_or(Error::Overflow)?
                     }
-                    TierMode::Graduated | TierMode::Volume => {
-                        tier_for(tiers, pick).map_or(0, |t| {
+                    TierMode::Graduated | TierMode::Volume => match tier_for(tiers, pick) {
+                        None => 0,
+                        Some(t) => {
                             let flat = if before.0 == 0 && q.0 > 0 {
                                 exact_cents(t.flat)
                             } else {
                                 0
                             };
-                            exact(q, t.rate) + flat
-                        })
-                    }
+                            add(exact(q, t.rate), flat)?
+                        }
+                    },
                     TierMode::Stair => {
                         if last {
                             tier_for(tiers, pick).map_or(0, |t| exact_cents(t.flat))
@@ -233,11 +243,14 @@ impl Price {
                     }
                 }
             }
-        }
+        })
     }
 
     /// the exact amount of a fixed charge for `q` (seats, or 1 for a flat fee) for a whole period
-    pub(crate) fn fixed(&self, q: Qty, select: Option<Qty>) -> i128 {
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when the amount does not fit
+    pub(crate) fn fixed(&self, q: Qty, select: Option<Qty>) -> Result<i128, Error> {
         self.slice(Qty(0), q, q, select, true)
     }
 
@@ -326,7 +339,7 @@ mod tests {
 
     fn cents(p: &Price, q: i64) -> Cents {
         let q = Qty::units(q);
-        to_cents(p.slice(Qty(0), q, q, None, true), Rounding::HalfUp).unwrap()
+        to_cents(p.slice(Qty(0), q, q, None, true).unwrap(), Rounding::HalfUp).unwrap()
     }
 
     #[test]
@@ -392,15 +405,15 @@ mod tests {
             select_by: None,
         };
         assert_eq!(
-            to_cents(p.fixed(Qty::units(10), None), Rounding::HalfUp).unwrap(),
+            to_cents(p.fixed(Qty::units(10), None).unwrap(), Rounding::HalfUp).unwrap(),
             9_900
         );
         assert_eq!(
-            to_cents(p.fixed(Qty::units(11), None), Rounding::HalfUp).unwrap(),
+            to_cents(p.fixed(Qty::units(11), None).unwrap(), Rounding::HalfUp).unwrap(),
             29_900
         );
         assert_eq!(
-            to_cents(p.fixed(Qty::units(51), None), Rounding::HalfUp).unwrap(),
+            to_cents(p.fixed(Qty::units(51), None).unwrap(), Rounding::HalfUp).unwrap(),
             99_900
         );
     }
