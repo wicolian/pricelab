@@ -310,11 +310,6 @@ export default function App() {
             </div>
           </div>
         )}
-        {state?.connected && path === '/' && (
-          <div className="start-home-wrap">
-            <GettingStarted key={'home' + startKey} state={state} path={path} go={go} connect={() => setConnectOpen(true)} home />
-          </div>
-        )}
         {state?.connected && <NextStep path={path} go={go} />}
         {page}
       </main>
