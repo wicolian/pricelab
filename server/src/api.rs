@@ -265,6 +265,8 @@ pub fn router(app: App) -> Router {
         .route("/api/activity", get(activity))
         .route("/api/cost-events", post(cost_events))
         .route("/api/audr", post(audr_records))
+        .route("/api/harness/check", get(harness_check_get).post(harness_check_post))
+        .route("/api/harness/rule", get(harness_rule_get).post(harness_rule_set))
         .route("/api/sources", get(get_sources))
         .route("/api/sources/run", post(run_sources))
         .route("/api/playground/data", get(playground_data))
@@ -1835,6 +1837,49 @@ async fn audr_records(State(app): State<App>, W(ws): W, headers: HeaderMap, body
     }
     let out = ws.db.ingest_audr(&keep)?.map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
     Ok(Json(json!({"stored": out.stored, "duplicates": out.duplicates, "unpriced": out.unpriced, "ignored": ignored})))
+}
+
+#[derive(Deserialize)]
+struct CheckQuery {
+    customer: String,
+    model: String,
+}
+
+/// the pricing harness asks before a model call: allow, downgrade or cap.
+/// read only, so it answers on the demo too; the demo's rule stays off
+async fn harness_check(app: &App, ws: &Ws, headers: &HeaderMap, q: CheckQuery) -> R<Value> {
+    if std::env::var("PRICELAB_INGEST_TOKEN").is_ok() {
+        ingest_allowed(app, ws, headers, "check calls")?;
+    }
+    for (name, v) in [("customer", &q.customer), ("model", &q.model)] {
+        if v.trim().is_empty() || v.len() > 200 {
+            return Err(bad(StatusCode::BAD_REQUEST, format!("{name} must be 1 to 200 characters")));
+        }
+    }
+    let d = crate::harness::check(&ws.db, &q.customer, &q.model)?;
+    if d.losing {
+        tracing::info!(customer = %q.customer, model = %q.model, decision = ?d.decision, "harness check: losing customer");
+    }
+    Ok(Json(json!(d)))
+}
+
+async fn harness_check_get(State(app): State<App>, W(ws): W, headers: HeaderMap, Query(q): Query<CheckQuery>) -> R<Value> {
+    harness_check(&app, &ws, &headers, q).await
+}
+
+async fn harness_check_post(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(q): Json<CheckQuery>) -> R<Value> {
+    harness_check(&app, &ws, &headers, q).await
+}
+
+async fn harness_rule_get(W(ws): W) -> R<Value> {
+    Ok(Json(json!(crate::harness::rule(&ws.db)?)))
+}
+
+async fn harness_rule_set(State(app): State<App>, W(ws): W, Json(rule): Json<crate::harness::Rule>) -> R<Value> {
+    writable(&app, &ws, "change the harness rule")?;
+    rule.check().map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
+    crate::harness::save_rule(&ws.db, &rule)?;
+    Ok(Json(json!(rule)))
 }
 
 #[derive(Deserialize, Default)]

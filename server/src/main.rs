@@ -28,6 +28,7 @@ mod enterprise;
 mod finance;
 mod oauth;
 mod guard;
+mod harness;
 mod outcome;
 mod vault;
 mod webhook;

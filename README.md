@@ -138,7 +138,35 @@ curl -X POST localhost:8080/api/audr -H 'content-type: application/json' -d '{
 
 `attribution.account_id` is the Stripe customer id, `attribution.feature_id` (or `labels.feature`) the feature, `resource.name` the model, and `cost.total_cost` in USD the cost. pricelab is the sink the spec describes: a `record_id` it has seen is skipped, a record with `corrects` replaces the one it names, and records from several emitters with the same `run.run_id` and `run.span_id` count as one operation. A record with no `attribution.environment` is not counted, as the spec says. pricelab has no token price table, so a record with no USD cost is stored but adds no cost. The same ingest token and demo rules apply as for cost events.
 
-Or set a cost per unit for each meter on the **Connections** page. Pricing drafts charge a multiple of these costs set by your target margin.
+Or set a cost per unit for each meter on the **Connections** page.
+
+## Pricing harness
+
+`harness/ts` (`@pricelab/harness`, not published yet) wraps each AI call in your app. It tags the Stripe customer, keeps a run id and a span id per call, and sends one AUDR record per call to `/api/audr`, batched in the background. It can also ask pricelab first (`check: true`): a customer who already costs more than they pay can be moved to a cheaper model or capped, if your workspace turns that rule on. Sending and checking fail open: if pricelab is slow (150 ms) or down, the call goes ahead and records are dropped with a warning.
+
+```ts
+import { createHarness } from '@pricelab/harness'
+const pricelab = createHarness({ url: process.env.PRICELAB_URL!, token: process.env.PRICELAB_INGEST_TOKEN, check: true })
+
+const run = pricelab.run(customer.stripeId, { feature: 'agent_run' })
+const msg = await run.call({ model: 'claude-opus-5-5', provider: 'anthropic' }, (model) =>
+  anthropic.messages.create({ model, max_tokens: 1024, messages }),
+)
+run.resolve() // or run.fail('timeout'), run.escalate()
+
+// Vercel AI SDK: const model = wrapLanguageModel({ model: gateway('anthropic/claude-opus-5-5'), middleware: pricelab.middleware() })
+// then generateText({ model, prompt, providerOptions: { pricelab: { customer: customer.stripeId } } })
+```
+
+Cost comes from the provider when it reports it (OpenRouter, AI Gateway), else from your `price(model, usage)` function: pricelab has no token price table. The rule is per workspace and off by default (every answer is allow, a losing customer is only logged):
+
+```
+curl -X POST localhost:8080/api/harness/rule -H 'content-type: application/json' -d '{"action":"downgrade","cheaper_model":"claude-haiku-5-5"}'
+curl -X POST localhost:8080/api/harness/check -H 'content-type: application/json' -d '{"customer":"cus_123","model":"claude-opus-5-5"}'
+# {"decision":"downgrade","model":"claude-haiku-5-5","losing":true,"reason":"..."}
+```
+
+`action` is `allow` (log only), `downgrade` or `cap`. A losing customer is one the last margin check found costing more than they paid. On the public demo the rule cannot be changed. Pricing drafts charge a multiple of these costs set by your target margin.
 
 ## Screens
 
