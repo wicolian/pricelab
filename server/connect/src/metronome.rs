@@ -43,7 +43,7 @@ impl Metronome {
 
     async fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value> {
         let m = method.to_string();
-        if self.read_only && !crate::sources::providers::is_read_call("metronome", &m, path.split('?').next().unwrap_or(path)) {
+        if self.read_only && !crate::providers::is_read_call("metronome", &m, path.split('?').next().unwrap_or(path)) {
             bail!("refused {m} {path}: this Metronome client is read only");
         }
         let mut req = self.http.request(method, format!("{BASE}{path}")).bearer_auth(&self.key);

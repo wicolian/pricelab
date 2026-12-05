@@ -3,7 +3,8 @@
 //! the activity log (and the audit file when `pricelab init` runs).
 
 use chrono::Datelike;
-use super::{day_of, CostLine, Dim, DimKind, Provider, SourceView, DAY};
+use pricelab_core::connector::{BoxFuture, CostSource};
+use pricelab_core::sources::{day_of, CostLine, Dim, DimKind, Provider, SourceView, DAY};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -92,7 +93,7 @@ impl Http {
             let res = match req.send().await {
                 Ok(r) => r,
                 Err(e) if attempt < 3 => {
-                    tracing::warn!("{} network error on {path}, retrying: {e}", self.service);
+                    tracing::warn!(target: "pricelab::sources::providers", "{} network error on {path}, retrying: {e}", self.service);
                     tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
                     continue;
                 }
@@ -167,7 +168,7 @@ fn dim(kind: DimKind, id: &Value, names: &HashMap<String, String>) -> Option<Dim
 pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, Vec<CostLine>) {
     let p = c.provider;
     let mut view = SourceView { id: p.id().into(), name: p.name().into(), ..Default::default() };
-    if c.base_url.as_deref().is_some_and(crate::init::has_userinfo) {
+    if c.base_url.as_deref().is_some_and(crate::secret::has_userinfo) {
         view.state = "error".into();
         view.detail = "The address has a user name or password in it.".into();
         view.next = "Put the key in the key variable and use the address without it.".into();
@@ -208,7 +209,7 @@ pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, 
         Err(e) => {
             let denied = e.status == 401 || e.status == 403;
             view.state = if denied { "denied".into() } else { "error".into() };
-            view.detail = crate::init::redact(&format!("{} said: {e}", p.name()).replace(c.key.as_str(), "[key hidden]"));
+            view.detail = crate::secret::redact(&format!("{} said: {e}", p.name()).replace(c.key.as_str(), "[key hidden]"));
             view.next = if denied {
                 format!("Use {}.", p.key_hint())
             } else if e.status == 0 {
@@ -218,6 +219,24 @@ pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, 
             };
             (view, vec![])
         }
+    }
+}
+
+/// one provider key as a [`CostSource`]
+#[derive(Clone, Debug)]
+pub struct ProviderSource {
+    /// workspace id, so the activity feed stays private to it
+    pub owner: String,
+    pub cred: Cred,
+}
+
+impl CostSource for ProviderSource {
+    fn id(&self) -> &str {
+        self.cred.provider.id()
+    }
+
+    fn collect(&self, from: i64, to: i64) -> BoxFuture<'_, (SourceView, Vec<CostLine>)> {
+        Box::pin(collect(&self.owner, &self.cred, from, to))
     }
 }
 
