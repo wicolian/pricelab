@@ -473,6 +473,26 @@ async fn todays_self_hoster_and_visitor_keep_working() {
     assert_eq!(stored(&fx.b), 1);
 }
 
+/// C9: a visitor's source run never reads the server owner's pricelab.config.json: an owner
+/// config with custom mapping rules and allocation gives the visitor the defaults
+#[tokio::test]
+async fn a_visitor_source_run_gets_the_default_mapping_not_the_owners() {
+    let fx = Fx::start(Opts::default()).await;
+    let owner: crate::sources::FileConfig = serde_json::from_value(json!({
+        "stripe": {"key_env": "STRIPE_SECRET_KEY"},
+        "mapping": {"rules": [{"provider": "openai", "kind": "project", "id": "proj_owner", "customer": "cus_owner", "how": "confirmed"}],
+                    "allocate": {"by": "none", "meter": "owner_meter"}},
+        "pricing": {"page_url": "https://owner.example/pricing"}
+    }))
+    .unwrap();
+    let mapping = |ws: &Ws| own_file(ws, Some(owner.clone())).map(|f| f.mapping).unwrap_or_default();
+    let (visitor, own, default) = (mapping(&fx.b), mapping(&fx.a), crate::sources::MappingCfg::default());
+    assert_eq!((visitor.allocate.by.as_str(), visitor.allocate.meter.as_str(), visitor.rules.len()),
+               (default.allocate.by.as_str(), default.allocate.meter.as_str(), 0), "the visitor gets the defaults");
+    assert_eq!((own.allocate.by.as_str(), own.allocate.meter.as_str(), own.rules.len()), ("none", "owner_meter", 1), "the owner keeps its file");
+    assert!(own_file(&fx.b, Some(owner.clone())).and_then(|f| f.pricing).is_none(), "nor the owner's pricing addresses");
+}
+
 /// one process-wide log sink at every level. a per-thread subscriber misses events while
 /// other tests run, so the capture is global; each test looks only for its own keys
 fn log_capture() -> Arc<Mutex<Vec<u8>>> {

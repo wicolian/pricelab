@@ -24,6 +24,7 @@ Changed:
 - **Disconnect closes a workspace for good**, also one signed in with Stripe: its api keys and its sign-in session record are deleted with its database, so no key can bring it back. Connecting another workspace in the same browser closes the old one the same way.
 - **Idle eviction (6 hours) keeps a signed-in workspace's database and keys.** It only leaves memory and comes back from its session when the browser or a key returns. A workspace made from pasted Stripe keys cannot come back, so an idle one is still closed for good, keys and all.
 - **Signing in with Stripe to the same account in the other mode (test after live, or live after test) gets its own workspace and database.** Before, it reused the first mode's workspace, so live and test data mixed. A session restores a workspace only while the account's sign-in still points at it.
+- **Visitor workspaces no longer inherit the server owner's `pricelab.config.json`.** A visitor's source run uses the default customer mapping (no rules, allocate shared cost by metered usage) instead of the owner's mapping rules and allocation, and the pricing context form no longer suggests the owner's pricing page and competitors to a visitor. The server's own workspace reads the file as before. Nobody is refused by this.
 
 Unchanged:
 
