@@ -1,4 +1,5 @@
 //! Public-engine forecast contracts with independent cent and date expectations.
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 

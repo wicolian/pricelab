@@ -131,7 +131,7 @@ impl Dataset {
             )
         };
         let ontology = self.ontology.as_ref().ok_or_else(needs_contract)?;
-        let (from, to) = forecast::next_month(self.as_of).map_err(history_error)?;
+        let (from, to) = forecast::next_month(self.as_of).map_err(|err| history_error(&err))?;
         let mut matching = ontology.pricing.contracts.iter().filter(|c| {
             c.account
                 .as_ref()
@@ -154,7 +154,9 @@ impl Dataset {
                 "The approved contract and the billing snapshot have different currencies.".into(),
             ));
         }
-        let months = self.history(customer, contract).map_err(history_error)?;
+        let months = self
+            .history(customer, contract)
+            .map_err(|err| history_error(&err))?;
         let target = ontology
             .margin_target
             .by_plan
@@ -169,7 +171,7 @@ impl Dataset {
             months: &months,
             target_bps,
         })
-        .map_err(history_error)
+        .map_err(|err| history_error(&err))
     }
 
     fn history(
@@ -253,13 +255,13 @@ fn target_bps(target: f64) -> u16 {
     (target.clamp(0.0, 100.0) * 100.0).round() as u16
 }
 
-fn history_error(error: forecast::Error) -> (Availability, String) {
+fn history_error(error: &forecast::Error) -> (Availability, String) {
     let availability = match error {
         forecast::Error::History
         | forecast::Error::HistoryCoverage
         | forecast::Error::MissingMeter(_) => Availability::NeedsHistory,
         forecast::Error::UsageDetail(_) => Availability::UnsupportedUsage,
-        forecast::Error::Engine(ref err) => {
+        forecast::Error::Engine(err) => {
             tracing::warn!(error = %err, "forecast pricing failed");
             return (
                 Availability::CannotPrice,

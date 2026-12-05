@@ -53,8 +53,8 @@ pub(super) fn margin_gap(bill: Cents, cost: Cents, target_bps: u16) -> Cents {
 }
 
 pub(super) fn finding(
-    bill: Range,
-    cost: Option<Range>,
+    bill: &Range,
+    cost: Option<&Range>,
     signals: &Signals,
     confidence: Confidence,
     target_bps: u16,
@@ -76,9 +76,9 @@ pub(super) fn finding(
         (
             ImpactBasis::CustomerOverage,
             Range {
-                low: -overage.cents.high,
-                mid: -overage.cents.mid,
-                high: -overage.cents.low,
+                low: overage.cents.high.saturating_neg(),
+                mid: overage.cents.mid.saturating_neg(),
+                high: overage.cents.low.saturating_neg(),
             },
         )
     } else if signals

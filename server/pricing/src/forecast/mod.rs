@@ -263,14 +263,13 @@ impl Input<'_> {
         self.recent()
             .iter()
             .flat_map(|m| &m.invoice_ids)
-            .filter_map(|id| {
-                ids.insert(id).then(|| Evidence {
-                    kind: EvidenceKind::InvoiceLine,
-                    source: "billing_snapshot".into(),
-                    id: id.clone(),
-                    label: format!("Observed invoice {id}"),
-                    amount_cents: None,
-                })
+            .filter(|id| ids.insert(*id))
+            .map(|id| Evidence {
+                kind: EvidenceKind::InvoiceLine,
+                source: "billing_snapshot".into(),
+                id: id.clone(),
+                label: format!("Observed invoice {id}"),
+                amount_cents: None,
             })
             .collect()
     }
@@ -315,6 +314,7 @@ impl Projection {
 }
 
 /// Units read by the engine for this contract, including allowance and tier selectors.
+#[must_use]
 pub fn units_in_use(contract: &Contract) -> Vec<&crate::UnitDef> {
     fn selector(price: &crate::Price) -> Option<&str> {
         if let crate::Price::Tiered { select_by, .. } = price {
@@ -576,7 +576,7 @@ pub fn forecast(input: &Input<'_>) -> Result<Forecast, Error> {
     }
     signals.explain(
         ReasonKind::Assumption,
-        "Where at least three months were observed, the range uses the recent spread around a trend fitted from the median of month-to-month slopes.",
+        "With at least three observed months, the trend takes the median slope across all month pairs. The range uses the spread around that trend.",
         vec![],
     );
     let bill_cents = billing::price(input, month, &projections, &mut signals)?;
@@ -608,8 +608,8 @@ pub fn forecast(input: &Input<'_>) -> Result<Forecast, Error> {
         .eq_ignore_ascii_case("usd")
         .then(|| {
             finding_parts::finding(
-                bill_cents.clone(),
-                cost_cents.clone(),
+                &bill_cents,
+                cost_cents.as_ref(),
                 &signals,
                 confidence,
                 input.target_bps,

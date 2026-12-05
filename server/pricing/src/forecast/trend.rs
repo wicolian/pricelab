@@ -37,7 +37,7 @@ fn median(mut values: Vec<i128>) -> i128 {
         return 0;
     }
     values.sort_unstable();
-    (values[values.len() / 2] + values[(values.len() - 1) / 2]) / 2
+    i128::midpoint(values[values.len() / 2], values[(values.len() - 1) / 2])
 }
 
 fn quantity(scaled: i128) -> i64 {
