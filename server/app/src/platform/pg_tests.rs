@@ -316,3 +316,24 @@ async fn api_keys_keep_their_account_and_open_state_and_shared_prefixes_stay_apa
     let other = Keyring::open(crate::db::Db::pg(pg.clone(), crate::platform::SERVER_TENANT).unwrap(), Some("another-pepper-that-is-long-enough-1234".into())).unwrap();
     assert!(other.find(&key).unwrap().is_none());
 }
+
+/// the accounts store is shared by every server on postgres: retiring a workspace (closed record
+/// written, session removed) lands there in one step, and a token refresh's compare-and-set
+/// refuses a write when another writer changed the record after it was read
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_postgres_retirement_and_compare_and_set_land_in_the_shared_store() {
+    let Some(pg) = app_pool().await else { return };
+    let tenant = format!("t_{}", uuid::Uuid::new_v4().simple());
+    let one = crate::db::Db::pg(pg.clone(), &tenant).unwrap();
+    let other = crate::db::Db::pg(pg, &tenant).unwrap();
+    one.put("session:w", &"acct_1".to_string()).unwrap();
+    one.put_and_del("closed:w", &1_i64, "session:w").unwrap();
+    assert_eq!(other.get::<i64>("closed:w").unwrap(), Some(1), "another server sees the retirement");
+    assert_eq!(other.get::<String>("session:w").unwrap(), None, "and the session gone");
+
+    one.put("acct", &"v1".to_string()).unwrap();
+    // both read v1; the first write wins, the second sees v2 and writes nothing
+    assert!(one.put_if("acct", |n: Option<String>| n.as_deref() == Some("v1"), &"v2".to_string()).unwrap());
+    assert!(!other.put_if("acct", |n: Option<String>| n.as_deref() == Some("v1"), &"stale".to_string()).unwrap());
+    assert_eq!(other.get::<String>("acct").unwrap().as_deref(), Some("v2"));
+}

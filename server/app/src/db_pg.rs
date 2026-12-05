@@ -388,6 +388,33 @@ impl PgDb {
         })
     }
 
+    /// write one key and delete another in one transaction: both land or neither does
+    pub fn put_and_del_raw(&self, put_key: &str, json: &str, del_key: &str) -> Result<()> {
+        block(async {
+            let mut tx = self.pg.tenant(&self.tenant).await?;
+            put_in(&mut tx, self.t(), put_key, json).await?;
+            sqlx::query("delete from pricelab.kv where tenant_id = $2 and key = $1").bind(del_key).bind(self.t()).execute(&mut *tx).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// a compare-and-set across servers: the row is read locked (`for update`), and `json` is
+    /// written only when `still` accepts what is stored, in the same transaction
+    pub fn put_if_raw(&self, key: &str, still: impl FnOnce(Option<&str>) -> bool, json: &str) -> Result<bool> {
+        block(async {
+            let mut tx = self.pg.tenant(&self.tenant).await?;
+            let now: Option<String> = sqlx::query_scalar("select value from pricelab.kv where tenant_id = $2 and key = $1 for update").bind(key).bind(self.t()).fetch_optional(&mut *tx).await?;
+            if !still(now.as_deref()) {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+            put_in(&mut tx, self.t(), key, json).await?;
+            tx.commit().await?;
+            Ok(true)
+        })
+    }
+
     pub fn get_raw(&self, key: &str) -> Result<Option<String>> {
         block(async {
             let mut tx = self.pg.tenant(&self.tenant).await?;

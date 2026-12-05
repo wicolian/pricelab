@@ -550,6 +550,9 @@ impl Db {
     /// write `put_key` and delete `del_key` in one transaction: both land or neither does
     pub fn put_and_del<T: Serialize>(&self, put_key: &str, value: &T, del_key: &str) -> Result<()> {
         let json = serde_json::to_string(value)?;
+        if let Some(p) = &self.1 {
+            return p.put_and_del_raw(put_key, &json, del_key);
+        }
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
@@ -560,6 +563,29 @@ impl Db {
         tx.execute("delete from kv where key=?1", params![del_key])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// write `value` only when `still` accepts what is stored now, in one transaction: a
+    /// compare-and-set (on postgres the row is locked, so it holds across servers). true when written
+    pub fn put_if<T: Serialize + DeserializeOwned>(&self, key: &str, still: impl FnOnce(Option<T>) -> bool, value: &T) -> Result<bool> {
+        let json = serde_json::to_string(value)?;
+        let check = |raw: Option<&str>| still(raw.and_then(|s| serde_json::from_str(s).ok()));
+        if let Some(p) = &self.1 {
+            return p.put_if_raw(key, check, &json);
+        }
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let now: Option<String> = tx.query_row("select value from kv where key=?1", params![key], |r| r.get(0)).optional()?;
+        if !check(now.as_deref()) {
+            return Ok(false);
+        }
+        tx.execute(
+            "insert into kv(key,value,updated) values(?1,?2,?3)
+             on conflict(key) do update set value=excluded.value, updated=excluded.updated",
+            params![key, json, chrono::Utc::now().timestamp()],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn del(&self, key: &str) -> Result<()> {
