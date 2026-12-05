@@ -2,6 +2,29 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## workspace api keys (layer 3, tenancy)
+
+New, off by default:
+
+- `GET /api/keys`, `POST /api/keys`, `DELETE /api/keys/{id}`: per-workspace api keys. A key is `pl_live_` or `pl_test_` plus 43 base62 characters (32 random bytes). pricelab stores the first 12 characters and `HMAC-SHA256(PRICELAB_KEY_PEPPER, key)`, and shows the full key once, in the create answer.
+- Scopes: `ingest:write`, `policy:read`, `ontology:read`, `read`. No scopes given means `ingest:write policy:read ontology:read`.
+- Keys are on only when `PRICELAB_KEY_PEPPER` is set (32 or more characters). Without it the server starts as before and `POST /api/keys` answers `503 keys_off`. A pepper shorter than 32 characters stops the server at start with a clear message; only a server that sets this new variable can see that.
+- A key's workspace always comes from the key. These routes take a key as `Authorization: Bearer <key>`: `POST /api/audr`, `POST /api/cost-events` (`ingest:write`); `GET|POST /api/harness/check`, `GET /api/harness/rule` (`policy:read`); `GET /api/ontology` (`ontology:read`); `GET /api/analysis`, `GET /api/sources` (`read`).
+- Answers for a key: unknown `401 invalid_key`, revoked `401 key_revoked`, another workspace named in the request (the `pl_ws` cookie or an `x-pricelab-workspace` header) `404 not_found`, a `pl_test_` key on a live workspace or a `pl_live_` key on a test one `403 environment_mismatch`, scope missing `403 missing_scope`. Writes with a key on the look-only demo get the same `403` as before.
+- `GET /api/workspace` has a new field `api_keys` (true when keys are on).
+
+Changed:
+
+- **`PRICELAB_INGEST_TOKEN` reaches the server's own workspace only.** With no workspace named (every SDK and curl call), nothing changes. Before, a caller with the token who also sent a visitor's `pl_ws` cookie wrote into, and read from, that visitor's workspace. Now that request gets `404 not_found` and nothing is written. The token is read once at start instead of at each request (same value, since the environment does not change while the server runs). The server logs one line at start saying the token is the legacy path.
+- **A bearer that starts with `pl_live_` or `pl_test_` is always read as an api key** on the routes above, unless it is exactly the configured `PRICELAB_INGEST_TOKEN`. Before keys existed, a server with no ingest token ignored any bearer. Now an unknown or revoked key is refused with `401`, never let through as an anonymous call.
+- **With `PRICELAB_INGEST_TOKEN` set, managing the server's own workspace's keys needs that token as the bearer**, so a key never opens more than the token did. A browser manages its own visitor workspace's keys with its session cookie. An api key cannot manage keys (`403`). The look-only demo makes no keys (`403`).
+- When a visitor workspace made from pasted Stripe keys closes (disconnect or 6 idle hours), its api keys are deleted with it. After a restart such a workspace is gone, and its keys answer `401 invalid_key` ("This key's workspace is gone"). A workspace signed in with Stripe keeps its keys, comes back from its session when a key is used, and key use counts as activity.
+
+Unchanged:
+
+- Requests with no bearer: same workspace (cookie, else the server's own) and the same checks as before, including `401 Bad ingest token` when the ingest token is set.
+- Every other route, the MCP token, the owner token, the demo rules and the database file for cost.
+
 ## money levers (levers layer)
 
 New, off by default:
