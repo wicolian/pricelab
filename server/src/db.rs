@@ -24,6 +24,14 @@ pub struct CostEvent {
     pub ts: i64,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AudrStored {
+    pub stored: usize,
+    pub duplicates: usize,
+    /// stored, but with no usd cost to count
+    pub unpriced: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CostRow {
     pub customer: String,
@@ -47,6 +55,12 @@ impl Db {
                input_tokens integer not null default 0, output_tokens integer not null default 0,
                cost_micros integer not null, ts integer not null);
              create index if not exists cost_events_cust_ts on cost_events(customer, ts);
+             create table if not exists audr_records(
+               record_id text primary key, corrects text, component text not null, merge_key text not null,
+               customer text not null, feature text not null, model text not null,
+               input_tokens integer not null, output_tokens integer not null, cost_micros integer, ts integer not null);
+             create index if not exists audr_records_key on audr_records(merge_key);
+             create index if not exists audr_records_corrects on audr_records(corrects);
              create table if not exists kv(key text primary key, value text not null, updated integer not null);",
         )?;
         Ok(Self(Arc::new(Mutex::new(conn))))
@@ -163,8 +177,92 @@ impl Db {
     }
 
     pub fn clear_costs(&self) -> Result<()> {
-        self.0.lock().unwrap().execute("delete from cost_events", [])?;
+        self.0.lock().unwrap().execute_batch("delete from cost_events; delete from audr_records;")?;
         Ok(())
+    }
+
+    /// store AUDR records as the spec's sink: a record_id already seen is skipped,
+    /// a correction replaces the record it names, and records that share
+    /// (run_id, span_id) become one cost event, so a replay or a second emitter
+    /// never adds the same operation twice. Err(msg) refuses the whole batch.
+    pub fn ingest_audr(&self, recs: &[crate::audr::AudrRec]) -> Result<std::result::Result<AudrStored, String>> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut out = AudrStored::default();
+        let mut keys = std::collections::BTreeSet::new();
+        for r in recs {
+            let seen: i64 = tx.query_row("select count(*) from audr_records where record_id = ?1", params![r.record_id], |x| x.get(0))?;
+            if seen > 0 {
+                out.duplicates += 1;
+                continue;
+            }
+            if let Some(old) = &r.corrects {
+                let row: Option<(String, String)> = tx
+                    .query_row("select component, merge_key from audr_records where record_id = ?1", params![old], |x| Ok((x.get(0)?, x.get(1)?)))
+                    .ok();
+                if let Some((component, key)) = row {
+                    if component != r.component {
+                        return Ok(Err(format!(
+                            "record {}: corrects: a correction must come from the same emitter.component as {old} ({component})",
+                            r.record_id
+                        )));
+                    }
+                    keys.insert(key);
+                }
+            }
+            tx.execute(
+                "insert into audr_records(record_id,corrects,component,merge_key,customer,feature,model,input_tokens,output_tokens,cost_micros,ts)
+                 values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![r.record_id, r.corrects, r.component, r.merge_key, r.customer, r.feature, r.model, r.input_tokens, r.output_tokens, r.cost_micros, r.ts],
+            )?;
+            keys.insert(r.merge_key.clone());
+            out.stored += 1;
+            if r.cost_micros.is_none() {
+                out.unpriced.push(r.record_id.clone());
+            }
+        }
+        for key in keys {
+            // the live record with an asserted usd cost; a corrected record is not live.
+            // if emitters break the one-writer rule, provider beats router beats harness
+            let id = format!("audr:{key}");
+            let best: Option<CostEvent> = tx
+                .query_row(
+                    "select customer, feature, model, input_tokens, output_tokens, cost_micros, ts from audr_records r
+                     where merge_key = ?1 and cost_micros is not null
+                       and not exists (select 1 from audr_records c where c.corrects = r.record_id)
+                     order by case component when 'provider' then 0 when 'router' then 1 else 2 end, ts desc, record_id desc
+                     limit 1",
+                    params![key],
+                    |x| {
+                        Ok(CostEvent {
+                            id: id.clone(),
+                            customer: x.get(0)?,
+                            feature: x.get(1)?,
+                            model: x.get(2)?,
+                            input_tokens: x.get(3)?,
+                            output_tokens: x.get(4)?,
+                            cost_micros: x.get(5)?,
+                            ts: x.get(6)?,
+                        })
+                    },
+                )
+                .ok();
+            match best {
+                // an all-zero correction is a void: the operation drops out
+                Some(e) if e.cost_micros > 0 || e.input_tokens + e.output_tokens > 0 => {
+                    tx.execute(
+                        "insert or replace into cost_events(id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts)
+                         values (?1,?2,?3,?4,?5,?6,?7,?8)",
+                        params![e.id, e.customer, e.feature, e.model, e.input_tokens, e.output_tokens, e.cost_micros, e.ts],
+                    )?;
+                }
+                _ => {
+                    tx.execute("delete from cost_events where id = ?1", params![id])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(Ok(out))
     }
 
     pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {

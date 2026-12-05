@@ -1,0 +1,297 @@
+//! AUDR (Agent Usage Detail Record, https://openaudr.dev) as a cost source.
+//! one record is one metered ai operation. pricelab acts as the sink: it
+//! deduplicates on record_id, applies corrections, and merges records from
+//! several emitters that share (run.run_id, run.span_id) so one operation
+//! is counted once.
+
+use serde_json::Value;
+
+/// one record, checked and reduced to what pricelab stores
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudrRec {
+    pub record_id: String,
+    pub corrects: Option<String>,
+    pub component: String,
+    /// (run_id, span_id), encoded so two different pairs never collide
+    pub merge_key: String,
+    pub customer: String,
+    pub feature: String,
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    /// the asserted cost in millionths of a usd. none when the record has no
+    /// cost block or its cost is not in usd: pricelab has no token price table
+    pub cost_micros: Option<i64>,
+    pub ts: i64,
+}
+
+/// what to do with one parsed record
+#[derive(Debug)]
+pub enum Parsed {
+    Keep(AudrRec),
+    /// valid, but the spec says a sink must not rate it
+    Ignore {
+        record_id: String,
+        reason: String,
+    },
+}
+
+/// the body may be one record, a json array of records, or ndjson
+pub fn split_body(body: &str) -> Result<Vec<Value>, String> {
+    let t = body.trim();
+    if t.is_empty() {
+        return Err("Send one AUDR record, a JSON array of records, or NDJSON".into());
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(t) {
+        return match v {
+            Value::Array(a) => Ok(a),
+            Value::Object(_) => Ok(vec![v]),
+            _ => Err("Send one AUDR record, a JSON array of records, or NDJSON".into()),
+        };
+    }
+    t.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(|(i, l)| {
+            serde_json::from_str(l).map_err(|e| format!("line {}: not valid JSON: {e}", i + 1))
+        })
+        .collect()
+}
+
+fn s<'a>(v: &'a Value, path: &str) -> Option<&'a str> {
+    path.split('.')
+        .try_fold(v, |v, k| v.get(k))
+        .and_then(Value::as_str)
+}
+
+fn need<'a>(v: &'a Value, path: &str, min: usize, max: usize) -> Result<&'a str, String> {
+    match s(v, path) {
+        Some(x) if (min..=max).contains(&x.chars().count()) => Ok(x),
+        Some(_) => Err(format!("{path} must be {min} to {max} characters")),
+        None => Err(format!("{path} is required and must be a string")),
+    }
+}
+
+fn count(v: &Value, path: &str) -> Result<i64, String> {
+    match path.split('.').try_fold(v, |v, k| v.get(k)) {
+        None | Some(Value::Null) => Ok(0),
+        Some(n) => n
+            .as_i64()
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| format!("{path} must be a whole number, 0 or more")),
+    }
+}
+
+/// check one record against the parts of the AUDR 1.x schema pricelab relies on
+pub fn parse(v: &Value, now: i64) -> Result<Parsed, String> {
+    if !v.is_object() {
+        return Err("a record must be a JSON object".into());
+    }
+    let version = need(v, "spec_version", 1, 32)?;
+    let mut parts = version.split('.');
+    let ok = parts.next() == Some("1")
+        && parts.clone().count() == 2
+        && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if !ok {
+        return Err(format!(
+            "spec_version {version} is not supported: pricelab reads AUDR 1.x"
+        ));
+    }
+    let record_id = need(v, "record_id", 8, 64)?.to_string();
+    let component = need(v, "emitter.component", 1, 16)?;
+    if !["harness", "router", "provider"].contains(&component) {
+        return Err("emitter.component must be harness, router or provider".into());
+    }
+    let corrects = match v.get("corrects") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(need(v, "corrects", 8, 64)?.to_string()),
+    };
+    let when = need(v, "timing.event_time", 1, 64)?;
+    let ts = chrono::DateTime::parse_from_rfc3339(when)
+        .map_err(|_| {
+            "timing.event_time must be an RFC 3339 time, for example 2026-12-05T09:00:00.000Z"
+                .to_string()
+        })?
+        .timestamp();
+    if ts <= now - 400 * 86_400 || ts >= now + 86_400 {
+        return Err("timing.event_time must be within the last 400 days".into());
+    }
+    let model = need(v, "resource.name", 1, 200)?.to_string();
+    let operation = need(v, "resource.operation", 1, 32)?;
+    let kind = need(v, "resource.type", 1, 16)?;
+    let is_model = match operation {
+        "generation" | "embedding" | "reranking" => true,
+        "tool_execution" | "retrieval" => false,
+        _ => return Err("resource.operation must be generation, embedding, reranking, tool_execution or retrieval".into()),
+    };
+    if kind != if is_model { "model" } else { "tool" } {
+        return Err(format!(
+            "resource.type must be {} when resource.operation is {operation}",
+            if is_model { "model" } else { "tool" }
+        ));
+    }
+    let run_id = need(v, "run.run_id", 8, 64)?;
+    let span_id = need(v, "run.span_id", 1, 128)?;
+    let block = if is_model { "llm" } else { "tool" };
+    let other = if is_model { "tool" } else { "llm" };
+    if !v
+        .get("usage")
+        .and_then(|u| u.get(block))
+        .is_some_and(|b| b.as_object().is_some_and(|o| !o.is_empty()))
+    {
+        return Err(format!(
+            "usage.{block} is required and must not be empty for {operation}"
+        ));
+    }
+    if v.get("usage").and_then(|u| u.get(other)).is_some() {
+        return Err(format!("usage.{other} is not allowed for {operation}"));
+    }
+    let (input_tokens, output_tokens) = if is_model {
+        let i = count(v, "usage.llm.input_tokens")?
+            + count(v, "usage.llm.cache_read_tokens")?
+            + count(v, "usage.llm.cache_write_tokens")?;
+        let o = count(v, "usage.llm.output_tokens")? + count(v, "usage.llm.reasoning_tokens")?;
+        (i, o)
+    } else {
+        (0, 0)
+    };
+    let cost_micros = match v.get("cost") {
+        None | Some(Value::Null) => None,
+        Some(c) => {
+            let total = c
+                .get("total_cost")
+                .and_then(Value::as_f64)
+                .filter(|t| *t >= 0.0)
+                .ok_or("cost.total_cost is required and must be a number, 0 or more")?;
+            let currency = need(v, "cost.currency", 3, 3)?;
+            if !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+                return Err(
+                    "cost.currency must be an ISO 4217 code in capitals, for example USD".into(),
+                );
+            }
+            let micros = (total * 1_000_000.0).round();
+            if micros > 100_000_000.0 {
+                return Err("cost.total_cost is over 100 USD for one operation".into());
+            }
+            // rating may ignore the asserted cost; pricelab keeps usd only
+            (currency == "USD").then_some(micros as i64)
+        }
+    };
+    // a record without an environment must not be rated
+    let Some(env) = v.get("attribution").and_then(|a| a.get("environment")) else {
+        return Ok(Parsed::Ignore {
+            record_id,
+            reason: "attribution.environment is missing, so the spec says not to rate it".into(),
+        });
+    };
+    let env = env.as_str().unwrap_or("");
+    if !["production", "staging", "development", "test", "evaluation"].contains(&env) {
+        return Err(
+            "attribution.environment must be production, staging, development, test or evaluation"
+                .into(),
+        );
+    }
+    let customer = match s(v, "attribution.account_id") {
+        Some(a) if !a.is_empty() && a.len() <= 200 => a.to_string(),
+        Some(_) => return Err("attribution.account_id must be 1 to 200 characters".into()),
+        None if env == "production" => {
+            return Err("attribution.account_id is required for production records".into());
+        }
+        None => {
+            return Ok(Parsed::Ignore {
+                record_id,
+                reason: format!(
+                    "{env} record with no attribution.account_id, so no customer to charge it to"
+                ),
+            });
+        }
+    };
+    let feature = s(v, "attribution.feature_id")
+        .or_else(|| s(v, "attribution.labels.feature"))
+        .filter(|f| !f.is_empty() && f.len() <= 200)
+        .unwrap_or(operation)
+        .to_string();
+    Ok(Parsed::Keep(AudrRec {
+        record_id,
+        corrects,
+        component: component.to_string(),
+        merge_key: format!("{}:{run_id}:{span_id}", run_id.len()),
+        customer,
+        feature,
+        model,
+        input_tokens,
+        output_tokens,
+        cost_micros,
+        ts,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    fn rec(record_id: &str, component: &str, cost: f64, now: i64) -> Value {
+        // shaped like spec/examples/multi-emitter-run/01-router-model-call.json
+        let when = chrono::DateTime::from_timestamp(now - 3600, 0)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        serde_json::json!({
+            "spec_version": "1.0.0",
+            "record_id": record_id,
+            "emitter": {"component": component, "name": "@audr/openrouter", "version": "0.5.1"},
+            "timing": {"event_time": when},
+            "resource": {"provider": "anthropic", "type": "model", "name": "claude-sonnet-4-20250514", "operation": "generation", "modality": "text"},
+            "run": {"run_id": "01K4N8B0M2C5F7H9J1L3N6P8QR", "span_id": "model-call-1"},
+            "attribution": {"environment": "production", "account_id": "cus_acme", "labels": {"feature": "ticket-triage"}},
+            "usage": {"llm": {"input_tokens": 1200, "output_tokens": 300, "cache_read_tokens": 800}},
+            "cost": {"total_cost": cost, "currency": "USD"}
+        })
+    }
+
+    fn keep(v: &Value, now: i64) -> AudrRec {
+        match parse(v, now).unwrap() {
+            Parsed::Keep(r) => r,
+            other => panic!("expected a kept record, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_audr_record_counts_once_for_its_customer_even_when_replayed_or_sent_by_a_second_emitter()
+    {
+        let now = chrono::Utc::now().timestamp();
+        let db = Db::open(":memory:").unwrap();
+        let router = keep(
+            &rec("01K4N8D2J4P7Q9R3S6T8V1W5X1", "router", 0.0084, now),
+            now,
+        );
+        assert_eq!(
+            db.ingest_audr(&[router.clone()]).unwrap().unwrap().stored,
+            1
+        );
+        let total = || -> Vec<(String, String, i64, i64)> {
+            db.costs_between(0, now + 86_400)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.customer, r.feature, r.cost_micros, r.tokens))
+                .collect()
+        };
+        assert_eq!(
+            total(),
+            vec![("cus_acme".into(), "ticket-triage".into(), 8_400, 2_300)]
+        );
+        // the same record again: deduplicated on record_id
+        let again = db.ingest_audr(&[router]).unwrap().unwrap();
+        assert_eq!((again.stored, again.duplicates), (0, 1));
+        // a harness record for the same (run_id, span_id) also asserts a cost: merged, not added
+        let harness = keep(
+            &rec("01K4N8D2J4P7Q9R3S6T8V1W5H1", "harness", 0.0084, now),
+            now,
+        );
+        db.ingest_audr(&[harness]).unwrap().unwrap();
+        assert_eq!(
+            total(),
+            vec![("cus_acme".into(), "ticket-triage".into(), 8_400, 2_300)]
+        );
+    }
+}

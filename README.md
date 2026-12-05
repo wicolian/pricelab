@@ -122,6 +122,22 @@ curl -X POST localhost:8080/api/cost-events -H 'content-type: application/json' 
   -d '[{"id":"call_1","customer":"cus_123","feature":"pipwick_agent_run","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":1796000000}]'
 ```
 
+Or send [AUDR](https://openaudr.dev) records (Agent Usage Detail Record, an open format for one metered AI operation). Post one record, a JSON array, or NDJSON:
+
+```
+curl -X POST localhost:8080/api/audr -H 'content-type: application/json' -d '{
+  "spec_version":"1.1.0","record_id":"01K4N8D2J4P7Q9R3S6T8V1W5X1",
+  "emitter":{"component":"router","name":"@audr/openrouter","version":"0.5.1"},
+  "timing":{"event_time":"2026-12-05T09:00:00.000Z"},
+  "resource":{"provider":"anthropic","type":"model","name":"claude-sonnet-5-5","operation":"generation","modality":"text"},
+  "run":{"run_id":"01K4N8B0M2C5F7H9J1L3N6P8QR","span_id":"model-call-1"},
+  "attribution":{"environment":"production","account_id":"cus_123","feature_id":"agent_run"},
+  "usage":{"llm":{"input_tokens":1200,"output_tokens":300}},
+  "cost":{"total_cost":0.0084,"currency":"USD"}}'
+```
+
+`attribution.account_id` is the Stripe customer id, `attribution.feature_id` (or `labels.feature`) the feature, `resource.name` the model, and `cost.total_cost` in USD the cost. pricelab is the sink the spec describes: a `record_id` it has seen is skipped, a record with `corrects` replaces the one it names, and records from several emitters with the same `run.run_id` and `run.span_id` count as one operation. A record with no `attribution.environment` is not counted, as the spec says. pricelab has no token price table, so a record with no USD cost is stored but adds no cost. The same ingest token and demo rules apply as for cost events.
+
 Or set a cost per unit for each meter on the **Connections** page. Pricing drafts charge a multiple of these costs set by your target margin.
 
 ## Screens

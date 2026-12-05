@@ -264,6 +264,7 @@ pub fn router(app: App) -> Router {
         .route("/api/metronome", get(metronome_ledger))
         .route("/api/activity", get(activity))
         .route("/api/cost-events", post(cost_events))
+        .route("/api/audr", post(audr_records))
         .route("/api/sources", get(get_sources))
         .route("/api/sources/run", post(run_sources))
         .route("/api/playground/data", get(playground_data))
@@ -1768,20 +1769,23 @@ async fn metronome_ledger(W(ws): W) -> R<Value> {
     Ok(Json(json!({"enabled": true, "customer": customer, "metric": metric, "by_model": by_model, "from": to - 30 * 86_400, "to": to})))
 }
 
+/// who may send cost: the ingest token when one is set, else any workspace but the look-only demo
+fn ingest_allowed(app: &App, ws: &Ws, headers: &HeaderMap, what: &str) -> Result<(), ApiError> {
+    let Ok(token) = std::env::var("PRICELAB_INGEST_TOKEN") else {
+        // without a token, the shared demo workspace stays look-only like every other write
+        return writable(app, ws, what);
+    };
+    let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let want = format!("Bearer {token}");
+    let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+    if !same {
+        return Err(bad(StatusCode::UNAUTHORIZED, "Bad ingest token"));
+    }
+    Ok(())
+}
+
 async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(events): Json<Vec<CostEvent>>) -> R<Value> {
-    let token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
-    // without a token, the shared demo workspace stays look-only like every other write
-    if token.is_none() {
-        writable(&app, &ws, "send cost events")?;
-    }
-    if let Some(token) = token {
-        let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-        let want = format!("Bearer {token}");
-        let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
-        if !same {
-            return Err(bad(StatusCode::UNAUTHORIZED, "Bad ingest token"));
-        }
-    }
+    ingest_allowed(&app, &ws, &headers, "send cost events")?;
     if events.len() > 5000 {
         return Err(bad(StatusCode::PAYLOAD_TOO_LARGE, "Send at most 5000 events per call"));
     }
@@ -1793,17 +1797,44 @@ async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
             && [&e.id, &e.customer, &e.feature, &e.model].iter().all(|s| !s.is_empty() && s.len() <= 200)
             && e.input_tokens >= 0
             && e.output_tokens >= 0
-            // src: ids belong to cost pricelab collects from the providers itself
+            // src: ids belong to cost pricelab collects from the providers itself,
+            // audr: ids to operations merged from AUDR records
             && !e.id.starts_with("src:")
+            && !e.id.starts_with("audr:")
     };
     if let Some(bad_one) = events.iter().find(|e| !ok(e)) {
         return Err(bad(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("event {} is out of range: cost_micros 0 to 100000000, ts within the last 400 days, short ids that do not start with src:", bad_one.id.chars().take(40).collect::<String>()),
+            format!("event {} is out of range: cost_micros 0 to 100000000, ts within the last 400 days, short ids that do not start with src: or audr:", bad_one.id.chars().take(40).collect::<String>()),
         ));
     }
     let n = ws.db.insert_costs(&events)?;
     Ok(Json(json!({"stored": n})))
+}
+
+/// AUDR records (https://openaudr.dev): one record, a JSON array, or NDJSON.
+/// pricelab is the sink: dedupe on record_id, merge on (run_id, span_id)
+async fn audr_records(State(app): State<App>, W(ws): W, headers: HeaderMap, body: String) -> R<Value> {
+    ingest_allowed(&app, &ws, &headers, "send AUDR records")?;
+    let values = crate::audr::split_body(&body).map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
+    if values.len() > 5000 {
+        return Err(bad(StatusCode::PAYLOAD_TOO_LARGE, "Send at most 5000 records per call"));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let (mut keep, mut ignored) = (vec![], vec![]);
+    for (i, v) in values.iter().enumerate() {
+        match crate::audr::parse(v, now) {
+            Ok(crate::audr::Parsed::Keep(r)) => keep.push(r),
+            Ok(crate::audr::Parsed::Ignore { record_id, reason }) => ignored.push(json!({"record_id": record_id, "reason": reason})),
+            Err(m) => {
+                let id = v.get("record_id").and_then(Value::as_str).map(|s| s.chars().take(64).collect::<String>());
+                let which = id.map(|id| format!("record {} ({id})", i + 1)).unwrap_or_else(|| format!("record {}", i + 1));
+                return Err(bad(StatusCode::BAD_REQUEST, format!("{which}: {m}")));
+            }
+        }
+    }
+    let out = ws.db.ingest_audr(&keep)?.map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
+    Ok(Json(json!({"stored": out.stored, "duplicates": out.duplicates, "unpriced": out.unpriced, "ignored": ignored})))
 }
 
 #[derive(Deserialize, Default)]

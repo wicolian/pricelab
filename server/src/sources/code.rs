@@ -93,6 +93,28 @@ await reportCost(customer.stripeId, "agent_run", msg.model, msg.usage); // POST 
 "#,
             "The cost API groups by workspace and key, not by user. Send cost events, or give large customers their own workspace.",
         ),
+        s(
+            "audr",
+            "AUDR records, any stack",
+            r#"
+// one AUDR record per metered AI operation (https://openaudr.dev)
+await fetch(`${PRICELAB_URL}/api/audr`, {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${PRICELAB_INGEST_TOKEN}` },
+  body: JSON.stringify({
+    spec_version: "1.1.0", record_id: ulid(),
+    emitter: { component: "harness", name: "my-app", version: "1.0.0" },
+    timing: { event_time: new Date().toISOString() },
+    resource: { provider: "anthropic", type: "model", name: msg.model, operation: "generation", modality: "text" },
+    run: { run_id: runId, span_id: spanId },
+    attribution: { environment: "production", account_id: customer.stripeId, feature_id: "agent_run" },
+    usage: { llm: { input_tokens: msg.usage.input_tokens, output_tokens: msg.usage.output_tokens } },
+    cost: { total_cost: costUsd, currency: "USD" },
+  }),
+});
+"#,
+            "account_id is the Stripe id. A replayed record_id is skipped, and records from several emitters with the same run_id and span_id count once.",
+        ),
     ]
 }
 

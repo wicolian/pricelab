@@ -1,5 +1,6 @@
 mod activity;
 mod alert;
+mod audr;
 mod api;
 mod config;
 mod crash;
