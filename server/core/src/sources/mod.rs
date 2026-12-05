@@ -104,13 +104,15 @@ impl Provider {
     ///
     /// # Errors
     ///
-    /// when `id` is not a valid billing source id, or is a built-in provider's id.
+    /// when `id` is not a valid billing source id, or names a built-in provider (its id or an AUDR spelling of it).
     pub fn register(id: &str) -> anyhow::Result<Provider> {
         if !crate::audr::valid_billing_source(id) {
             anyhow::bail!("a source id is 1 to 64 lowercase letters, digits, - or _, starting with a letter or digit: {id:?}");
         }
-        if BUILT_IN_IDS.contains(&id) {
-            anyhow::bail!("{id} is a built-in provider");
+        // a built-in id, or a spelling AUDR reads as one, would count the same charge twice
+        let built_in = crate::audr::canonical_billing_source(id);
+        if BUILT_IN_IDS.contains(&built_in) {
+            anyhow::bail!("{id} names the built-in provider {built_in}");
         }
         let mut list = REGISTERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(r) = list.iter().find(|r| r.id == id) {

@@ -475,6 +475,14 @@ mod tests {
         assert!(Provider::register("acme-ai").is_ok(), "the spend settings accept an id with -");
     }
 
+    #[test]
+    fn a_built_in_billing_sources_audr_spelling_can_not_be_registered_as_a_new_source() {
+        // AUDR counts these spellings as vercel_ai_gateway, so a second collector under them would count one charge twice
+        for alias in ["vercel-ai-gateway", "gateway"] {
+            assert!(Provider::register(alias).is_err(), "{alias} registered as a new source");
+        }
+    }
+
     /// a usage billing system that is not the metronome client
     struct Usage;
 
