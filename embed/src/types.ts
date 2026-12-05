@@ -118,8 +118,9 @@ export interface CustomerData {
     new_plan: string
     starts_at: number
     currency: string
-    previous: number
-    projected: number
+    /** null when the replay behind the switch has no row for this customer */
+    previous: number | null
+    projected: number | null
     comparison: { previous: number; projected: number }[]
   } | null
 }

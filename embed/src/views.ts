@@ -96,6 +96,20 @@ function chart(points: Point[], display: (n: number) => string) {
   return root
 }
 
+/** One bar: how much of the included amount is used, with the numbers in the row above it. */
+function progress(label: string, used: number, included: number) {
+  const bar = node('div', 'meter')
+  bar.setAttribute('role', 'progressbar')
+  bar.setAttribute('aria-label', `${label} used of included`)
+  bar.setAttribute('aria-valuemin', '0')
+  bar.setAttribute('aria-valuemax', String(included))
+  bar.setAttribute('aria-valuenow', String(Math.min(used, included)))
+  const fill = node('div', used > included ? 'meter-fill over' : 'meter-fill')
+  fill.style.inlineSize = `${Math.min(100, 100 * used / included)}%`
+  bar.append(fill)
+  return bar
+}
+
 function margin(container: HTMLElement, data: MarginData, f: Format) {
   const money = (value: number) => f.money(value, data.currency)
   const { billed_cents, cost_cents, loss_customers, margin_pct } = data.totals
@@ -122,7 +136,7 @@ function margin(container: HTMLElement, data: MarginData, f: Format) {
     function update() {
       marks.replaceChildren(chart(data.series.flatMap(month => fields
         .filter(({ key }) => active.has(key))
-        .map(({ key, label, color }) => ({ label: `${month.label} · ${label}`, value: month[key], color }))), money))
+        .map(({ key, label, color }) => ({ label: `${month.label}, ${label}`, value: month[key], color }))), money))
       for (const button of legend.querySelectorAll('button')) {
         button.setAttribute('aria-pressed', String(active.has(button.value)))
         button.setAttribute('aria-disabled', String(active.size === 1 && active.has(button.value)))
@@ -179,7 +193,7 @@ function ledger(root: HTMLElement, d: ViewData['ledger'], f: Format) {
 
 function ontology(root: HTMLElement, d: ViewData['ontology'], f: Format) {
   const status = { approved: 'Approved', draft: 'Saved draft', preview: 'Preview' }
-  root.append(node('p', 'muted', d.version ? `${status[d.status]} · Version ${d.version}` : status[d.status]))
+  root.append(node('p', 'muted', d.version ? `${status[d.status]}, version ${d.version}` : status[d.status]))
   const split = node('div', 'split')
   const plans = panel('Plans')
   for (const plan of d.plans) plans.append(row(plan.name, f.number(plan.customers), 'Customers'))
@@ -199,7 +213,8 @@ function pricing(root: HTMLElement, d: ViewData['pricing'], f: Format) {
     card.append(node('p', 'muted', draft.headline))
     for (const price of draft.prices) {
       const info = node('div', 'compact')
-      info.append(node('strong', '', price.name), node('p', 'muted', price.parts.join(' · ')))
+      info.append(node('strong', '', price.name))
+      for (const part of price.parts) info.append(node('p', 'muted', part))
       card.append(info)
     }
     split.append(card)
@@ -209,7 +224,7 @@ function pricing(root: HTMLElement, d: ViewData['pricing'], f: Format) {
   const replay = panel('Historical replay')
   const source = { stripe: 'Stripe', pricelab: 'pricelab', mixed: 'Stripe and pricelab', unknown: 'Unrecorded source' }
   for (const result of d.results ?? []) {
-    replay.append(row(result.name, f.percent(result.margin_pct), `${result.loss_customers} at a loss · Priced by ${source[result.priced_by]}`))
+    replay.append(row(result.name, f.percent(result.margin_pct), `${result.loss_customers} at a loss. Priced by ${source[result.priced_by]}`))
   }
   if (!d.results?.length) replay.append(node('p', 'muted', 'Run a replay in pricelab to compare these drafts.'))
   root.append(replay)
@@ -270,7 +285,8 @@ function questionForm(invoice: string, line: string, ask: Ask) {
 }
 
 function customer(root: HTMLElement, d: CustomerData, f: Format, display: Display, ask?: Ask, preview = false) {
-  root.append(node('p', 'muted', [d.name, d.plan].filter(Boolean).join(' · ')))
+  root.append(node('p', '', d.name))
+  if (d.plan) root.append(node('p', 'muted', `${d.plan} plan`))
   if (preview) root.append(node('div', 'pill align-start', 'Rehearsal'))
   const usage = panel('Current period')
   if (d.usage_error) usage.append(node('p', 'muted', 'Current usage is temporarily unavailable.'))
@@ -278,17 +294,18 @@ function customer(root: HTMLElement, d: CustomerData, f: Format, display: Displa
   for (const meter of d.usage) {
     usage.append(row(meter.label, meter.included === null ? f.number(meter.used) :
       `${f.number(meter.used)} of ${f.number(meter.included)} included`, `Through ${f.date(meter.through)}`))
-    if (meter.included && meter.used >= 0) {
-      usage.append(chart([{ label: 'Included usage', value: Math.min(meter.used, meter.included) },
-        { label: 'Included limit', value: meter.included, color: 'var(--_muted)' }], f.number))
-    }
+    if (meter.included && meter.used >= 0) usage.append(progress(meter.label, meter.used, meter.included))
   }
   root.append(usage)
   if (d.change) {
     const c = d.change
     const change = panel('What changes for you')
-    change.append(node('p', '', `${c.new_plan} begins ${f.date(c.starts_at)}.`),
-      stats([['Last bill', f.money(c.previous, c.currency)], ['Same usage on new plan', f.money(c.projected, c.currency)]]))
+    change.append(node('p', '', `${c.new_plan} begins ${f.date(c.starts_at)}.`))
+    if (c.previous === null || c.projected === null) {
+      change.append(node('p', 'muted', 'A bill comparison isn’t available for your account yet.'))
+    } else {
+      change.append(stats([['Last bill', f.money(c.previous, c.currency)], ['Same usage on new plan', f.money(c.projected, c.currency)]]))
+    }
     if (c.comparison.length > 1) {
       const comparison = node('details')
       comparison.append(node('summary', '', 'Compare past bills'))
@@ -306,14 +323,17 @@ function customer(root: HTMLElement, d: CustomerData, f: Format, display: Displa
   else {
     const draft = d.invoice
     const kind = draft.id ? 'Draft from Stripe' : 'Estimate from Stripe'
-    const finalizes = draft.finalizes_at
-      ? ` · ${draft.id ? 'Expected to finalize' : 'Estimated billing date'} ${f.date(draft.finalizes_at)}, ${f.utcTime(draft.finalizes_at)}` : ''
-    invoice.append(node('strong', 'number', f.money(draft.total, draft.currency)),
-      node('p', 'meta', kind + finalizes))
+    invoice.append(node('strong', 'number', f.money(draft.total, draft.currency)), node('p', 'meta', kind))
+    if (draft.finalizes_at) {
+      const when = `${f.date(draft.finalizes_at)}, ${f.utcTime(draft.finalizes_at)}`
+      invoice.append(node('p', 'meta', `${draft.id ? 'Expected to finalize' : 'Estimated billing date'} ${when}`))
+    }
     for (const line of draft.lines) {
       const details = node('details')
       const summary = node('summary')
-      summary.append(`${line.description} · ${f.money(line.amount, draft.currency)}`)
+      const text = node('span', 'line')
+      text.append(node('span', '', line.description), node('span', 'num', f.money(line.amount, draft.currency)))
+      summary.append(text)
       details.append(summary, node('p', 'muted', line.note))
       const existing = d.questions.find(q => q.invoice_id === draft.id && q.line_id === line.id)
       if (existing) details.append(questionStatus(existing))

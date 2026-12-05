@@ -30,7 +30,7 @@ export const styles = `
 }
 :host([hidden]) { display: none; }
 :host([theme="dark"]) { ${dark} }
-@media (prefers-color-scheme: dark) { :host(:not([theme="light"])) { ${dark} } }
+@media (prefers-color-scheme: dark) { :host([theme="auto"]) { ${dark} } }
 *, *::before, *::after { box-sizing: border-box; }
 .surface {
   all: initial;
@@ -89,6 +89,11 @@ details[open] > summary { margin-block-end: 0.35rem; }
 .track { height: 0.5rem; position: relative; background: var(--_accent-soft); border-radius: 10rem; }
 .bar { position: absolute; inset-block: 0; border-radius: inherit; background: var(--_series); }
 .bar-zero { inline-size: 1px !important; }
+.meter { block-size: 0.5rem; background: var(--_accent-soft); border-radius: 10rem; overflow: hidden; margin-block-start: -0.25rem; }
+.meter-fill { block-size: 100%; background: var(--_accent); border-radius: inherit; }
+.meter-fill.over { background: var(--_rose); }
+.line { display: inline-flex; inline-size: calc(100% - 1.25em); justify-content: space-between; gap: var(--_space); vertical-align: top; }
+.line > .num { flex: none; }
 .pill { color: var(--_accent); background: var(--_accent-soft); border-radius: 10rem; padding: 0.2rem 0.6rem; font-size: 0.75rem; font-weight: 650; }
 .tail { border-block-start: 1px solid var(--_line); padding-block-start: var(--_space); }
 .status { color: var(--_muted); }
@@ -98,5 +103,5 @@ details[open] > summary { margin-block-end: 0.35rem; }
   .plot-row { grid-template-columns: minmax(0, 1fr) auto; }
   .plot-row .track { grid-column: 1 / -1; grid-row: 2; }
 }
-@media (forced-colors: active) { .bar, .swatch { background: ButtonText; forced-color-adjust: none; } }
+@media (forced-colors: active) { .bar, .swatch, .meter-fill { background: ButtonText; forced-color-adjust: none; } .meter { border: 1px solid ButtonText; } }
 `

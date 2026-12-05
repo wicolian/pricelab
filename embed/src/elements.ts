@@ -26,6 +26,28 @@ const emptyText: Record<View, string> = {
   customer: 'Your billing details aren’t available yet.',
 }
 
+/** What a failed load says. It reads the final error: "expired" only when renewal failed or
+ * the renewed token was refused too, never for a later outage or missing data. */
+export function failureText(view: View, error: unknown, renewalFailed: boolean, renewed: boolean) {
+  const code = error instanceof EmbedError ? error.code : ''
+  const expired = renewalFailed || (renewed && error instanceof EmbedError && error.status === 401)
+  const empty = !expired && code === 'not_ready'
+  const text = expired ? 'This billing link has expired.' : empty ? emptyText[view] :
+    code === 'flag_off' || code === 'disabled' ? 'This view hasn’t been enabled for your workspace.' :
+      'We couldn’t load this view.'
+  return { text, empty, expired }
+}
+
+/** Point an element at live data or at a rehearsal. Leaving a rehearsal clears it first. */
+export function assign(element: EmbedElement, config?: EmbedConfig, preview?: CustomerPreview) {
+  if (preview) {
+    element.preview = preview
+    return
+  }
+  if (element.preview) element.preview = undefined
+  element.config = config
+}
+
 function elementFor(view: View) {
   return class extends HTMLElement implements EmbedElement {
     #config?: EmbedConfig
@@ -87,6 +109,7 @@ function elementFor(view: View) {
       let token: EmbedToken | undefined
       let refresh: Promise<EmbedToken> | undefined
       let attemptedRefresh = false
+      let renewalFailed = false
       const getToken = async (reason: 'initial' | 'expired') => {
         const result = await config.getToken({ reason, signal })
         if (signal.aborted) throw signal.reason
@@ -98,7 +121,9 @@ function elementFor(view: View) {
           attemptedRefresh = true
           loading.textContent = 'Updating your billing view…'
           this.dispatchEvent(new CustomEvent('pricelab-token-expired', { bubbles: true, composed: true }))
-          refresh = getToken('expired').finally(() => { refresh = undefined })
+          refresh = getToken('expired')
+            .catch((failure: unknown) => { renewalFailed = !signal.aborted; throw failure })
+            .finally(() => { refresh = undefined })
         }
         return refresh
       }
@@ -120,11 +145,8 @@ function elementFor(view: View) {
         this.#mount.replaceChildren(show(view, data, config, ask))
       } catch (error) {
         if (signal.aborted) return
-        const code = error instanceof EmbedError ? error.code : ''
-        const empty = code === 'not_ready'
-        loading.textContent = attemptedRefresh ? 'This billing link has expired.' : empty ? emptyText[view] :
-          code === 'flag_off' || code === 'disabled' ? 'This view hasn’t been enabled for your workspace.' :
-            'We couldn’t load this view.'
+        const { text, empty, expired } = failureText(view, error, renewalFailed, attemptedRefresh)
+        loading.textContent = text
         loading.setAttribute('role', empty ? 'status' : 'alert')
         const retry = node('button', 'align-start', 'Retry')
         retry.type = 'button'
@@ -132,7 +154,7 @@ function elementFor(view: View) {
         surface.append(retry)
         const href = safeLink(config.appUrl, document.baseURI)
         const support = safeLink(config.supportUrl, document.baseURI, true)
-        if (attemptedRefresh && support) {
+        if (expired && support) {
           const contact = node('a', 'align-start', 'Contact billing support')
           contact.href = support
           surface.append(contact)
