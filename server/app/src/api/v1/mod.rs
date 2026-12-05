@@ -18,6 +18,7 @@ pub mod connect;
 pub mod decide;
 pub mod digest;
 pub mod error;
+pub(super) mod embed;
 mod engine;
 mod lever_routes;
 mod quotes;
@@ -389,7 +390,7 @@ pub fn meta(ws: &Ws, demo: bool) -> Meta {
 /// checks an api key's scope
 pub fn routes(r: gate::Routes) -> gate::Routes {
     use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, KEY_ADMINS, MONEY, Rule::*};
-    r.get("/v1/openapi.json", openapi::serve, Public("the public api description"))
+    embed::routes(r).get("/v1/openapi.json", openapi::serve, Public("the public api description"))
         // see
         .get("/v1/margin", see::margin, Scoped(EVERYONE))
         .get("/v1/levers", lever_routes::get, Scoped(MONEY))

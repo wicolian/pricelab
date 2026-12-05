@@ -164,3 +164,9 @@ Review fixes (each dollar is right or not counted):
 Changed:
 
 - **The seed** writes one fictional customer per lever: a coupon with `pricelab_term_end` 30 days after the start, a 120 day trial, a card declined a month early, an agent runs add-on whose meter gets 90% of the runs, and agent runs as one AUDR record per run on two models (no longer as cost events for those customers). The catalog gets one usage price, the agent runs add-on. The seed was not run against Stripe in this change.
+
+## signed embeds (embed layer)
+
+- `POST /v1/embed/tokens` exchanges a workspace API key for an exact-origin, short-lived browser token. Set `PRICELAB_EMBED_SIGNING_KEY` and enable `embed` in the workspace. The token covers the workspace's embedded views or a single customer. An expired, revoked or mismatched token is refused before any billing data is returned.
+- The workspace views are available at `GET /v1/embed/{workspace}/{view}`. The customer view is available at `GET /v1/embed/{workspace}/customers/{customer}`. The `workspace` value is the public handle returned at issuance. The billing ledger also requires `ledger_check`.
+- `POST /v1/invoices/{id}/questions` requires an explicit customer token permission and an editable draft invoice belonging to that customer. The first question per line is kept. Credits and Stripe mutations stay in the existing finance flow.

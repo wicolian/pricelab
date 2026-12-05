@@ -1,0 +1,71 @@
+:root {
+  --background: #f5f7f7;
+  --paper: #fff;
+  --ink: #19292b;
+  --muted: #516565;
+  --border: #d9e2e0;
+  --accent: #186357;
+  --accent-soft: #e6f2ef;
+  --logo: #16665a;
+  --logo-text: #fff;
+  --space: 1rem;
+  --radius: 0.9rem;
+  font: 400 100%/1.5 ui-sans-serif, system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--background);
+  color-scheme: light;
+}
+:root[data-theme=dark] {
+  --background: #131c1d;
+  --paper: #1b2828;
+  --ink: #ecf4ef;
+  --muted: #a8bfba;
+  --border: #354946;
+  --accent: #95d8c6;
+  --accent-soft: #263f3a;
+  --logo: #9ae1ce;
+  --logo-text: #162b27;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: var(--accent); text-underline-offset: 0.2rem; }
+a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.host-wrap { width: min(calc(100% - var(--space) * 2), 68rem); margin-inline: auto; }
+.host-header { background: var(--paper); border-block-end: 1px solid var(--border); }
+.host-bar { display: flex; flex-wrap: wrap; gap: 0.15rem 1.25rem; align-items: center; min-height: 3.8rem; }
+.wordmark { display: inline-flex; align-items: center; gap: 0.45rem; text-decoration: none; font-size: 1.05rem; font-weight: 720; color: var(--ink); }
+.logo { display: inline-grid; place-items: center; inline-size: 1.7rem; block-size: 1.7rem; border-radius: calc(var(--radius) / 2.2); background: var(--logo); color: var(--logo-text); font-weight: 750; }
+.switch { display: flex; align-items: center; gap: 0.25rem; }
+.switch a, .theme-toggle { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 0.55rem; font-size: 0.84rem; text-decoration: none; font-weight: 600; border-radius: calc(var(--radius) / 2); }
+.switch [aria-current] { color: var(--accent); background: var(--accent-soft); }
+.theme-toggle { margin-inline-start: auto; }
+.host-main { padding-block: clamp(1.5rem, 5vw, 3rem) 0; }
+.page-heading h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.6rem); line-height: 1.12; letter-spacing: -0.035em; }
+.page-heading p { margin: 0.55rem 0 0; color: var(--muted); }
+.host-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.1rem 0.7rem; margin-block: 1.5rem; padding-block: 0.2rem; border-block: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); }
+.host-toolbar a, .host-toolbar label { display: inline-flex; align-items: center; gap: 0.25rem; min-height: 2.75rem; }
+.host-section { margin-block: 1.5rem; min-width: 0; }
+.host-label { margin: 0 0 0.55rem; line-height: 1.3; font-size: 0.9rem; font-weight: 650; }
+.host-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space); }
+.test-region :is(pricelab-margin, pricelab-ledger, pricelab-ontology, pricelab-pricing, pricelab-harness, pricelab-customer) {
+  --pricelab-surface: var(--paper);
+  --pricelab-subtle: var(--background);
+  --pricelab-text: var(--ink);
+  --pricelab-muted: var(--muted);
+  --pricelab-border: var(--border);
+  --pricelab-accent: var(--accent);
+  --pricelab-accent-soft: var(--accent-soft);
+  --pricelab-on-accent: var(--logo-text);
+  --pricelab-radius: var(--radius);
+}
+.host-empty { background: var(--paper); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space); }
+.host-empty h2 { margin: 0; font-size: 1rem; }
+.host-empty p { margin: 0.35rem 0 0; color: var(--muted); }
+footer { padding-block: 1rem 2rem; color: var(--muted); font-size: 0.78rem; }
+.hostile { font: 800 1.9rem/2.4 Georgia, serif !important; color: #b02a66 !important; text-align: right !important; letter-spacing: 0.13em !important; }
+.hostile h2, .hostile button, .hostile p { color: #b02a66 !important; font-family: Georgia, serif !important; font-style: italic !important; }
+@media (max-width: 27rem) {
+  .host-bar { gap: 0.15rem 0.25rem; }
+  .switch a, .theme-toggle { padding-inline: 0.35rem; }
+}
