@@ -38,7 +38,7 @@ pub struct Gov {
     backend: Backend,
     /// per-workspace data keys under the master key (postgres only; none: no secrets are stored)
     pub envelope: Option<envelope::Envelope>,
-    /// seconds between a delete request and the hard delete (PRICELAB_DELETE_GRACE_SECS, default 7 days)
+    /// seconds between a delete request and the hard delete (`PRICELAB_DELETE_GRACE_SECS`, default 7 days)
     pub delete_grace_secs: i64,
     /// per api key rate limits
     pub limits: std::sync::Arc<limits::Limiter>,
@@ -57,12 +57,12 @@ pub(crate) fn now() -> i64 {
 impl Gov {
     /// the default store: tables in the server-level SQLite file
     pub fn sqlite(db: crate::db::Db) -> Result<Self> {
-        Ok(Self { backend: Backend::Sqlite(sqlite::SqliteGov::open(db)?), envelope: None, delete_grace_secs: grace_from_env(), limits: Default::default() })
+        Ok(Self { backend: Backend::Sqlite(sqlite::SqliteGov::open(db)?), envelope: None, delete_grace_secs: grace_from_env(), limits: std::sync::Arc::default() })
     }
 
     /// the hosted store: postgres, as the app role, every query in a tenant transaction
     pub fn postgres(pg: pg::Pg) -> Self {
-        Self { backend: Backend::Postgres(pg::PgGov { pg }), envelope: None, delete_grace_secs: grace_from_env(), limits: Default::default() }
+        Self { backend: Backend::Postgres(pg::PgGov { pg }), envelope: None, delete_grace_secs: grace_from_env(), limits: std::sync::Arc::default() }
     }
 
     /// "sqlite" or "postgres", for the health check
@@ -81,7 +81,7 @@ impl Gov {
         }
     }
 
-    /// the same store with other rate limits (the server passes LimitConfig::from_env())
+    /// the same store with other rate limits (the server passes `LimitConfig::from_env()`)
     /// seal workspace secrets with per-workspace data keys under this master key
     pub fn with_envelope(mut self, env: Option<envelope::Envelope>) -> Self {
         self.envelope = env;

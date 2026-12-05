@@ -82,7 +82,7 @@ pub enum Credential<'a> {
     Member(&'a str),
     /// a workspace api key: scopes, never a role
     ApiKey(&'a str),
-    /// the server's PRICELAB_INGEST_TOKEN
+    /// the server's `PRICELAB_INGEST_TOKEN`
     Legacy,
     /// two Authorization fields, or one that is not text: refused with 400 before any workspace
     Malformed,
@@ -161,7 +161,7 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
     // a browser session (or the server's own workspace)
     let id = cookie_ws(headers).unwrap_or_else(|| DEFAULT_WS.to_string());
     let demo = id == DEFAULT_WS && app.base.default_readonly;
-    let role = if demo {
+    let granted = if demo {
         Role::Viewer
     } else if app.get(&id).is_some() {
         match app.gov.session_role(&id).await {
@@ -176,12 +176,12 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
         // the browser that holds the workspace id is its only person, so it is the owner
         Role::Owner
     };
-    if !rule.allows(role, demo) {
-        tracing::info!(target: "pricelab::roles", role = role.as_str(), path = matched.as_str(), demo, "role refused");
+    if !rule.allows(granted, demo) {
+        tracing::info!(target: "pricelab::roles", role = granted.as_str(), path = matched.as_str(), demo, "role refused");
         return refuse_role(demo);
     }
-    let actor = Actor::new("session", &id, role.as_str());
-    let caller = Caller { workspace: Some(id), role: Some(role), actor, member: false };
+    let actor = Actor::new("session", &id, granted.as_str());
+    let caller = Caller { workspace: Some(id), role: Some(granted), actor, member: false };
     req.extensions_mut().insert(caller.clone());
     audited(&app, &caller, &matched, req, next).await
 }

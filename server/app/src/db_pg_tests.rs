@@ -1,5 +1,5 @@
 //! the postgres workspace store gives the same answers as the SQLite file for the same
-//! inputs, and one workspace never sees another's rows. skips without PRICELAB_TEST_PG_URL.
+//! inputs, and one workspace never sees another's rows. skips without `PRICELAB_TEST_PG_URL`.
 
 use crate::audr::AudrRec;
 use crate::db::Db;

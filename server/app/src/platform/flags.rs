@@ -46,6 +46,7 @@ impl Flag {
     }
 
     /// what the flag is off by default. every flag today is a new risky feature: off
+    #[allow(clippy::unused_self)] // a per-flag answer; every flag today says off
     pub fn default_on(self) -> bool {
         false
     }

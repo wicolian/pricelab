@@ -1,6 +1,6 @@
 //! workspace api keys on postgres: the same answers as the SQLite table in keys.rs.
 //! a key row lives under its workspace's tenant id (row level security); finding a
-//! key by its hash goes through pricelab.api_key_routes first.
+//! key by its hash goes through `pricelab.api_key_routes` first.
 
 use crate::db_pg::block;
 use crate::keys::{Environment, KeyRecord, OrgId, WorkspaceId, parse_scopes};
@@ -125,7 +125,7 @@ pub fn forget_workspace(pg: &Pg, ws: &WorkspaceId) -> Result<usize> {
         sqlx::query("delete from pricelab.api_key_routes where tenant_id = $1").bind(ws.as_str()).execute(&mut *tx).await?;
         let n = sqlx::query("delete from pricelab.api_keys where tenant_id = $1").bind(ws.as_str()).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
-        Ok(n as usize)
+        Ok(usize::try_from(n)?)
     })
 }
 

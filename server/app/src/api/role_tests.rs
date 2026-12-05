@@ -89,7 +89,7 @@ async fn the_owner_session_writes_and_an_invited_viewer_reads_only() {
     let (status, _) = call(&fx, reqwest::Method::POST, "/api/sync", Some(&viewer), None, json!({})).await;
     assert_eq!(status, Http::FORBIDDEN);
     // the flag did not move
-    assert_eq!(fx.app.gov.flags(Some(&fx.b.id)).await.unwrap().on(crate::platform::flags::Flag::Embed), true);
+    assert!(fx.app.gov.flags(Some(&fx.b.id)).await.unwrap().on(crate::platform::flags::Flag::Embed));
 }
 
 #[tokio::test]
@@ -182,7 +182,7 @@ async fn a_key_over_its_rate_gets_429_with_retry_after_and_other_keys_carry_on()
     assert_eq!(fx.get("/api/harness/rule", Some(&b), None).await.0, Http::OK, "another key is not slowed");
 }
 
-/// the http role rules hold with the governed tables on postgres (skips without PRICELAB_TEST_PG_URL)
+/// the http role rules hold with the governed tables on postgres (skips without `PRICELAB_TEST_PG_URL`)
 #[tokio::test(flavor = "multi_thread")]
 async fn on_postgres_the_owner_writes_a_viewer_cannot_and_members_stay_in_their_workspace() {
     let Some(pg) = crate::platform::pg_tests::app_pool().await else { return };

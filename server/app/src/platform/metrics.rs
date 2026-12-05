@@ -1,6 +1,7 @@
 //! process counters for /metrics, in the Prometheus text format. counts only: no
 //! workspace ids, no customer names, no keys.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub struct Counters {
@@ -31,9 +32,10 @@ pub fn render(store: &str, workspaces: usize, db_up: bool) -> String {
     let mut out = String::new();
     out.push_str("# HELP pricelab_http_responses_total responses by status class\n# TYPE pricelab_http_responses_total counter\n");
     for (i, n) in C.http.iter().enumerate() {
-        out.push_str(&format!("pricelab_http_responses_total{{class=\"{}xx\"}} {}\n", i + 1, n.load(Relaxed)));
+        let _ = writeln!(out, "pricelab_http_responses_total{{class=\"{}xx\"}} {}", i + 1, n.load(Relaxed));
     }
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "# HELP pricelab_refused_total requests refused (403)\n# TYPE pricelab_refused_total counter\npricelab_refused_total {}\n\
          # HELP pricelab_rate_limited_total requests over a key's limit (429)\n# TYPE pricelab_rate_limited_total counter\npricelab_rate_limited_total {}\n\
          # HELP pricelab_workspaces_purged_total workspaces hard deleted by this process\n# TYPE pricelab_workspaces_purged_total counter\npricelab_workspaces_purged_total {}\n\
@@ -43,7 +45,7 @@ pub fn render(store: &str, workspaces: usize, db_up: bool) -> String {
         C.rate_limited.load(Relaxed),
         C.purged.load(Relaxed),
         u8::from(db_up),
-    ));
+    );
     out
 }
 

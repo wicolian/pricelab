@@ -18,7 +18,7 @@ impl FromRequestParts<App> for MaybeW {
     }
 }
 
-/// the shape in contracts/flags.ts (FlagsResponse)
+/// the shape in `contracts/flags.ts` (`FlagsResponse`)
 pub fn flags_view(set: &FlagSet) -> Value {
     json!({
         "workspace": set.workspace,

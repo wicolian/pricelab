@@ -112,7 +112,7 @@ impl SqliteGov {
             "insert into feature_flags(scope, flag, enabled, updated_at, updated_by) values (?1, ?2, ?3, ?4, ?5)
              on conflict(scope, flag) do update set enabled = excluded.enabled, updated_at = excluded.updated_at,
                updated_by = excluded.updated_by",
-            params![scope, flag, on as i64, at, format!("{}:{}", ev.actor.kind, ev.actor.id)],
+            params![scope, flag, i64::from(on), at, format!("{}:{}", ev.actor.kind, ev.actor.id)],
         )?;
         let e = Self::append_in(&tx, ev, at).context("audit row for the flag change")?;
         tx.commit()?;

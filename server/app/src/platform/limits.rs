@@ -4,7 +4,7 @@
 //! - reads (`policy:read`, `ontology:read`, `read`): 60 a minute, burst 60
 //!
 //! over the limit: 429 with Retry-After. the numbers are the Free plan's and can be
-//! raised with PRICELAB_KEY_INGEST_PER_SEC and PRICELAB_KEY_READS_PER_MIN.
+//! raised with `PRICELAB_KEY_INGEST_PER_SEC` and `PRICELAB_KEY_READS_PER_MIN`.
 //! one bucket per key per instance: with several instances the limit is per
 //! instance (a shared bucket store is a follow-up, see the cloud plan).
 
@@ -80,7 +80,7 @@ impl Limiter {
     /// take one token for this key. Err(seconds until one is free)
     pub fn take(&self, key_id: &str, class: Class, now: Instant) -> Result<(), u64> {
         let (rate, size) = self.cfg.of(class);
-        let mut all = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if all.len() >= MAX_BUCKETS {
             all.retain(|(_, c), b| {
                 let (r, s) = self.cfg.of(*c);
@@ -95,7 +95,9 @@ impl Limiter {
             b.tokens -= 1.0;
             return Ok(());
         }
-        let wait = ((1.0 - b.tokens) / rate).ceil().max(1.0);
+        // a whole number of seconds, at least 1 and at most a day: the cast cannot lose a sign or overflow
+        let wait = ((1.0 - b.tokens) / rate).ceil().clamp(1.0, 86_400.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         Err(wait as u64)
     }
 }

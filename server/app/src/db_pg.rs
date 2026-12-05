@@ -1,6 +1,6 @@
 //! the workspace store on postgres: the same methods and the same answers as the
 //! SQLite file in `db.rs`, one tenant per `Db`. every call runs in a tenant
-//! transaction (row level security) and also filters by tenant_id in the query.
+//! transaction (row level security) and also filters by `tenant_id` in the query.
 //!
 //! `Db` is called from sync code all over the server, so these calls block the
 //! calling worker thread (tokio `block_in_place`) while the query runs. that needs
@@ -11,6 +11,9 @@ use crate::platform::pg::{Pg, TenantId};
 use anyhow::{Result, bail};
 use pricelab_core::cost::{AudrStored, CostEvent, CostRow};
 use sqlx::Row;
+
+/// a workspace's rows for an export: (kv, cost events, audr records)
+pub type ExportRows = (Vec<(String, String)>, Vec<CostEvent>, Vec<serde_json::Value>);
 
 #[derive(Clone)]
 pub struct PgDb {
@@ -111,7 +114,7 @@ impl PgDb {
             let mut tx = self.pg.tenant(&self.tenant).await?;
             let mut n = 0;
             for e in events {
-                n += insert_event(&mut tx, self.t(), e, false).await? as usize;
+                n += usize::try_from(insert_event(&mut tx, self.t(), e, false).await?)?;
             }
             tx.commit().await?;
             Ok(n)
@@ -164,7 +167,7 @@ impl PgDb {
         block(async {
             let mut tx = self.pg.tenant(&self.tenant).await?;
             sqlx::query("delete from pricelab.cost_events where tenant_id = $5 and substr(id, 1, $1) = $2 and ts >= $3 and ts < $4")
-                .bind(prefix.len() as i32)
+                .bind(i32::try_from(prefix.len())?)
                 .bind(&prefix)
                 .bind(from)
                 .bind(to)
@@ -173,7 +176,7 @@ impl PgDb {
                 .await?;
             let mut n = 0;
             for e in events {
-                n += insert_event(&mut tx, self.t(), e, true).await? as usize;
+                n += usize::try_from(insert_event(&mut tx, self.t(), e, true).await?)?;
             }
             tx.commit().await?;
             Ok(n)
@@ -200,7 +203,7 @@ impl PgDb {
         self.scalar("select (select count(*) from pricelab.cost_events where tenant_id = $1) + (select count(*) from pricelab.audr_cost_events where tenant_id = $1)")
     }
 
-    pub fn audr_task_rows(&self, customer: Option<&str>, runs: &[(&str, &str)], from: i64, to: i64) -> Result<Vec<(String, String, Option<String>, String)>> {
+    pub fn audr_task_rows(&self, customer: Option<&str>, runs: &[(&str, &str)], from: i64, to: i64) -> Result<Vec<crate::ontology::TaskRow>> {
         block(async {
             let mut tx = self.pg.tenant(&self.tenant).await?;
             let mut out = vec![];
@@ -404,7 +407,7 @@ impl PgDb {
     }
 
     /// every row this workspace holds, for an export: (kv, cost events, audr records)
-    pub fn export_rows(&self) -> Result<(Vec<(String, String)>, Vec<CostEvent>, Vec<serde_json::Value>)> {
+    pub fn export_rows(&self) -> Result<ExportRows> {
         block(async {
             let mut tx = self.pg.tenant(&self.tenant).await?;
             let kv: Vec<(String, String)> = sqlx::query_as("select key, value from pricelab.kv where tenant_id = $1 order by key").bind(self.t()).fetch_all(&mut *tx).await?;
