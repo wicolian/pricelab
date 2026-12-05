@@ -446,6 +446,28 @@ impl PgDb {
         })
     }
 
+    pub fn write_csv_margin(&self, puts: &[(&str, String)], expected: Option<&str>) -> Result<bool> {
+        if let Some(expected) = expected {
+            return block(async {
+                let mut tx = self.pg.tenant(&self.tenant).await?;
+                let data: Option<String> = sqlx::query_scalar(
+                    "select value from pricelab.kv where tenant_id = $1 and key = $2 for update",
+                ).bind(self.t()).bind(crate::csv_billing::STORE).fetch_optional(&mut *tx).await?;
+                if !crate::csv_billing::matches_revision(data.as_deref(), expected)? {
+                    tx.rollback().await?;
+                    return Ok(false);
+                }
+                for (key, value) in puts {
+                    put_in(&mut tx, self.t(), key, value).await?;
+                }
+                tx.commit().await?;
+                Ok(true)
+            });
+        }
+        self.write_many_raw(puts, &[])?;
+        Ok(true)
+    }
+
     /// every billing source seen: in per operation records, and in provider totals split onto
     /// customers (`src:<source>:...` ids). same query as `Db::cost_sources`
     pub fn cost_source_names(&self) -> Result<Vec<String>> {

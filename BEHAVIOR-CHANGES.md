@@ -2,6 +2,10 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## import billing
+
+- A self-hosted workspace with `PRICELAB_BILLING_SOURCE=csv` can replace its billing dataset through `POST /v1/billing/csv` or `POST /v1/billing/push`. An owner or admin enables the default-off `csv_billing` flag. Valid imports publish margin atomically. Invalid CSV rows return a file, record number, column and reason.
+
 ## pricing engine, money levers and test quotes
 
 - `what_if` opens `GET /v1/contracts` for approved contract IDs and inline contract calculations at `POST /v1/contracts`, `/v1/whatif` and `/v1/replay`. API keys need `ontology:read`. Send recorded usage and a cutoff date. The API returns engine invoice lines and reports whether Stripe can represent the shape. Its label is `priced by pricelab, not by Stripe`.

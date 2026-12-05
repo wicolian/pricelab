@@ -273,9 +273,11 @@ impl From<super::super::ApiError> for V1Error {
 
 /// any refusal on a /v1 path leaves in the /v1 shape, with a known code
 pub async fn normalize(req: Request, next: Next) -> Response {
-    if !req.uri().path().starts_with("/v1/") {
+    let path = req.uri().path();
+    if !path.starts_with("/v1/") {
         return next.run(req).await;
     }
+    let billing_import = matches!(path, super::billing::UPLOAD | super::billing::PUSH);
     let res = next.run(req).await;
     let status = res.status();
     if !(status.is_client_error() || status.is_server_error()) {
@@ -304,7 +306,13 @@ pub async fn normalize(req: Request, next: Next) -> Response {
             (Code::for_status(status), text)
         }
     };
-    let out = serde_json::to_vec(&body(code, &message)).unwrap_or_default();
+    let mut normalized = body(code, &message);
+    if billing_import
+        && let Some(issues) = parsed.as_ref().and_then(|v| v["error"]["issues"].as_array())
+    {
+        normalized["error"]["issues"] = json!(issues);
+    }
+    let out = serde_json::to_vec(&normalized).unwrap_or_default();
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     Response::from_parts(parts, Body::from(out))

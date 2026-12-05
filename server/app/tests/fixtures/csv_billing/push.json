@@ -1,0 +1,22 @@
+{
+  "as_of": "2026-10-01",
+  "customers": [
+    {"id": "cus_redwillow", "name": "Redwillow, Maps", "price_id": "price_maps", "subscription_id": "sub_maps", "quantity": 1, "status": "active"},
+    {"id": "cus_foxthimble", "name": "Foxthimble Works", "price_id": "price_works", "subscription_id": "sub_works", "quantity": 1, "status": "past_due"}
+  ],
+  "prices": [
+    {"id": "price_maps", "plan": "starter", "name": "Starter", "monthly_cents": 1000},
+    {"id": "price_works", "plan": "workshop", "name": "Workshop", "monthly_cents": 10000},
+    {"id": "price_run", "plan": "runs", "name": "Workshop Run", "monthly_cents": 0, "meter": "workshop_run", "meter_formula": "count", "meter_rate_cents": "40"}
+  ],
+  "invoices": [
+    {"id": "in_maps_jul", "customer_id": "cus_redwillow", "created": 1784505600, "status": "paid", "total_cents": 1000, "paid_cents": 1000},
+    {"id": "in_maps_aug", "customer_id": "cus_redwillow", "created": 1787184000, "status": "paid", "total_cents": 1000, "paid_cents": 1000},
+    {"id": "in_maps_sep", "customer_id": "cus_redwillow", "created": 1789862400, "status": "paid", "total_cents": 1000, "paid_cents": 1000},
+    {"id": "in_works_jul", "customer_id": "cus_foxthimble", "created": 1784505600, "status": "paid", "total_cents": 10000, "paid_cents": 10000},
+    {"id": "in_works_aug", "customer_id": "cus_foxthimble", "created": 1787184000, "status": "paid", "total_cents": 10000, "paid_cents": 10000},
+    {"id": "in_works_sep", "customer_id": "cus_foxthimble", "created": 1789862400, "status": "open", "total_cents": 10000, "paid_cents": 0, "due": 1790294400, "remaining_cents": 10000}
+  ],
+  "usage": [{"customer_id": "cus_foxthimble", "meter": "workshop_run", "day": 1790380800, "quantity": "18"}],
+  "invoice_lines": [{"id": "il_works_sep", "invoice_id": "in_works_sep", "price_id": "price_run", "period_start": 1788220800, "period_end": 1790812800, "quantity": "12"}]
+}

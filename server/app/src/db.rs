@@ -546,6 +546,56 @@ impl Db {
         Ok(())
     }
 
+    /// Read the published snapshot and its import facts in the same database view.
+    pub fn csv_inputs(&self) -> Result<Option<(crate::csv_billing::Dataset, crate::sync::Snapshot)>> {
+        let rows = if let Some(p) = &self.1 {
+            p.get_many_raw(&[crate::csv_billing::STORE, "snapshot"])?
+        } else {
+            let conn = self.0.lock().unwrap();
+            let mut query = conn.prepare("select key, value from kv where key in (?1, 'snapshot')")?;
+            query.query_map([crate::csv_billing::STORE], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()?
+        };
+        let mut rows: BTreeMap<_, _> = rows.into_iter().collect();
+        match (rows.remove(crate::csv_billing::STORE), rows.remove("snapshot")) {
+            (Some(data), Some(snapshot)) => Ok(Some((serde_json::from_str(&data)?, serde_json::from_str(&snapshot)?))),
+            _ => Ok(None),
+        }
+    }
+
+    /// Publish one import and its margin, or refresh the margin only if the import is still current.
+    pub fn put_csv_margin(
+        &self, dataset: &crate::csv_billing::Dataset, snap: &crate::sync::Snapshot,
+        analysis: &crate::margin::Analysis, refresh: bool,
+    ) -> Result<bool> {
+        let mut puts = Vec::new();
+        if !refresh {
+            puts.push((crate::csv_billing::STORE, serde_json::to_string(dataset)?));
+        }
+        puts.push(("snapshot", serde_json::to_string(snap)?));
+        puts.push(("analysis", serde_json::to_string(analysis)?));
+        if let Some(p) = &self.1 {
+            return p.write_csv_margin(&puts, refresh.then_some(dataset.revision.as_str()));
+        }
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if refresh {
+            let data: Option<String> = tx.query_row("select value from kv where key = ?1", [crate::csv_billing::STORE], |r| r.get(0)).optional()?;
+            if !crate::csv_billing::matches_revision(data.as_deref(), &dataset.revision)? {
+                return Ok(false);
+            }
+        }
+        for (key, value) in puts {
+            tx.execute(
+                "insert into kv(key,value,updated) values(?1,?2,unixepoch())
+                 on conflict(key) do update set value=excluded.value, updated=excluded.updated",
+                params![key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
         let json = serde_json::to_string(value)?;
         if let Some(p) = &self.1 {

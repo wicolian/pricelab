@@ -1,4 +1,4 @@
-//! Connect: read Stripe again, the pricing ontology (the business map), api keys, unit costs, sources.
+//! Connect: refresh billing, the pricing ontology (the business map), api keys, unit costs, sources.
 //! keys, unit costs and sources reuse the app's own handlers; these wrappers only give them a /v1 path
 //! and a place in the OpenAPI document.
 
@@ -25,14 +25,24 @@ pub struct SyncOut {
     pub took_ms: Option<u64>,
 }
 
-/// read Stripe again and check margin (takes a few seconds on a sandbox)
+/// Refresh the selected billing source and check margin.
 #[utoipa::path(post, path = "/v1/sync", tag = "connect",
     params(("Idempotency-Key" = Option<String>, Header, description = "same key and body give the same answer")),
-    responses((status = 200, body = SyncOut), (status = 502, description = "Stripe could not be read (upstream_error)", body = super::error::ErrorBody)),
+    responses((status = 200, body = SyncOut),
+        (status = 403, description = "CSV billing is disabled", body = super::error::ErrorBody),
+        (status = 409, description = "Import billing first", body = super::error::ErrorBody),
+        (status = 502, description = "Stripe could not be read (upstream_error)", body = super::error::ErrorBody)),
     security(("api_key" = ["write"])))]
 pub async fn sync(State(app): State<App>, c: Ctx<WriteScope>) -> Out<SyncOut> {
     need_writable(c.demo, "check margin again")?;
+    let csv = c.ws.billing.id() == crate::csv_billing::ID;
+    if csv && c.ws.db.get::<serde_json::Value>(crate::csv_billing::STORE)?.is_none() {
+        return Err(V1Error::not_ready("Import billing first through /v1/billing/csv or /v1/billing/push"));
+    }
     do_sync(&app, &c.ws).await.map_err(|e| {
+        if csv {
+            return V1Error::internal(e);
+        }
         tracing::warn!(target: "pricelab::v1", workspace = %c.ws.id, "sync failed: {e:#}");
         V1Error::new(StatusCode::BAD_GATEWAY, Code::UpstreamError, format!("Stripe could not be read: {e:#}"))
     })?;

@@ -1,0 +1,4 @@
+id,plan,name,monthly_cents,meter,meter_formula,meter_rate_cents
+price_maps,starter,Starter,1000,,,
+price_works,workshop,Workshop,10000,,,
+price_run,runs,Workshop Run,0,workshop_run,count,40

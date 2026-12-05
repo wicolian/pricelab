@@ -4,6 +4,7 @@ mod api;
 mod config;
 mod crash;
 mod context;
+mod csv_billing;
 mod db;
 mod db_pg;
 #[cfg(test)]
@@ -118,6 +119,14 @@ async fn main() -> Result<()> {
         println!("migrations: done ({} known)", platform::pg::MIGRATOR.iter().count());
         return Ok(());
     }
+    let csv = csv_billing::source_mode()?;
+    if csv {
+        anyhow::ensure!(cmd == "serve", "Use the /v1 imports and /v1/sync for a CSV workspace");
+        anyhow::ensure!(
+            std::env::var("PRICELAB_INGEST_TOKEN").is_ok_and(|token| !token.trim().is_empty()),
+            "Set PRICELAB_INGEST_TOKEN before starting a CSV workspace"
+        );
+    }
     // PRICELAB_DATABASE_URL set: every store is postgres, the server keeps nothing on disk
     let pg = match platform::pg::database_url() {
         Some(url) => {
@@ -132,6 +141,12 @@ async fn main() -> Result<()> {
         Some(p) => db::Db::pg(p.clone(), api::DEFAULT_WS)?,
         None => db::Db::open(&cfg.db_path)?,
     };
+    if !csv {
+        anyhow::ensure!(
+            db.get::<serde_json::Value>(csv_billing::STORE)?.is_none(),
+            "This database holds CSV billing. Use PRICELAB_BILLING_SOURCE=csv or a different database"
+        );
+    }
     let mut spend_policy = db.spend_policy()?;
     spend_policy.collectors = if cfg.default_readonly {
         Default::default()
@@ -142,7 +157,7 @@ async fn main() -> Result<()> {
     sources::update_spend_policy(&db, &spend_policy)?;
     let metronome = cfg.metronome_key.clone().map(metronome::Metronome::new);
     if cmd == "serve" {
-        return serve(cfg, db, pg).await;
+        return serve(cfg, db, pg, csv).await;
     }
     let key = cfg
         .stripe_key
@@ -241,7 +256,7 @@ fn recover_switches(accounts: &db::Db, dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) -> Result<()> {
+async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>, csv: bool) -> Result<()> {
     let mut workspaces = std::collections::HashMap::new();
     let mut billing = None;
     let data = api::data_dir(&cfg);
@@ -259,18 +274,22 @@ async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) ->
     if cfg.default_readonly {
         default_cfg.self_billing = false;
     }
-    let default_ws = match &cfg.stripe_key {
-        Some(_) => match api::make_ws(api::DEFAULT_WS, default_cfg, db.clone(), false).await {
-            Ok(ws) => Some(ws),
-            Err(e) => {
-                tracing::error!("STRIPE_SECRET_KEY did not work ({e:#}). starting empty, connect from the ui");
-                None
-            }
-        },
-        None => None,
+    let default_ws = if csv {
+        Some(api::make_csv_ws(api::DEFAULT_WS, default_cfg, db.clone(), false)?)
+    } else {
+        match &cfg.stripe_key {
+            Some(_) => match api::make_ws(api::DEFAULT_WS, default_cfg, db.clone(), false).await {
+                Ok(ws) => Some(ws),
+                Err(e) => {
+                    tracing::error!("STRIPE_SECRET_KEY did not work ({e:#}). starting empty, connect from the ui");
+                    None
+                }
+            },
+            None => None,
+        }
     };
     if let Some(ws) = default_ws {
-        if !cfg.default_readonly {
+        if !cfg.default_readonly && !csv {
             billing = Some((ws.st.clone(), db.clone()));
         }
         workspaces.insert(api::DEFAULT_WS.to_string(), std::sync::Arc::new(ws));

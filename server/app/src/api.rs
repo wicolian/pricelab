@@ -148,12 +148,34 @@ pub async fn make_ws(
         (Some(app), Some(acct)) => oauth::AppKind::parse(app).map(|k| (acct.to_string(), k)),
         _ => None,
     };
-    let metronome = cfg.metronome_key.clone().map(|k| Metronome::new(k).owned_by(id));
     // sync only reads, so the billing source gets a read-only client
-    let billing: Arc<dyn BillingSource> = Arc::new(sync::stripe_billing(&st.clone().read_only(), &cfg));
+    let billing = Arc::new(sync::stripe_billing(&st.clone().read_only(), &cfg));
+    Ok(workspace_with_billing(id, cfg, db, visitor, st, account, link, billing))
+}
+
+pub fn make_csv_ws(id: &str, mut cfg: Config, db: Db, visitor: bool) -> anyhow::Result<Ws> {
+    anyhow::ensure!(cfg.stripe_key.is_none() && !cfg.default_readonly, "CSV billing requires a writable workspace without a Stripe key");
+    anyhow::ensure!(
+        db.get::<serde_json::Value>(crate::csv_billing::STORE)?.is_some()
+            || db.get::<Snapshot>("snapshot")?.is_none(),
+        "Choose a fresh database for CSV billing"
+    );
+    cfg.self_billing = false;
+    let st = Stripe::disconnected()?.owned_by(id);
+    let account = json!({"id": crate::csv_billing::ACCOUNT});
+    let billing = Arc::new(crate::csv_billing::CsvBilling(db.clone()));
+    Ok(workspace_with_billing(id, cfg, db, visitor, st, account, None, billing))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn workspace_with_billing(
+    id: &str, cfg: Config, db: Db, visitor: bool, st: Stripe, account: Value,
+    link: Option<(String, oauth::AppKind)>, billing: Arc<dyn BillingSource>,
+) -> Ws {
+    let metronome = cfg.metronome_key.clone().map(|k| Metronome::new(k).owned_by(id));
     let usage = metronome.clone().map(|m| Arc::new(m) as Arc<dyn UsageBilling>);
     let cost_sources = crate::sources::workspace_sources(id, &cfg);
-    Ok(Ws {
+    Ws {
         id: id.to_string(),
         cfg,
         st,
@@ -173,7 +195,7 @@ pub async fn make_ws(
         warm: Default::default(),
         warm_error: Default::default(),
         link,
-    })
+    }
 }
 
 pub struct ApiError(StatusCode, String);
@@ -1207,6 +1229,11 @@ fn write_allowed(demo: bool, what: &str) -> Result<(), ApiError> {
 
 pub async fn do_sync(app: &App, ws: &Ws) -> anyhow::Result<Analysis> {
     let _guard = ws.syncing.lock().await;
+    if ws.billing.id() == crate::csv_billing::ID {
+        v1::need_flag(app, ws, crate::platform::flags::Flag::CsvBilling).await
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+        return crate::csv_billing::refresh(ws).await;
+    }
     let snap = sync::run(ws.billing.as_ref(), &ws.db).await?;
     let a = margin::analyse(&snap, &ws.db)?;
     let before: Option<Analysis> = ws.db.get("analysis").ok().flatten();
@@ -3023,7 +3050,15 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     let att = crate::sources::apply(&ws.db, &mut snap, &lines, &views, &mapping, from, to, true)?;
     let mv = crate::sources::metronome_view(ws.usage.as_deref(), &snap).await;
     let every = file.as_ref().map(|f| f.sync.every_hours).unwrap_or(0);
-    let mut r = crate::sources::make_report(false, crate::sources::stripe_view(&snap), mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
+    let stripe = if ws.billing.id() == crate::csv_billing::ID {
+        crate::sources::SourceView {
+            id: "stripe".into(), name: "Stripe".into(), state: "not_set".into(),
+            detail: "This workspace uses imported billing".into(), ..Default::default()
+        }
+    } else {
+        crate::sources::stripe_view(&snap)
+    };
+    let mut r = crate::sources::make_report(false, stripe, mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
     r.note = if ws.visitor { "Keys from this screen were used for this run only and were not stored.".into() } else { String::new() };
     ws.db.put("sources_report", &r)?;
     Ok(Json(r.with_cost_sources(ws.db.cost_sources(&ws.db.spend_policy()?)?)))

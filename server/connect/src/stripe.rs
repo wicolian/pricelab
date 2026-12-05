@@ -18,6 +18,7 @@ pub struct Stripe {
     /// shared by every clone, so a refreshed oauth token reaches them all
     key: std::sync::Arc<std::sync::RwLock<String>>,
     live: bool,
+    enabled: bool,
     /// optional connected account (a platform reading a merchant account)
     account: Option<String>,
     /// why the next calls happen, shown in the under the hood panel
@@ -72,6 +73,13 @@ impl Stripe {
         Self::build(key, account, false)
     }
 
+    /// A workspace without Stripe. Legacy Stripe-only paths fail before constructing a request.
+    pub fn disconnected() -> Result<Self> {
+        let mut client = Self::build(String::new(), None, false)?;
+        client.enabled = false;
+        Ok(client)
+    }
+
     /// a client for a live account. it needs a verified licence that covers the account,
     /// so no code path can read live data without going through the licence check
     pub fn live(key: String, account: &str, licence: &crate::licence::Licence) -> Result<Self> {
@@ -92,6 +100,7 @@ impl Stripe {
             test_server: None,
             key: std::sync::Arc::new(std::sync::RwLock::new(key)),
             live,
+            enabled: true,
             account,
             purpose: std::sync::Arc::from(""),
             owner: std::sync::Arc::from(""),
@@ -173,6 +182,7 @@ impl Stripe {
     }
 
     async fn send(&self, method: reqwest::Method, path: &str, form: &Form, idem: Option<&str>) -> Result<Value> {
+        anyhow::ensure!(self.enabled, "This workspace has no Stripe connection");
         if self.read_only && method != reqwest::Method::GET {
             bail!("refused {method} {path}: this Stripe client is read only");
         }

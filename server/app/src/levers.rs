@@ -468,13 +468,21 @@ fn cost_exact(db: &Db, snap: &Snapshot) -> Result<bool> {
 /// # Errors
 /// no snapshot yet, the database, or a Stripe read the levers can not do without
 pub async fn run(ws: &Ws, target_pct: f64) -> Result<Stored, LeversError> {
-    let snap: Snapshot = ws.db.get("snapshot")?.ok_or(LeversError::NotChecked)?;
     let lock = lock_for(&ws.id);
     let _guard = lock.lock().await;
     let t0 = std::time::Instant::now();
     tracing::info!(target: "pricelab::levers", ws = %ws.id, "levers run start");
-    let contracts = crate::ontology::approved(&ws.db)?.map(|o| o.pricing.contracts).unwrap_or_default();
-    let facts = StripeFacts::new(ws, contracts).facts(&snap).await?;
+    let csv = ws.billing.id() == crate::csv_billing::ID;
+    let (snap, facts) = if csv {
+        let (data, snap) = ws.db.csv_inputs()?.ok_or(LeversError::NotChecked)?;
+        let facts = data.facts(&snap).await?;
+        (snap, facts)
+    } else {
+        let snap: Snapshot = ws.db.get("snapshot")?.ok_or(LeversError::NotChecked)?;
+        let contracts = crate::ontology::approved(&ws.db)?.map(|o| o.pricing.contracts).unwrap_or_default();
+        let facts = StripeFacts::new(ws, contracts).facts(&snap).await?;
+        (snap, facts)
+    };
     let (from, to) = (snap.windows.first().map_or(0, |w| w.start), snap.windows.last().map_or(0, |w| w.end));
     let runs = ws.db.runs_between(from, to)?;
     let settings = Settings::all_on(target_pct, cost_exact(&ws.db, &snap)?);
@@ -493,10 +501,19 @@ pub async fn run(ws: &Ws, target_pct: f64) -> Result<Stored, LeversError> {
 pub async fn view(ws: &Ws, target_pct: f64, refresh: bool) -> Result<Value, LeversError> {
     let snap: Snapshot = ws.db.get("snapshot")?.ok_or(LeversError::NotChecked)?;
     let target_bps = levers::pct_to_bps(target_pct);
-    let stored = match ws.db.get::<Stored>(KEY)? {
-        Some(st) if !refresh && st.synced_at == snap.synced_at && st.target_bps == target_bps => st,
-        _ => run(ws, target_pct).await?,
+    let csv = ws.billing.id() == crate::csv_billing::ID;
+    let mut stored = if csv {
+        // A replacement within the same second can have the same synced_at. Always use its facts.
+        run(ws, target_pct).await?
+    } else {
+        match ws.db.get::<Stored>(KEY)? {
+            Some(st) if !refresh && st.synced_at == snap.synced_at && st.target_bps == target_bps => st,
+            _ => run(ws, target_pct).await?,
+        }
     };
+    if csv {
+        crate::csv_billing::label_findings(&mut stored.report);
+    }
     let marks: BTreeMap<String, Mark> = ws.db.get(MARKS)?.unwrap_or_default();
     let money = found::money_found(&stored.report, &marks).map_err(|e| anyhow!("{e}"))?;
     let counted: HashMap<&str, &found::Counted> = money.counted.iter().map(|c| (c.id.as_str(), c)).collect();

@@ -14,6 +14,7 @@
 //!   `/v1/openapi.json` and checked into the repo at `openapi/v1.json`.
 
 pub mod act;
+mod billing;
 pub mod connect;
 pub mod decide;
 pub mod digest;
@@ -177,6 +178,7 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
         ("/v1/switches", &Method::POST) | ("/v1/replays", &Method::POST) => Scope::SwitchWrite,
         ("/v1/switches/{id}/confirm", _) => Scope::SwitchApprove,
         ("/v1/drafts" | "/v1/sync" | "/v1/ontology/drafts" | "/v1/digest" | "/v1/digest/test", &Method::POST | &Method::PUT) => Scope::Write,
+        (billing::UPLOAD | billing::PUSH, &Method::POST) => Scope::Write,
         (p, _) if p.starts_with("/v1/webhooks") => Scope::WebhooksWrite,
         _ => Scope::Read,
     };
@@ -213,6 +215,14 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck:
     let demo = is_demo(app, &ws);
     if !matches!(parts.method, Method::GET | Method::HEAD) && !contract_read {
         let flag = match path {
+            billing::UPLOAD | billing::PUSH => {
+                billing::need_csv(&ws).map_err(IntoResponse::into_response)?;
+                if super::named_ws(&parts.headers).is_some_and(|id| id != ws.id && id != crate::platform::handle(&ws.id)) {
+                    return Err(V1Error::not_found("No such workspace").into_response());
+                }
+                Some(Flag::CsvBilling)
+            }
+            "/v1/sync" if ws.billing.id() == crate::csv_billing::ID => Some(Flag::CsvBilling),
             "/v1/switches" | "/v1/switches/{id}/confirm" => Some(Flag::Approvals),
             "/v1/ontology/drafts/{id}/approve" => Some(Flag::OntologyApprove),
             "/v1/digest" | "/v1/digest/test" => Some(Flag::DigestDecision),
@@ -335,13 +345,13 @@ pub fn need_writable(c_demo: bool, what: &str) -> Result<(), V1Error> {
 /// what every answer says about the numbers in it: when, on which basis, how complete
 #[derive(Serialize, ToSchema, Clone, Debug)]
 pub struct Meta {
-    /// when the numbers were read from Stripe (RFC 3339), null before the first sync
+    /// The selected source’s data cutoff (RFC 3339), null before the first successful read.
     pub as_of: Option<String>,
     /// the window the numbers cover
     pub window: String,
-    /// "billed": invoice totals as Stripe issued them (paid net of credits comes later)
+    /// "billed": the invoice totals as issued.
     pub basis: String,
-    /// true when a full Stripe read finished and none is running now
+    /// True when a billing snapshot is available and no sync is running.
     pub sync_complete: bool,
     /// how much of the AI cost is tied to a customer, last 30 days; null before sources are read
     pub coverage: Option<CoverageShort>,
@@ -416,6 +426,8 @@ pub fn routes(r: gate::Routes) -> gate::Routes {
         .post("/v1/switches/{id}/confirm", act::confirm, Scoped(ADMINS))
         // connect
         .post("/v1/sync", connect::sync, Scoped(EDITORS))
+        .post(billing::UPLOAD, billing::upload, Scoped(EDITORS))
+        .post(billing::PUSH, billing::push, Scoped(EDITORS))
         .get("/v1/ontology", connect::ontology, Scoped(EVERYONE))
         .post("/v1/ontology/drafts", connect::ontology_draft, Scoped(EDITORS))
         .post("/v1/ontology/drafts/{id}/approve", connect::ontology_approve, Roles(ADMINS))

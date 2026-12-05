@@ -3,7 +3,7 @@
 //! the two differ; `PRICELAB_WRITE_OPENAPI=1 cargo test` (or `pricelab openapi > openapi/v1.json`)
 //! writes the file again.
 
-use super::{act, connect, decide, digest, engine, error, lever_routes, quotes, see, webhooks};
+use super::{act, billing, connect, decide, digest, embed, engine, error, lever_routes, quotes, see, webhooks};
 use axum::{
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
@@ -26,20 +26,23 @@ use utoipa::{
         engine::contracts, engine::calculate, engine::what_if, engine::contract_replay, quotes::quote, quotes::paid,
         decide::drafts, decide::make_drafts, decide::start_replay, decide::replay,
         act::list, act::propose, act::get, act::confirm,
-        connect::sync, connect::ontology, connect::ontology_draft, connect::ontology_approve,
+        billing::upload, billing::push, connect::sync, connect::ontology, connect::ontology_draft, connect::ontology_approve,
         connect::keys_list, connect::keys_create, connect::keys_revoke, connect::unit_costs, connect::sources_run,
         webhooks::list, webhooks::create, webhooks::remove, webhooks::test_send, webhooks::deliveries,
         digest::settings, digest::save, digest::preview, digest::test_send,
+        embed::issue, embed::views::admin, embed::customer::get, embed::customer::ask,
     ),
-    components(schemas(error::ErrorBody, error::ErrorDetail, error::Code, super::Meta, super::CoverageShort)),
+    components(schemas(error::ErrorBody, error::ErrorDetail, error::Code, super::Meta, super::CoverageShort,
+        embed::IssueIn, embed::IssuedToken, embed::customer::Ask)),
     modifiers(&Security),
     tags(
         (name = "see", description = "Margin, money levers and coverage"),
         (name = "decide", description = "Pricing drafts, contract pricing, replays and sandbox quotes"),
         (name = "act", description = "Confirmed price switches and simulated agent receipts"),
-        (name = "connect", description = "Stripe, the pricing ontology, keys, unit costs, AI cost sources"),
+        (name = "connect", description = "Billing sources, the pricing ontology, keys, unit costs, AI cost sources"),
         (name = "webhooks", description = "Signed events to your endpoints"),
         (name = "digest", description = "The weekly margin digest"),
+        (name = "embed", description = "Signed browser embeds for workspace and customer billing views"),
     )
 )]
 pub struct ApiDoc;
@@ -53,6 +56,10 @@ impl Modify for Security {
         key.bearer_format = Some("pl_test_... or pl_live_...".into());
         key.description = Some("A workspace api key. Its scopes say which routes it may call. An invited member's token (plm_...) works here too, with the member's role.".into());
         c.add_security_scheme("api_key", SecurityScheme::Http(key));
+        let mut embed = Http::new(HttpAuthScheme::Bearer);
+        embed.bearer_format = Some("ple_v1_...".into());
+        embed.description = Some("A short-lived token issued for one exact host origin and workspace, optionally bound to one customer.".into());
+        c.add_security_scheme("embed_token", SecurityScheme::Http(embed));
         c.add_security_scheme(
             "session",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(

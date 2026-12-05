@@ -1,0 +1,7 @@
+id,customer_id,created,status,total_cents,paid_cents,due,remaining_cents
+in_maps_jul,cus_redwillow,1784505600,paid,1000,1000,,
+in_maps_aug,cus_redwillow,1787184000,paid,1000,1000,,
+in_maps_sep,cus_redwillow,1789862400,paid,1000,1000,,
+in_works_jul,cus_foxthimble,1784505600,paid,10000,10000,,
+in_works_aug,cus_foxthimble,1787184000,paid,10000,10000,,
+in_works_sep,cus_foxthimble,1789862400,open,10000,0,1790294400,10000
