@@ -14,6 +14,7 @@ const MAX_QTY_MICROS: i64 = 1_000_000_000_000;
 
 #[derive(Debug, Serialize, ToSchema, thiserror::Error)]
 #[error("{file} row {row}, {column}: {reason}")]
+#[schema(as = BillingImportRowError)]
 pub struct RowError {
     pub file: &'static str,
     pub row: usize,
@@ -37,6 +38,7 @@ fn issue(
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = BillingImportBundle)]
 pub struct Bundle {
     /// UTC snapshot date YYYY-MM-DD. The 90-day window ends at the start of this day.
     pub as_of: String,
@@ -50,6 +52,7 @@ pub struct Bundle {
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = BillingImportCustomer)]
 pub struct Person {
     id: String,
     name: String,
@@ -61,6 +64,7 @@ pub struct Person {
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = BillingImportSubscriptionStatus)]
 enum Subscription {
     None,
     Active,
@@ -83,6 +87,7 @@ impl Subscription {
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = BillingImportPrice)]
 pub struct Price {
     id: String,
     plan: String,
@@ -97,6 +102,7 @@ pub struct Price {
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = BillingImportMeterFormula)]
 enum Formula {
     Count,
     Sum,
@@ -117,6 +123,7 @@ impl Formula {
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = BillingImportInvoiceStatus)]
 enum InvoiceStatus {
     Paid,
     Open,
@@ -127,6 +134,7 @@ enum InvoiceStatus {
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = BillingImportInvoice)]
 pub struct Invoice {
     id: String,
     customer_id: String,
@@ -135,7 +143,7 @@ pub struct Invoice {
     status: InvoiceStatus,
     total_cents: i64,
     paid_cents: i64,
-    /// UTC Unix seconds; required along with remaining_cents for open invoices.
+    /// UTC Unix seconds. Open invoices also require `remaining_cents`.
     due: Option<i64>,
     remaining_cents: Option<i64>,
 }
@@ -148,6 +156,7 @@ impl Invoice {
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = BillingImportUsage)]
 pub struct Usage {
     customer_id: String,
     meter: String,
@@ -159,6 +168,7 @@ pub struct Usage {
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = BillingImportInvoiceLine)]
 pub struct Line {
     id: String,
     invoice_id: String,
@@ -251,8 +261,7 @@ fn check_quotes(file: &'static str, input: &[u8], names: &[&str]) -> Result<(), 
         match (&state, byte) {
             (State::Quoted, b'"') => state = State::Closed,
             (State::Quoted, _) => {}
-            (State::Closed, b'"') => state = State::Quoted,
-            (State::Start, b'"') => state = State::Quoted,
+            (State::Closed | State::Start, b'"') => state = State::Quoted,
             (_, b',') => {
                 col += 1;
                 state = State::Start;
@@ -331,9 +340,11 @@ fn table<T: DeserializeOwned>(
             })?;
             record.deserialize(Some(&header)).map_err(|e| {
                 let field = match e.kind() {
-                    csv::ErrorKind::Deserialize { err, .. } => {
-                        err.field().and_then(|f| names.get(f as usize)).copied()
-                    }
+                    csv::ErrorKind::Deserialize { err, .. } => err
+                        .field()
+                        .and_then(|f| usize::try_from(f).ok())
+                        .and_then(|f| names.get(f))
+                        .copied(),
                     _ => None,
                 };
                 issue(

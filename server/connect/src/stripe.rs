@@ -74,6 +74,9 @@ impl Stripe {
     }
 
     /// A workspace without Stripe. Legacy Stripe-only paths fail before constructing a request.
+    ///
+    /// # Errors
+    /// The HTTP transport could not be initialized.
     pub fn disconnected() -> Result<Self> {
         let mut client = Self::build(String::new(), None, false)?;
         client.enabled = false;

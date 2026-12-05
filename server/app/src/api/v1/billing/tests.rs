@@ -27,6 +27,25 @@ const LINES: &str = include_str!("../../../../tests/fixtures/csv_billing/invoice
 const JSON: &str = include_str!("../../../../tests/fixtures/csv_billing/push.json");
 const STRIPE: &str = include_str!("../../../../tests/fixtures/csv_billing/stripe-responses.json");
 
+#[test]
+fn import_openapi_schemas_preserve_the_existing_price_and_receipt() {
+    let doc: Value = serde_json::from_str(&crate::api::v1::openapi::spec_json()).unwrap();
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(
+        schemas["Price"]["properties"]["price_cents"]["type"],
+        "integer"
+    );
+    assert_eq!(schemas["Receipt"]["properties"]["steps"]["type"], "array");
+    assert_eq!(
+        schemas["BillingImportPrice"]["properties"]["monthly_cents"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        schemas["BillingImportReceipt"]["properties"]["import_id"]["type"],
+        "string"
+    );
+}
+
 async fn replay(
     State(cassette): State<Value>,
     uri: Uri,

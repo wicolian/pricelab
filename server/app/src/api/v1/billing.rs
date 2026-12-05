@@ -11,7 +11,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Multipart, State, multipart::MultipartError},
+    extract::{Multipart, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -25,6 +25,7 @@ pub const PUSH: &str = "/v1/billing/push";
 
 #[allow(dead_code)] // Describes the multipart form in OpenAPI.
 #[derive(ToSchema)]
+#[schema(as = BillingImportFiles)]
 struct CsvFiles {
     /// UTC date (YYYY-MM-DD) at the end of the imported window.
     as_of: String,
@@ -41,6 +42,7 @@ struct CsvFiles {
 }
 
 #[derive(Serialize, ToSchema)]
+#[schema(as = BillingImportReceipt)]
 pub struct Receipt {
     source: &'static str,
     import_id: String,
@@ -52,6 +54,7 @@ pub struct Receipt {
 
 #[allow(dead_code)]
 #[derive(ToSchema)]
+#[schema(as = BillingImportInvalidRows)]
 struct InvalidRows {
     error: Details,
     code: Code,
@@ -59,6 +62,7 @@ struct InvalidRows {
 
 #[allow(dead_code)]
 #[derive(ToSchema)]
+#[schema(as = BillingImportErrorDetails)]
 struct Details {
     code: Code,
     message: String,
@@ -74,7 +78,7 @@ pub fn need_csv(ws: &Ws) -> Result<(), V1Error> {
     ))
 }
 
-fn invalid_row(e: RowError) -> Response {
+fn invalid_row(e: &RowError) -> Response {
     tracing::info!(target: "pricelab::csv_billing", file = e.file, row = e.row, column = e.column, "billing row rejected");
     let mut body = error::body(
         Code::BadRequest,
@@ -84,8 +88,7 @@ fn invalid_row(e: RowError) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-fn invalid_multipart(e: MultipartError) -> Response {
-    let status = e.status();
+fn invalid_multipart(status: StatusCode) -> Response {
     V1Error::new(
         status,
         Code::for_status(status),
@@ -108,7 +111,11 @@ pub async fn upload(
     mut form: Multipart,
 ) -> Result<Json<Receipt>, Response> {
     let mut files = BTreeMap::new();
-    while let Some(field) = form.next_field().await.map_err(invalid_multipart)? {
+    while let Some(field) = form
+        .next_field()
+        .await
+        .map_err(|error| invalid_multipart(error.status()))?
+    {
         let name = match field.name() {
             Some(
                 n @ ("as_of" | "customers" | "prices" | "invoices" | "usage" | "invoice_lines"),
@@ -123,7 +130,10 @@ pub async fn upload(
         if files.contains_key(&name) {
             return Err(V1Error::bad(format!("Send one {name} part")).into_response());
         }
-        let bytes = field.bytes().await.map_err(invalid_multipart)?;
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|error| invalid_multipart(error.status()))?;
         files.insert(name, bytes.to_vec());
     }
     let as_of = files
@@ -131,7 +141,7 @@ pub async fn upload(
         .ok_or_else(|| V1Error::bad("Send the as_of date").into_response())?;
     let as_of = String::from_utf8(as_of)
         .map_err(|_| V1Error::bad("Send the as_of date as UTF-8").into_response())?;
-    let bundle = csv_billing::read_csv(as_of, &files).map_err(invalid_row)?;
+    let bundle = csv_billing::read_csv(as_of, &files).map_err(|error| invalid_row(&error))?;
     import(&app, &c, bundle, true).await
 }
 
@@ -157,7 +167,7 @@ async fn import(
     bundle: Bundle,
     is_csv: bool,
 ) -> Result<Json<Receipt>, Response> {
-    let dataset = csv_billing::prepare(&bundle, is_csv).map_err(invalid_row)?;
+    let dataset = csv_billing::prepare(&bundle, is_csv).map_err(|error| invalid_row(&error))?;
     {
         let _guard = c.ws.syncing.lock().await;
         super::need_flag(app, &c.ws, Flag::CsvBilling)

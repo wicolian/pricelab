@@ -9,6 +9,198 @@
     "version": "1.0.0"
   },
   "paths": {
+    "/v1/billing/csv": {
+      "post": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "Replace billing data using four CSV files and optional metered invoice lines.",
+        "operationId": "upload",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Replay a previously accepted request on SQLite",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/BillingImportFiles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingImportReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingImportInvalidRows"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/billing/push": {
+      "post": {
+        "tags": [
+          "connect"
+        ],
+        "summary": "Replace billing data with typed JSON rows in one API request.",
+        "operationId": "push",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Replay a previously accepted request on SQLite",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillingImportBundle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingImportReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingImportInvalidRows"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": [
+              "write"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/contracts": {
       "get": {
         "tags": [
@@ -478,6 +670,397 @@
             "api_key": [
               "write"
             ]
+          }
+        ]
+      }
+    },
+    "/v1/embed/tokens": {
+      "post": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Exchange a workspace API key for a short-lived browser token.",
+        "operationId": "issue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/embed/{workspace}/customers/{customer}": {
+      "get": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Read one customer's usage, billing history and next invoice.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace handle returned at issuance",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer",
+            "in": "path",
+            "description": "The customer bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer usage and billing view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
+          }
+        ]
+      }
+    },
+    "/v1/embed/{workspace}/{view}": {
+      "get": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Read one view for an embedded workspace dashboard.",
+        "operationId": "admin",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace handle returned at issuance",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "path",
+            "description": "margin, ledger, ontology, pricing, or harness",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Requested workspace view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
+          }
+        ]
+      }
+    },
+    "/v1/invoices/{id}/questions": {
+      "post": {
+        "tags": [
+          "embed"
+        ],
+        "summary": "Ask about a line on the customer's editable Stripe invoice.",
+        "operationId": "ask",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The customer's draft Stripe invoice",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-pricelab-embed-audience",
+            "in": "header",
+            "description": "The exact origin bound to this token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ask"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Previously recorded question receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "New question receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "embed_token": []
           }
         ]
       }
@@ -1448,7 +2031,7 @@
         "tags": [
           "connect"
         ],
-        "summary": "read Stripe again and check margin (takes a few seconds on a sandbox)",
+        "summary": "Refresh the selected billing source and check margin.",
         "operationId": "sync",
         "parameters": [
           {
@@ -1470,6 +2053,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SyncOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSV billing is disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Import billing first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1892,6 +2495,431 @@
             "format": "double"
           }
         }
+      },
+      "Ask": {
+        "type": "object",
+        "required": [
+          "line_id",
+          "text"
+        ],
+        "properties": {
+          "line_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BillingImportBundle": {
+        "type": "object",
+        "required": [
+          "as_of",
+          "customers",
+          "prices",
+          "invoices",
+          "usage"
+        ],
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "description": "UTC snapshot date YYYY-MM-DD. The 90-day window ends at the start of this day."
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingImportCustomer"
+            }
+          },
+          "prices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingImportPrice"
+            }
+          },
+          "invoices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingImportInvoice"
+            }
+          },
+          "usage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingImportUsage"
+            }
+          },
+          "invoice_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingImportInvoiceLine"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "BillingImportCustomer": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "quantity",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "price_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subscription_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BillingImportSubscriptionStatus"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BillingImportErrorDetails": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "issues"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/Code"
+          },
+          "message": {
+            "type": "string"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingImportRowError"
+            }
+          }
+        }
+      },
+      "BillingImportFiles": {
+        "type": "object",
+        "required": [
+          "as_of",
+          "customers",
+          "prices",
+          "invoices",
+          "usage"
+        ],
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "description": "UTC date (YYYY-MM-DD) at the end of the imported window."
+          },
+          "customers": {
+            "type": "string",
+            "format": "binary"
+          },
+          "prices": {
+            "type": "string",
+            "format": "binary"
+          },
+          "invoices": {
+            "type": "string",
+            "format": "binary"
+          },
+          "usage": {
+            "type": "string",
+            "format": "binary"
+          },
+          "invoice_lines": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "binary"
+          }
+        }
+      },
+      "BillingImportInvalidRows": {
+        "type": "object",
+        "required": [
+          "error",
+          "code"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/BillingImportErrorDetails"
+          },
+          "code": {
+            "$ref": "#/components/schemas/Code"
+          }
+        }
+      },
+      "BillingImportInvoice": {
+        "type": "object",
+        "required": [
+          "id",
+          "customer_id",
+          "created",
+          "status",
+          "total_cents",
+          "paid_cents"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "UTC Unix seconds."
+          },
+          "status": {
+            "$ref": "#/components/schemas/BillingImportInvoiceStatus"
+          },
+          "total_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "paid_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "due": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "UTC Unix seconds. Open invoices also require `remaining_cents`."
+          },
+          "remaining_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BillingImportInvoiceLine": {
+        "type": "object",
+        "required": [
+          "id",
+          "invoice_id",
+          "price_id",
+          "period_start",
+          "period_end",
+          "quantity"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "invoice_id": {
+            "type": "string"
+          },
+          "price_id": {
+            "type": "string"
+          },
+          "period_start": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "period_end": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "quantity": {
+            "type": "string",
+            "description": "Nonnegative decimal text with up to six decimal places."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BillingImportInvoiceStatus": {
+        "type": "string",
+        "enum": [
+          "paid",
+          "open",
+          "uncollectible",
+          "draft",
+          "void"
+        ]
+      },
+      "BillingImportMeterFormula": {
+        "type": "string",
+        "enum": [
+          "count",
+          "sum",
+          "sum_value",
+          "last"
+        ]
+      },
+      "BillingImportPrice": {
+        "type": "object",
+        "required": [
+          "id",
+          "plan",
+          "name",
+          "monthly_cents"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "monthly_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recurring list amount for one unit in integer USD cents per month."
+          },
+          "meter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meter_formula": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillingImportMeterFormula"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meter_rate_cents": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "USD cents per metered unit as decimal text, with up to six decimal places."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BillingImportReceipt": {
+        "type": "object",
+        "required": [
+          "source",
+          "import_id",
+          "as_of",
+          "customers",
+          "invoices",
+          "usage_rows"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "import_id": {
+            "type": "string"
+          },
+          "as_of": {
+            "type": "string"
+          },
+          "customers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "invoices": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_rows": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "BillingImportRowError": {
+        "type": "object",
+        "required": [
+          "file",
+          "row",
+          "column",
+          "reason"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "column": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "BillingImportSubscriptionStatus": {
+        "type": "string",
+        "enum": [
+          "none",
+          "active",
+          "trialing",
+          "past_due",
+          "unpaid"
+        ]
+      },
+      "BillingImportUsage": {
+        "type": "object",
+        "required": [
+          "customer_id",
+          "meter",
+          "day",
+          "quantity"
+        ],
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "meter": {
+            "type": "string"
+          },
+          "day": {
+            "type": "integer",
+            "format": "int64",
+            "description": "UTC Unix seconds at the start of a day in the snapshot window."
+          },
+          "quantity": {
+            "type": "string",
+            "description": "Nonnegative decimal text with up to six decimal places."
+          }
+        },
+        "additionalProperties": false
       },
       "Code": {
         "type": "string",
@@ -2699,6 +3727,69 @@
           }
         }
       },
+      "IssueIn": {
+        "type": "object",
+        "required": [
+          "audience"
+        ],
+        "properties": {
+          "audience": {
+            "type": "string",
+            "description": "The exact HTTPS host origin, or an HTTP loopback origin."
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit to issue a workspace-view token."
+          },
+          "ttl_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 15 minutes. Defaults to 5.",
+            "minimum": 0
+          },
+          "question:create": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "IssuedToken": {
+        "type": "object",
+        "required": [
+          "token",
+          "expires_at",
+          "workspace",
+          "audience"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time in seconds."
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "audience": {
+            "type": "string"
+          }
+        }
+      },
       "KeyIn": {
         "type": "object",
         "properties": {
@@ -2878,7 +3969,7 @@
               "string",
               "null"
             ],
-            "description": "when the numbers were read from Stripe (RFC 3339), null before the first sync"
+            "description": "The selected source’s data cutoff (RFC 3339), null before the first successful read."
           },
           "window": {
             "type": "string",
@@ -2886,11 +3977,11 @@
           },
           "basis": {
             "type": "string",
-            "description": "\"billed\": invoice totals as Stripe issued them (paid net of credits comes later)"
+            "description": "\"billed\": the invoice totals as issued."
           },
           "sync_complete": {
             "type": "boolean",
-            "description": "true when a full Stripe read finished and none is running now"
+            "description": "True when a billing snapshot is available and no sync is running."
           },
           "coverage": {
             "oneOf": [
@@ -3900,6 +4991,12 @@
         "bearerFormat": "pl_test_... or pl_live_...",
         "description": "A workspace api key. Its scopes say which routes it may call. An invited member's token (plm_...) works here too, with the member's role."
       },
+      "embed_token": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "ple_v1_...",
+        "description": "A short-lived token issued for one exact host origin and workspace, optionally bound to one customer."
+      },
       "session": {
         "type": "apiKey",
         "in": "cookie",
@@ -3923,7 +5020,7 @@
     },
     {
       "name": "connect",
-      "description": "Stripe, the pricing ontology, keys, unit costs, AI cost sources"
+      "description": "Billing sources, the pricing ontology, keys, unit costs, AI cost sources"
     },
     {
       "name": "webhooks",
@@ -3932,6 +5029,10 @@
     {
       "name": "digest",
       "description": "The weekly margin digest"
+    },
+    {
+      "name": "embed",
+      "description": "Signed browser embeds for workspace and customer billing views"
     }
   ]
 }
