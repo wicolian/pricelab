@@ -1,0 +1,4 @@
+minimumReleaseAgeExclude:
+  - '@ai-sdk/gateway@4.0.163'
+  - ai@7.1.1
+  - openai@7.71.0
