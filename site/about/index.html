@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>About pricelab</title>
+    <meta name="description" content="Why pricelab exists, what it is built on, and the licence it ships under." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- include:header -->
+    <main id="main">
+      <header class="wrap page-head">
+        <h1>Pricing should never lose you money without you knowing.</h1>
+        <p class="lede">
+          AI products sell flat or seat plans, but what each customer costs to serve can differ by ten times or more. Stripe
+          knows what each customer paid. The model provider knows what the calls cost. pricelab joins the two, per customer,
+          and helps you change the price safely when they do not add up.
+        </p>
+      </header>
+
+      <section class="wrap section" aria-labelledby="why">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="why">Why it exists</h2>
+          </div>
+          <div class="copy">
+            <p>
+              Founders find their losing customers a month late, fix it with a blanket price rise, and then fear the next
+              change because the last one went badly. pricelab finds the loss by name, proves a fix on Stripe's own invoice
+              math, and moves only the customers you pick, at their renewal.
+            </p>
+            <p>
+              It sits above the billing you have. It does not meter or rate usage; Stripe does that. It decides who should
+              pay what, and shows why.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="built">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="built">How it is built</h2>
+          </div>
+          <div class="copy">
+            <ul class="list">
+              <li>One Rust server: the API, MCP and the app in one binary, with SQLite on disk.</li>
+              <li>Stripe for revenue and for every invoice number on a replay.</li>
+              <li>Built in the open since the first commit on 2 Dec 2026. Every change is a pull request you can read.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="licence">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="licence">Licence</h2>
+          </div>
+          <div class="copy">
+            <p>
+              The source is on <a href="https://github.com/wicolian/pricelab">GitHub</a> under the pricelab License 1.0. You may
+              read, run and change it for free with Stripe sandboxes and test data, to evaluate it for 30 days, under
+              US$100,000 in revenue, or for personal and learning use. Production use on live data beyond that needs a paid
+              licence. Version 0.2.0 and earlier stay under the MIT License. The licence file is the only binding text.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="contact-title" id="contact">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="contact-title">Contact</h2>
+          </div>
+          <div class="copy">
+            <p>Licences, Enterprise and security reports: <a href="mailto:contact@kelashik.com">contact@kelashik.com</a>.</p>
+            <p>Bugs and ideas: <a href="https://github.com/wicolian/pricelab/issues">GitHub issues</a>.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!-- include:footer -->
+  </body>
+</html>

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pricelab security: what it does today, and what is coming</title>
+    <meta name="description" content="What pricelab reads, what it stores, what it can never write, and what the SDK sends. Only what the code does today, with the rest marked coming." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- include:header -->
+    <main id="main">
+      <header class="wrap page-head">
+        <h1>What pricelab does with your data, and nothing more.</h1>
+        <p class="lede">
+          This page lists only what the code does today. Anything that is still being built says "coming". The source is
+          open to read on GitHub, so every line here can be checked.
+        </p>
+      </header>
+
+      <section class="wrap section" aria-labelledby="stripe">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="stripe">Your Stripe account</h2>
+          </div>
+          <div class="copy">
+            <ul class="list">
+              <li><strong>Sandbox and test keys only, unless licensed.</strong> A pasted key that starts with <code>sk_live</code> or <code>rk_live</code> is refused. Live data needs a licence key, and the server checks it before it reads anything live.</li>
+              <li><strong>Reads first.</strong> Seeing margin and running a replay only read Stripe. A replay prices with Stripe's invoice preview, which charges nothing.</li>
+              <li><strong>Writes only on a switch you start.</strong> A switch writes prices and subscription schedules, and only for customers who pass the locked rules on the server: at most 50% more on the first new bill, never above $2,000 a month, 30 days notice, never with an open dispute or an unpaid invoice. A blocked customer is skipped and logged.</li>
+              <li><strong>Tokens encrypted at rest.</strong> Stripe and Slack sign-in tokens and the Slack webhook are sealed with ChaCha20-Poly1305 before they are stored. Without the key set, sign-in stays off: a token is never stored in the clear.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="agents">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="agents">Agents and the demo</h2>
+          </div>
+          <div class="copy">
+            <ul class="list">
+              <li><strong>MCP is read only.</strong> Every tool is marked read only and a test checks it. No tool can change a price, a plan or a customer.</li>
+              <li><strong>The public demo is view only.</strong> It runs on a Stripe sandbox with made-up customers. Anything that would write is refused there.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="sdk">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="sdk">What the SDK sends</h2>
+            <p class="small muted">The SDK is in review; this is what its code does.</p>
+          </div>
+          <div class="copy">
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Sent</th><th>Never sent</th></tr></thead>
+                <tbody>
+                  <tr><td>Stripe customer id</td><td>Prompts, messages, input</td></tr>
+                  <tr><td>Model name the provider answered with</td><td>The model's answer</td></tr>
+                  <tr><td>Token counts and a cost</td><td>Text of an error or a response, in logs</td></tr>
+                  <tr><td>Run and span ids</td><td>Your provider API key</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>If pricelab is down, slow or refuses the key, the call goes ahead on the model you asked for.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="keys">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="keys">Keys and workspaces</h2>
+            <p class="small muted">In review.</p>
+          </div>
+          <div class="copy">
+            <ul class="list">
+              <li>Workspace API keys are stored as a prefix and a peppered hash, never the key itself.</li>
+              <li>A key reaches only its own workspace. Ingest and SDK routes take the workspace from the key, not from the request.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="coming">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="coming">Coming, not live yet</h2>
+            <p>The hosted platform layer. Until it ships, do not rely on any of these.</p>
+          </div>
+          <div class="copy">
+            <ul class="facts" aria-label="Coming">
+              <li><span>Postgres with row level security per workspace</span><span class="soon">coming</span></li>
+              <li><span>An audit log of every write, with who and when</span><span class="soon">coming</span></li>
+              <li><span>Envelope encryption: a data key per workspace</span><span class="soon">coming</span></li>
+              <li><span>Roles: admin, finance, developer, viewer</span><span class="soon">coming</span></li>
+              <li><span>A second approver for every price switch</span><span class="soon">coming</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="report">
+        <div class="section-grid">
+          <div class="copy">
+            <h2 id="report">Found a problem?</h2>
+          </div>
+          <div class="copy">
+            <p>Write to <a href="mailto:contact@kelashik.com">contact@kelashik.com</a>. Please do not open a public issue for a security problem.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!-- include:footer -->
+  </body>
+</html>
