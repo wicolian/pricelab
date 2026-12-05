@@ -2,6 +2,28 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## roles, audit log, flags, postgres, export and delete (layer 4, platform)
+
+**Every visitor is owner of their own workspace.** Today a visitor workspace has one person: the browser that pasted the keys or signed in with Stripe. That session is recorded as the workspace's owner in the roles table the first time it is used (an existing workspace gets its row at its first request; nothing to migrate by hand), and it goes through the same role check as an invited member. So nothing a visitor can do today is refused. Two other rules stay as they are: the look-only demo is a viewer for everyone, and the server's own workspace still needs `PRICELAB_INGEST_TOKEN` for writes when that token is set. Api keys get scopes, never roles.
+
+New, all optional. With none of the new variables set, a self-hoster or the demo runs as before, on the same SQLite file:
+
+- **Roles:** owner, admin, finance, developer, viewer, checked on every route from one route table. `GET|POST /api/members`, `DELETE /api/members/{id}` (owner or admin) invite and remove members. A member signs in with `Authorization: Bearer plm_...` (shown once; pricelab keeps only a hash). A role that may not do a thing gets `403 forbidden_role`. An admin cannot invite an owner.
+- **Audit log:** every successful governed write (not cost ingest: too many rows) adds a row that holds the hash of the row before it. Refusals are logged, not audited. `GET /api/audit` (owner, admin, finance) shows the workspace's rows and whether the chain is whole. On Postgres a trigger refuses any update or delete of an audit row, and the app role has no right to change the table.
+- **Feature flags:** `GET /api/flags` (everyone, also the embed) and `PUT /api/flags/{flag}` (owner or admin; `"scope": "global"` needs the owner token). Flags: `embed`, `ledger_check`, `ontology_approve`, `what_if`, `harness_enforce`. All off until someone turns one on, so nothing changes for the demo or a self-hoster.
+- **Rate limits per api key:** ingest 50 a second (bursts of 500), reads 60 a minute. Over the limit: `429 rate_limited` with `Retry-After` in seconds. Change with `PRICELAB_KEY_INGEST_PER_SEC` and `PRICELAB_KEY_READS_PER_MIN`. Browser sessions and the legacy ingest token are not limited.
+- **Export:** `GET /api/workspace/export` (owner, admin, finance) gives one JSON file with this workspace's rows: cost events, records, settings, api keys (no hashes), members (no tokens), flags and the audit log. Sealed secrets are not in it.
+- **Delete:** `POST /api/workspace/delete` (owner) asks for a hard delete after a grace period (`PRICELAB_DELETE_GRACE_SECS`, default 7 days); `DELETE` cancels it; `GET` (owner or admin) shows it. A job every 10 minutes removes the workspace's data, keys, members, flags and its data key. Its audit rows stay, so the delete itself can be proved. The server's own workspace and the demo cannot be deleted (`409`, `403`).
+- **Postgres:** `PRICELAB_DATABASE_URL` puts every store on Postgres, with row level security per workspace. `pricelab migrate` (as the owner, `PRICELAB_MIGRATE_URL`) makes the tables; the server refuses to start on a database that was not migrated and says to run it. `PRICELAB_DATABASE_POOL` sets the pool size (default 10). On Postgres, a pasted-key workspace survives a restart and moves between servers when `PRICELAB_MASTER_KEY` is set (its keys are sealed under a per-workspace data key); without the master key they stay in memory only, as today, and the server logs that at start.
+- **Health and metrics:** `GET /healthz` (`503` when Postgres does not answer) and `GET /metrics` (Prometheus text: response counts by class, refusals, `429`s, purges, workspaces loaded; no workspace data). `PRICELAB_LOG_FORMAT=json` writes one JSON object per log line.
+
+Changed:
+
+- **An api key on a route that does not take keys gets `403 key_not_allowed`.** Before, the key was ignored there and the request ran as the browser's cookie session. Keys work only on the routes listed in the api keys section below.
+- A method a known path does not have answers `405`, as before; a route left out of the role table answers `500` and logs it (a guard for new code, no route is missing today).
+
+Unchanged: the demo, the default workspace rules, the SQLite file layout, every existing answer for a browser session, the ingest token and the MCP token.
+
 ## workspace api keys (layer 3, tenancy)
 
 New, off by default:
