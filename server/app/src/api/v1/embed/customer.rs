@@ -335,7 +335,17 @@ fn approved_change(ws: &Ws, customer: &Customer) -> Result<Option<Value>, V1Erro
     })))
 }
 
-pub(super) async fn get(
+/// Read one customer's usage, billing history and next invoice.
+#[utoipa::path(get, path = "/v1/embed/{workspace}/customers/{customer}", tag = "embed",
+    params(("workspace" = String, Path, description = "Workspace handle returned at issuance"),
+        ("customer" = String, Path, description = "The customer bound to this token"),
+        ("x-pricelab-embed-audience" = String, Header, description = "The exact origin bound to this token")),
+    responses((status = 200, description = "Customer usage and billing view", body = Object),
+        (status = 401, body = super::super::error::ErrorBody), (status = 403, body = super::super::error::ErrorBody),
+        (status = 404, body = super::super::error::ErrorBody), (status = 409, body = super::super::error::ErrorBody),
+        (status = 503, body = super::super::error::ErrorBody)),
+    security(("embed_token" = [])))]
+pub(in crate::api::v1) async fn get(
     State(app): State<App>,
     Extension(access): Extension<Authorized>,
     Path((workspace, customer)): Path<(String, String)>,
@@ -372,9 +382,9 @@ pub(super) async fn get(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Ask {
+pub(in crate::api::v1) struct Ask {
     line_id: String,
     text: String,
 }
@@ -387,7 +397,17 @@ fn question_view(q: &invoice::Question) -> Value {
     })
 }
 
-pub(super) async fn ask(
+/// Ask about a line on the customer's editable Stripe invoice.
+#[utoipa::path(post, path = "/v1/invoices/{id}/questions", tag = "embed", request_body = Ask,
+    params(("id" = String, Path, description = "The customer's draft Stripe invoice"),
+        ("x-pricelab-embed-audience" = String, Header, description = "The exact origin bound to this token")),
+    responses((status = 201, description = "New question receipt", body = Object),
+        (status = 200, description = "Previously recorded question receipt", body = Object),
+        (status = 400, body = super::super::error::ErrorBody), (status = 401, body = super::super::error::ErrorBody),
+        (status = 403, body = super::super::error::ErrorBody), (status = 404, body = super::super::error::ErrorBody),
+        (status = 501, body = super::super::error::ErrorBody)),
+    security(("embed_token" = [])))]
+pub(in crate::api::v1) async fn ask(
     State(app): State<App>,
     Extension(access): Extension<Authorized>,
     Path(id): Path<String>,

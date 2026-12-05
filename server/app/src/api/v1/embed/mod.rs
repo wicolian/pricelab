@@ -2,10 +2,10 @@
 //! never let a token reach the app's session or API-key authorization paths.
 #![forbid(unsafe_code)]
 
-mod customer;
+pub(super) mod customer;
 #[cfg(test)]
 mod tests;
-mod views;
+pub(super) mod views;
 
 use super::{App, Code, Scope, V1Error, Ws, gate, need_flag};
 use crate::keys::{KeyRecord, WorkspaceId, bound, permit};
@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
 use std::{sync::Arc, sync::atomic::Ordering, time::Instant};
+use utoipa::ToSchema;
 
 const PREFIX: &str = "ple_v1_";
 const MAX_TOKEN_BYTES: usize = 4096;
@@ -126,20 +127,33 @@ struct Claims {
 }
 
 #[derive(Clone)]
-struct Authorized {
+pub(super) struct Authorized {
     ws: Arc<Ws>,
     claims: Claims,
     finance: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct IssueIn {
+pub(super) struct IssueIn {
+    /// The exact HTTPS host origin, or an HTTP loopback origin.
     audience: String,
+    /// Omit to issue a workspace-view token.
     customer: Option<String>,
+    /// 1 to 15 minutes. Defaults to 5.
     ttl_minutes: Option<u8>,
     #[serde(default, rename = "question:create")]
     question_create: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct IssuedToken {
+    token: String,
+    /// Unix time in seconds.
+    expires_at: i64,
+    workspace: String,
+    customer: Option<String>,
+    audience: String,
 }
 
 fn invalid_token() -> V1Error {
@@ -322,12 +336,18 @@ pub(in crate::api) async fn boundary(
     response
 }
 
-async fn issue(
+/// Exchange a workspace API key for a short-lived browser token.
+#[utoipa::path(post, path = "/v1/embed/tokens", tag = "embed", request_body = IssueIn,
+    responses((status = 201, body = IssuedToken), (status = 400, body = super::error::ErrorBody),
+        (status = 401, body = super::error::ErrorBody), (status = 403, body = super::error::ErrorBody),
+        (status = 404, body = super::error::ErrorBody), (status = 503, body = super::error::ErrorBody)),
+    security(("api_key" = [])))]
+pub(super) async fn issue(
     State(app): State<App>,
     Extension(signing): Extension<Arc<Signing>>,
     headers: HeaderMap,
     Json(input): Json<IssueIn>,
-) -> Result<(StatusCode, Json<serde_json::Value>), Response> {
+) -> Result<(StatusCode, Json<IssuedToken>), Response> {
     let gate::Credential::ApiKey(key) = gate::classify(&app, &headers) else {
         return Err(V1Error::new(
             StatusCode::UNAUTHORIZED,
@@ -380,13 +400,13 @@ async fn issue(
     .await;
     Ok((
         StatusCode::CREATED,
-        Json(json!({
-            "token": token,
-            "expires_at": claims.expires_at,
-            "workspace": crate::platform::handle(&ws.id),
-            "customer": claims.customer,
-            "audience": claims.audience,
-        })),
+        Json(IssuedToken {
+            token,
+            expires_at: claims.expires_at,
+            workspace: crate::platform::handle(&ws.id),
+            customer: claims.customer,
+            audience: claims.audience,
+        }),
     ))
 }
 

@@ -59,10 +59,12 @@ function link(text: string, url?: string, allowEmail = false) {
 function format(locale?: string) {
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 })
   const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+  const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' })
   return {
     number: (v: number) => number.format(v),
     percent: (v: number) => `${number.format(v)}%`,
     date: (epoch: number) => date.format(epoch * 1000),
+    utcTime: (epoch: number) => `${time.format(epoch * 1000)} UTC`,
     money: (v: number, currency: string) => {
       const formatter = new Intl.NumberFormat(locale, { style: 'currency', currency })
       const digits = ['isk', 'ugx'].includes(currency.toLowerCase())
@@ -217,9 +219,10 @@ function harness(root: HTMLElement, d: ViewData['harness'], f: Format) {
   const actions = { allow: 'Allow requests', downgrade: 'Use a cheaper model', cap: 'Cap requests' }
   root.append(
     node('p', '', d.rule ? actions[d.rule.action] : 'No policy configured'),
-    node('p', 'muted', d.rule?.cheaper_model ?? (d.enforcing ? 'Policy enforcement enabled' : 'Policy enforcement off')),
+    node('p', 'muted', d.enforcing ? 'Policy enforcement enabled' : 'Log only'),
     stats([['Recorded runs', f.number(d.runs)], ['Runs with an outcome', f.number(d.with_outcome)]]),
   )
+  if (d.rule?.cheaper_model) root.append(row('Replacement model', d.rule.cheaper_model))
 }
 
 function questionStatus(question: InvoiceQuestion) {
@@ -304,7 +307,7 @@ function customer(root: HTMLElement, d: CustomerData, f: Format, display: Displa
     const draft = d.invoice
     const kind = draft.id ? 'Draft from Stripe' : 'Estimate from Stripe'
     const finalizes = draft.finalizes_at
-      ? ` · ${draft.id ? 'Expected to finalize' : 'Estimated billing date'} ${f.date(draft.finalizes_at)}` : ''
+      ? ` · ${draft.id ? 'Expected to finalize' : 'Estimated billing date'} ${f.date(draft.finalizes_at)}, ${f.utcTime(draft.finalizes_at)}` : ''
     invoice.append(node('strong', 'number', f.money(draft.total, draft.currency)),
       node('p', 'meta', kind + finalizes))
     for (const line of draft.lines) {

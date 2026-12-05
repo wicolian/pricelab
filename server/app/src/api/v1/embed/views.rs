@@ -8,7 +8,17 @@ use axum::{
 use pricelab_core::levers::Lever;
 use serde_json::{Value, json};
 
-pub(super) async fn admin(
+/// Read one view for an embedded workspace dashboard.
+#[utoipa::path(get, path = "/v1/embed/{workspace}/{view}", tag = "embed",
+    params(("workspace" = String, Path, description = "Workspace handle returned at issuance"),
+        ("view" = String, Path, description = "margin, ledger, ontology, pricing, or harness"),
+        ("x-pricelab-embed-audience" = String, Header, description = "The exact origin bound to this token")),
+    responses((status = 200, description = "Requested workspace view", body = Object),
+        (status = 401, body = super::super::error::ErrorBody), (status = 403, body = super::super::error::ErrorBody),
+        (status = 404, body = super::super::error::ErrorBody), (status = 409, body = super::super::error::ErrorBody),
+        (status = 503, body = super::super::error::ErrorBody)),
+    security(("embed_token" = [])))]
+pub(in crate::api::v1) async fn admin(
     State(app): State<App>,
     Extension(access): Extension<Authorized>,
     Path((workspace, view)): Path<(String, String)>,
