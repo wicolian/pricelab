@@ -1,4 +1,4 @@
-// captures the read-only answers of the public demo's MCP endpoint into data/demo.json.
+// captures the read-only answers of the public demo's MCP endpoint into content/demo.json.
 // the site build reads that file, so every demo number on the site is what the demo answered.
 // it speaks MCP over streamable HTTP: initialize, initialized, tools/list, then tools/call.
 // run: node scripts/capture.mjs [url]   (default: the public demo)
@@ -77,6 +77,6 @@ const out = {
   api_replay: await httpReplay(),
 }
 if (!out.margin_summary.demo_data) throw new Error('the endpoint did not say demo_data: true; refusing to put it on the site')
-await writeFile(new URL('../data/demo.json', import.meta.url), JSON.stringify(out, null, 2) + '\n')
+await writeFile(new URL('../content/demo.json', import.meta.url), JSON.stringify(out, null, 2) + '\n')
 console.log(`captured ${out.tools.length} tools from ${url} at ${out.captured_at}`)
 console.log(`${out.margin_summary.customers_losing_money} of ${out.margin_summary.customers} lose money, leak ${out.margin_summary.alarm.leak_per_month} a month`)

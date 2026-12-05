@@ -3,7 +3,7 @@
 // - <!-- include:name --> pastes partials/name.html (header, footer)
 // - the header link for the current page gets aria-current="page"
 // - <x-shot name="margin" alt="..."> becomes a light and dark <picture> of a real demo screenshot
-// - {{demo.key}} and {{{raw.key}}} are filled from data/demo.json, which scripts/capture.mjs
+// - {{demo.key}} and {{{raw.key}}} are filled from content/demo.json, which scripts/capture.mjs
 //   captured from the live demo's MCP endpoint. a missing key fails the build: no number is typed by hand.
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -18,7 +18,7 @@ const input = Object.fromEntries(
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 function demoData() {
-  const d = JSON.parse(readFileSync(resolve(root, 'data/demo.json'), 'utf8'))
+  const d = JSON.parse(readFileSync(resolve(root, 'content/demo.json'), 'utf8'))
   const m = d.margin_summary
   const worst = d.losing_top.customers[0]
   const plan = (name) => m.by_plan.find((p) => p.plan === name)

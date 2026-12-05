@@ -17,7 +17,7 @@ pnpm preview    # serves dist/
 
 ## the numbers are real
 
-every demo number on the site comes from `data/demo.json`. `scripts/capture.mjs` is a plain MCP client: it calls the
+every demo number on the site comes from `content/demo.json`. `scripts/capture.mjs` is a plain MCP client: it calls the
 live demo's `/mcp/demo` endpoint (initialize, tools/list, tools/call) and `/api/replay`, and writes what came back.
 the build fills `{{tokens}}` in the pages from that file and fails if one is missing.
 
@@ -26,7 +26,8 @@ pnpm capture                          # the public demo
 node scripts/capture.mjs <mcp url>    # any pricelab server
 ```
 
-re-run it when the demo data changes, then commit `data/demo.json`. the build itself makes no network calls.
+re-run it when the demo data changes, then commit `content/demo.json` (not `data/`: the repo ignores every `data/` folder,
+where the server keeps its database). the build itself makes no network calls.
 
 ## screenshots
 
