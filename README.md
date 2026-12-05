@@ -23,14 +23,15 @@ On your own machine, with Node 20 or later and a Stripe sandbox key:
 npx github:wicolian/pricelab            # downloads the server for your OS, opens http://localhost:8080
 ```
 
-It fetches the build for your platform from the matching GitHub release, checks it against `SHA256SUMS`, and keeps its data in `~/.pricelab`. Paste your sandbox key in the app, or put `STRIPE_SECRET_KEY` in a `.env` file in the folder you run it from. `npx github:wicolian/pricelab seed` builds the demo business in your sandbox. Live keys are refused unless the server has a licence (see [Licence](#licence)).
+It fetches the build for your platform from the matching GitHub release, checks it against `SHA256SUMS`, and keeps its data in `~/.pricelab`. Paste your sandbox key in the app, or put `STRIPE_SECRET_KEY` in a `.env` file in the folder you run it from. `npx github:wicolian/pricelab seed` builds the demo business in the local data folder with no Stripe call and prints what the five money levers find in it; `seed --stripe` builds the same business in your sandbox instead. Live keys are refused unless the server has a licence (see [Licence](#licence)).
 
 Or with Docker:
 
 ```
 cp .env.example .env                     # add a Stripe sandbox secret key, and an OpenAI key if you have one
 docker compose up --build                # http://localhost:8080
-docker compose run --rm pricelab seed    # optional: a fictional AI coding assistant, 45 customers, 90 days
+docker compose run --rm pricelab seed    # optional: a fictional AI coding assistant, 45 customers, 90 days, local data only
+docker compose run --rm pricelab seed --stripe   # optional: the same business in your Stripe sandbox, on test clocks
 ```
 
 No keys in a file? Leave `STRIPE_SECRET_KEY` empty and paste your keys in the app with **Connect Stripe**. Each browser gets its own workspace, keys stay in server memory, and pasted live keys are refused: live accounts connect through Continue with Stripe.
@@ -220,7 +221,7 @@ Set `PRICELAB_DEFAULT_READONLY=on` so the server's own workspace is a view-only 
 
 `deploy/` runs the same Docker image on Cloudflare Containers behind a Worker. A push to `main` deploys it (`.github/workflows/deploy.yml`, needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). The demo keys are Actions secrets (`STRIPE_DEMO_KEY`, `OPENAI_DEMO_KEY`, `METRONOME_DEMO_KEY`, `STRIPE_DEMO_WEBHOOK_SECRET`); the workflow passes them to the Worker as secrets and the Worker hands them to the container env. Visitors can connect their own sandbox, at most 100 at a time.
 
-To move the demo to another sandbox: run `pricelab seed` against it, update the `STRIPE_DEMO_KEY` secret, and run the deploy workflow.
+To move the demo to another sandbox: run `pricelab seed --stripe` against it, update the `STRIPE_DEMO_KEY` secret, and run the deploy workflow. Set `PRICELAB_COUNT_METERS=pipwick_agent_run` on the demo server too, so the unbilled usage lever compares the agent runs meter with the records.
 
 ## More
 

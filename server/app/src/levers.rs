@@ -31,6 +31,30 @@ use std::sync::{Arc, LazyLock, Mutex};
 pub const KEY: &str = "levers";
 /// what people marked on findings, kept apart so a new run never loses it
 pub const MARKS: &str = "lever_marks";
+/// the billing facts the local seed wrote for its own snapshot (`pricelab seed`)
+pub const LOCAL_FACTS: &str = "seed_lever_facts";
+
+/// facts kept with the snapshot they belong to. they stand only for that snapshot: a sync
+/// from Stripe saves a new snapshot, and the levers then read Stripe again
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LocalFacts {
+    account_id: String,
+    synced_at: i64,
+    facts: Facts,
+}
+
+/// keeps the facts the local seed knows for the snapshot it saved
+///
+/// # Errors
+/// the database
+pub fn keep_local_facts(db: &Db, snap: &Snapshot, facts: Facts) -> Result<()> {
+    db.put(LOCAL_FACTS, &LocalFacts { account_id: snap.account_id.clone(), synced_at: snap.synced_at, facts })
+}
+
+/// the local seed's facts, when the snapshot is the one the seed saved; else none
+fn local_facts(db: &Db, snap: &Snapshot) -> Result<Option<Facts>> {
+    Ok(db.get::<LocalFacts>(LOCAL_FACTS)?.filter(|l| l.account_id == snap.account_id && l.synced_at == snap.synced_at).map(|l| l.facts))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Stored {
@@ -473,16 +497,41 @@ pub async fn run(ws: &Ws, target_pct: f64) -> Result<Stored, LeversError> {
     let _guard = lock.lock().await;
     let t0 = std::time::Instant::now();
     tracing::info!(target: "pricelab::levers", ws = %ws.id, "levers run start");
-    let contracts = crate::ontology::approved(&ws.db)?.map(|o| o.pricing.contracts).unwrap_or_default();
-    let facts = StripeFacts::new(ws, contracts).facts(&snap).await?;
-    let (from, to) = (snap.windows.first().map_or(0, |w| w.start), snap.windows.last().map_or(0, |w| w.end));
-    let runs = ws.db.runs_between(from, to)?;
-    let settings = Settings::all_on(target_pct, cost_exact(&ws.db, &snap)?);
-    let report = levers::detect(&levers::Inputs { snap: &snap, facts: &facts, runs: &runs, costs: &ws.db, settings: &settings }).map_err(|e| anyhow!("{e}"))?;
-    let stored = Stored { run_at: chrono::Utc::now().timestamp(), synced_at: snap.synced_at, target_bps: settings.target_bps, stripe_calls: facts.calls, report };
-    ws.db.put(KEY, &stored)?;
+    // the local seed's snapshot carries its own facts; any other snapshot reads Stripe
+    let facts = match local_facts(&ws.db, &snap)? {
+        Some(f) => f,
+        None => {
+            let contracts = crate::ontology::approved(&ws.db)?.map(|o| o.pricing.contracts).unwrap_or_default();
+            StripeFacts::new(ws, contracts).facts(&snap).await?
+        }
+    };
+    let stored = detect_and_keep(&ws.db, &snap, &facts, target_pct)?;
     tracing::info!(target: "pricelab::levers", ws = %ws.id, findings = stored.report.findings.len(), stripe_calls = facts.calls, took_ms = t0.elapsed().as_millis(), "levers run done");
     Ok(stored)
+}
+
+fn detect_and_keep(db: &Db, snap: &Snapshot, facts: &Facts, target_pct: f64) -> Result<Stored, LeversError> {
+    let (from, to) = (snap.windows.first().map_or(0, |w| w.start), snap.windows.last().map_or(0, |w| w.end));
+    let runs = db.runs_between(from, to)?;
+    let settings = Settings::all_on(target_pct, cost_exact(db, snap)?);
+    let report = levers::detect(&levers::Inputs { snap, facts, runs: &runs, costs: db, settings: &settings }).map_err(|e| anyhow!("{e}"))?;
+    let stored = Stored { run_at: chrono::Utc::now().timestamp(), synced_at: snap.synced_at, target_bps: settings.target_bps, stripe_calls: facts.calls, report };
+    db.put(KEY, &stored)?;
+    Ok(stored)
+}
+
+/// runs every lever on the local seed's snapshot with the facts the seed kept, with no
+/// Stripe client at all: what `pricelab seed` prints
+///
+/// # Errors
+/// no snapshot, a snapshot the local seed did not write, or the database
+pub fn run_local(db: &Db, target_pct: f64) -> Result<(Stored, found::MoneyFound), LeversError> {
+    let snap: Snapshot = db.get("snapshot")?.ok_or(LeversError::NotChecked)?;
+    let facts = local_facts(db, &snap)?.ok_or_else(|| anyhow!("the snapshot is not the local seed's, so its levers read Stripe"))?;
+    let stored = detect_and_keep(db, &snap, &facts, target_pct)?;
+    let marks: BTreeMap<String, Mark> = db.get(MARKS)?.unwrap_or_default();
+    let money = found::money_found(&stored.report, &marks).map_err(|e| anyhow!("{e}"))?;
+    Ok((stored, money))
 }
 
 /// money found and the levers, from the last run when it read the current snapshot at the
@@ -575,6 +624,55 @@ mod tests {
         let st = Stored { run_at: 1, synced_at: snap.synced_at, target_bps: 6_700, stripe_calls: 0, report };
         db.put(KEY, &st).unwrap();
         st
+    }
+
+    /// a workspace whose Stripe client has no key: any Stripe read fails
+    fn keyless_ws(db: Db) -> Ws {
+        let cfg = crate::config::Config::from_env().unwrap();
+        let st = Stripe::new(String::new(), None).unwrap();
+        Ws {
+            id: "levers-local".into(),
+            cfg: cfg.clone(),
+            billing: Arc::new(crate::sync::stripe_billing(&st.clone().read_only(), &cfg)),
+            usage: None,
+            cost_sources: crate::sources::workspace_sources("levers-local", &cfg),
+            st,
+            db,
+            metronome: None,
+            replay: Default::default(),
+            switch: Default::default(),
+            crash: Default::default(),
+            syncing: Default::default(),
+            seeding: Default::default(),
+            account: Value::Null,
+            visitor: true,
+            last_seen: Default::default(),
+            warm: Default::default(),
+            warm_error: Default::default(),
+            link: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_levers_read_the_local_seed_facts_only_for_the_snapshot_the_seed_saved() {
+        let db = db();
+        crate::seed::local(&db, 1_796_472_000).unwrap();
+        // the run the levers route makes: the seed's own facts, no Stripe read
+        let st = run(&keyless_ws(db.clone()), 67.0).await.unwrap();
+        assert_eq!(st.stripe_calls, 0);
+        assert!(st.report.statuses.iter().all(|s| s.checked == levers::Checked::Found), "{:?}", st.report.statuses);
+        // a sync from Stripe saves a newer snapshot, or one of another account: the seed's
+        // facts do not stand for it, and the levers read Stripe for it
+        let seeded: Snapshot = db.get("snapshot").unwrap().unwrap();
+        let mut newer = seeded.clone();
+        newer.synced_at += 1;
+        let mut other = seeded.clone();
+        other.account_id = "acct_1Real".into();
+        assert!(local_facts(&db, &seeded).unwrap().is_some());
+        assert!(local_facts(&db, &newer).unwrap().is_none());
+        assert!(local_facts(&db, &other).unwrap().is_none());
+        db.put("snapshot", &newer).unwrap();
+        assert!(run_local(&db, 67.0).is_err());
     }
 
     #[test]

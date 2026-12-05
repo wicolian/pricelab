@@ -107,6 +107,12 @@ async fn main() -> Result<()> {
     if cmd == "serve" {
         return serve(cfg, db).await;
     }
+    // the default seed writes the fictional pipwick business to the local database only and
+    // makes no Stripe call. `seed --stripe` builds it in the Stripe sandbox instead
+    let stripe_seed = std::env::args().skip(2).any(|a| a == "--stripe");
+    if cmd == "seed" && !stripe_seed {
+        return local_seed(&db);
+    }
     let key = cfg
         .stripe_key
         .clone()
@@ -175,8 +181,46 @@ async fn main() -> Result<()> {
             println!("mirrored {n} cost events into the metronome cost ledger");
             Ok(())
         }
-        other => anyhow::bail!("unknown command {other}. use: serve | init | licence | setup | seed | sync | mirror | enterprise"),
+        other => anyhow::bail!("unknown command {other}. use: serve | init | licence | setup | seed [--stripe] | sync | mirror | enterprise"),
     }
+}
+
+/// `pricelab seed`: pipwick in the local database, then what the margin check and the five
+/// money levers find in it, read back the way the app reads it
+fn local_seed(db: &db::Db) -> Result<()> {
+    println!("seed: building pipwick, a fictional AI coding assistant, in the local database only (no Stripe calls)");
+    let snap = seed::local(db, chrono::Utc::now().timestamp())?;
+    let a = margin::analyse(&snap, db)?;
+    db.put("analysis", &a)?;
+    println!(
+        "seed: {} customers, {} months of 30 days to {}, ${:.0} billed, ${:.0} ai cost, {}% gross margin, {} losing money",
+        a.totals.customers,
+        snap.windows.len(),
+        chrono::DateTime::from_timestamp(snap.as_of, 0).map(|d| d.format("%-d %b %Y").to_string()).unwrap_or_default(),
+        a.totals.billed_cents as f64 / 100.0,
+        a.totals.cost_cents as f64 / 100.0,
+        a.totals.margin_pct,
+        a.totals.loss_customers
+    );
+    let target = api::target_margin_of(db);
+    let (stored, money) = levers::run_local(db, target).map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("levers: target margin {target}%, {} findings, {} stripe calls", stored.report.findings.len(), stored.stripe_calls);
+    for line in &money.levers {
+        let found: i64 = stored.report.findings.iter().filter(|f| f.lever == line.lever).map(|f| f.found_cents).sum();
+        println!(
+            "levers: {} {:<46} {:?}: {} findings, {} customers, found ${:.2}, counted ${:.2} over the 90 days",
+            line.code,
+            line.name,
+            line.checked,
+            line.findings,
+            line.customers,
+            found as f64 / 100.0,
+            line.trailing_cents.unwrap_or(0) as f64 / 100.0
+        );
+    }
+    println!("levers: money found: {}", money.headline);
+    println!("seed: done. with a Stripe sandbox key set, `pricelab serve` shows this data until the next sync; `pricelab seed --stripe` builds the same business in that sandbox");
+    Ok(())
 }
 
 async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {

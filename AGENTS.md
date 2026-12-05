@@ -10,7 +10,7 @@ always lowercase: pricelab. in code, docs, ui, commits. never "PriceLab" or "Pri
 ```
 cp .env.example .env      # add a stripe sandbox secret key + an llm key
 docker compose up --build # app on http://localhost:8080
-docker compose run --rm pricelab seed   # fake ai coding assistant, 45 customers, 90 days
+docker compose run --rm pricelab seed   # fake ai coding assistant, 45 customers, 90 days, local data only (--stripe: in the sandbox)
 ```
 no docker: `cargo run -- serve` in `server/` and `pnpm dev` in `web/`.
 

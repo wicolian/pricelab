@@ -538,8 +538,13 @@ async fn set_unit_costs(State(app): State<App>, W(ws): W, Json(costs): Json<BTre
 /// the gross margin on ai usage this workspace drafts prices for
 /// the approved pricing ontology's margin target wins over the workspace setting
 pub(crate) fn target_margin(ws: &Ws) -> f64 {
-    crate::ontology::margin_target(&ws.db)
-        .or_else(|| ws.db.get::<f64>("target_margin_pct").ok().flatten())
+    target_margin_of(&ws.db)
+}
+
+/// the workspace's target margin from its database, the same rule as [`target_margin`]
+pub(crate) fn target_margin_of(db: &Db) -> f64 {
+    crate::ontology::margin_target(db)
+        .or_else(|| db.get::<f64>("target_margin_pct").ok().flatten())
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(pricing::MIN_TARGET_MARGIN_PCT, pricing::MAX_TARGET_MARGIN_PCT))
         .unwrap_or(pricing::DEFAULT_TARGET_MARGIN_PCT)

@@ -4,6 +4,13 @@ What a self-hoster or an app calling pricelab sees change, newest first.
 
 ## money levers (levers layer)
 
+Owner decisions 7 and 8 (6 Dec), the demo seed:
+
+- **`pricelab seed` is local by default.** It builds pipwick, the fictional AI coding assistant (45 customers, 90 days), in the local database only: no Stripe call and no Stripe key needed. Then it prints the margin totals and what each of the five money levers finds, read back the way the app reads it. Each lever finds dollars on at least one customer: L1 and L12 on the agent heavy customers, L4+L7 on Glimmerton Systems (its add-on meter misses a tenth of the runs), L5+L11 on Umberfield Studio (coupon past its 30 day term) and Birchwood Dev (120 day trial), L10 on Tamarind Studio (card declined, still using AI).
+- **The Stripe sandbox build is now `pricelab seed --stripe`**, the same business as before, unchanged. The in-app "build the demo business" button still builds it in the connected sandbox.
+- The local seed replaces the workspace's snapshot, analysis, proposals, replay, cost events and AUDR records, as the Stripe seed's wipe does. It keeps the billing facts the levers read (discount terms, the trial, the open invoice, the add-on's invoice lines and daily meter) under a new key `seed_lever_facts`. The levers use them only for the snapshot the seed saved; after any sync the levers read Stripe again. No invoice preview is made up: the coupon past its term is an `estimate` from the list price.
+- `.env.example` scoped to `app=tutorly`, a demo that no longer exists, so a sync of a seeded sandbox found no customers. It is now `app=pipwick`.
+
 New, off by default:
 
 - `GET /api/levers`: money found for the workspace, a line per lever, and every finding with its state. On only when the server runs with `PRICELAB_MONEY_LEVERS=on`. With the switch off the route answers `404` and nothing else changes. Before a margin check it answers `409 Check margin first`. `?refresh=1` runs the levers again; otherwise the last run is reused while it read the current snapshot at the same target.

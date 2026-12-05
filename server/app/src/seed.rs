@@ -16,6 +16,7 @@
 
 use crate::{
     db::{CostEvent, Db},
+    sync::{Customer, Meter, Month, Snapshot, Window},
     metronome::{self, Metronome},
     rng::Rng,
     stripe::{s, Form, Stripe},
@@ -529,6 +530,263 @@ pub async fn run(st: Stripe, db: Db, metronome: Option<Metronome>, say: Progress
     Ok(())
 }
 
+// --- the local seed: the same business, written to the local database only ---
+
+/// the account id of a snapshot the local seed wrote; no Stripe account has it
+pub const LOCAL_ACCOUNT: &str = "acct_pipwick_local_seed";
+/// where `pricelab_term_end` came from, in the discount lever's words
+const LOCAL_TERM_SOURCE: &str = "pricelab_term_end on the seeded customer";
+const COUPON_ID: &str = "pipwick_startup20";
+const COUPON_NAME: &str = "STARTUP20 early stage";
+const COUPON_BPS: i64 = 2_000;
+
+/// the business the local seed builds: what a sync would have read, the ai cost the app
+/// reported, the agent runs as AUDR records, and the billing facts the money levers read
+pub struct Local {
+    pub snapshot: Snapshot,
+    pub costs: Vec<CostEvent>,
+    pub runs: Vec<crate::audr::AudrRec>,
+    pub facts: pricelab_core::levers::Facts,
+}
+
+fn day_label(t: i64) -> String {
+    chrono::DateTime::from_timestamp(t, 0).map(|d| d.format("%b %-d").to_string()).unwrap_or_default()
+}
+
+fn slug(name: &str) -> String {
+    name.to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+/// a plan's month at list price: flat, or per seat on team
+fn list_month(p: &Profile) -> i64 {
+    let unit = PLANS.iter().find(|d| d.key == p.plan).map_or(0, |d| d.cents);
+    if p.plan == "team" { unit * p.seats } else { unit }
+}
+
+/// the invoice the plan sends at each renewal, before usage: the list price less the coupon
+fn renewal(p: &Profile) -> i64 {
+    let list = list_month(p);
+    if p.coupon { list - list * COUPON_BPS / 10_000 } else { list }
+}
+
+/// the same 45 customers, plans, usage, ai cost and lever cases as the stripe seed, built with
+/// no network: the subscriptions start 90 days before `now` (midnight utc) and renew every 30
+/// days, as the stripe seed's test clocks do. what stripe would answer is worked out the way
+/// stripe bills it: an invoice at the start and at each renewal, licensed prices in advance,
+/// the agent runs add-on in arrears, the coupon on every invoice, a $0 invoice for a trial,
+/// a declined card from the renewal after the switch. no invoice preview is made up: the
+/// discount lever prices from the list price, as it does when stripe has no preview
+#[allow(clippy::too_many_lines)]
+pub fn build_local(now: i64) -> Local {
+    use pricelab_core::engine::{Qty, Rate};
+    use pricelab_core::levers::{ledger::SUM_VALUE, Discount, Facts, MeterDay, MeterRule, Overdue, Terms, UsageLine};
+    let as_of = now / DAY * DAY;
+    let start = as_of - 90 * DAY;
+    let windows: Vec<Window> = (0..3)
+        .map(|k| {
+            let from = start + k * MONTH;
+            Window { start: from, end: from + MONTH, label: format!("{} to {}", day_label(from), day_label(from + MONTH - DAY)) }
+        })
+        .collect();
+    let meters: Vec<Meter> = FEATURES
+        .iter()
+        .map(|f| Meter { id: format!("mtr_local_{}", f.event), event_name: f.event.to_string(), display_name: f.name.to_string() })
+        .collect();
+    let mut facts = Facts { terms_read: true, overdue_read: true, lines_read: true, ..Facts::default() };
+    // the agent runs meter adds up a run count per event (what PRICELAB_COUNT_METERS says for a
+    // stripe sum meter); the other meters are compared with nothing, so they keep stripe's sum
+    facts.meters = FEATURES
+        .iter()
+        .map(|f| MeterRule { event_name: f.event.to_string(), formula: if f.event == AGENT_RUN { "sum".into() } else { SUM_VALUE.into() }, rate: None })
+        .collect();
+    let addon_rate = Rate::cents(RUNS_ADDON_CENTS.parse().unwrap_or(0));
+    let (mut customers, mut costs, mut runs) = (vec![], vec![], vec![]);
+
+    for (gi, group) in profiles().chunks(3).enumerate() {
+        let custs: Vec<(String, Profile)> = group.iter().map(|p| (format!("cus_local_{}", slug(&p.name)), p.clone())).collect();
+        // what the meters add up to: per customer, meter and month, and per day for the add-on
+        let mut usage: std::collections::HashMap<(String, &'static str), [f64; 3]> = std::collections::HashMap::new();
+        let mut addon_days: std::collections::BTreeMap<(String, i64), f64> = std::collections::BTreeMap::new();
+        let mut r = Rng::new(7_000 + gi as u64);
+        for month in 0..3usize {
+            let plan = plan_month(&custs, month, start, &mut r);
+            for e in &plan.meter {
+                usage.entry((e.customer.clone(), e.event)).or_insert([0.0; 3])[month] += e.value;
+                if e.event == AGENT_RUN && custs.iter().any(|(id, p)| *id == e.customer && p.runs_addon) && e.value > 0.0 {
+                    *addon_days.entry((e.customer.clone(), e.ts / DAY * DAY)).or_default() += e.value;
+                }
+            }
+            costs.extend(plan.costs);
+            runs.extend(plan.runs);
+        }
+        for (cid, p) in &custs {
+            let s = slug(&p.name);
+            let fails_from = p.fails_payment.then_some(p.fails_from_month + 1);
+            let runs_billed = |k: usize| -> i64 {
+                if !p.runs_addon || k == 0 {
+                    return 0;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                let n = usage.get(&(cid.clone(), AGENT_RUN)).map_or(0.0, |u| u[k - 1]) as i64;
+                n * RUNS_ADDON_CENTS.parse::<i64>().unwrap_or(0)
+            };
+            let invoice = |k: usize| -> i64 { if p.trial_days.is_some() { 0 } else { renewal(p) + runs_billed(k) } };
+            let months: Vec<Month> = (0..3usize)
+                .map(|k| {
+                    // a trial sends one $0 invoice when it starts and none until it ends
+                    if p.trial_days.is_some() && k > 0 {
+                        return Month { usage: FEATURES.iter().map(|f| (f.event.to_string(), usage.get(&(cid.clone(), f.event)).map_or(0.0, |u| u[k]))).collect(), ..Month::default() };
+                    }
+                    let billed = invoice(k);
+                    let failed = fails_from.is_some_and(|f| k >= f);
+                    Month {
+                        billed_cents: billed,
+                        paid_cents: if failed { 0 } else { billed },
+                        failed,
+                        invoices: vec![format!("in_local_{s}_{k}")],
+                        usage: FEATURES.iter().map(|f| (f.event.to_string(), usage.get(&(cid.clone(), f.event)).map_or(0.0, |u| u[k]))).collect(),
+                        ..Month::default()
+                    }
+                })
+                .collect();
+            let status = if p.trial_days.is_some() {
+                "trialing"
+            } else if p.fails_payment {
+                "past_due"
+            } else {
+                "active"
+            };
+            let term_end = p.coupon_term_days.map(|d| start + d * DAY);
+            let mut metadata = std::collections::BTreeMap::new();
+            metadata.insert("app".to_string(), APP.to_string());
+            metadata.insert("plan".to_string(), p.plan.to_string());
+            metadata.insert("active_seats".to_string(), p.seats.to_string());
+            if let Some(t) = term_end.and_then(|t| chrono::DateTime::from_timestamp(t, 0)) {
+                metadata.insert("pricelab_term_end".to_string(), t.format("%Y-%m-%d").to_string());
+            }
+            let quantity = if p.plan == "team" { p.seats } else { 1 };
+            let def = PLANS.iter().find(|d| d.key == p.plan);
+            customers.push(Customer {
+                id: cid.clone(),
+                name: p.name.clone(),
+                email: p.email.clone(),
+                country: p.country.to_string(),
+                plan: p.plan.to_string(),
+                plan_name: def.map_or_else(String::new, |d| d.product.to_string()),
+                price_id: format!("price_local_{}", p.plan),
+                seats: p.seats,
+                quantity,
+                items: if p.runs_addon { 2 } else { 1 },
+                mrr_cents: list_month(p),
+                currency: "usd".into(),
+                subscription_id: Some(format!("sub_local_{s}")),
+                subscription_item_id: Some(format!("si_local_{s}")),
+                sub_status: status.into(),
+                period_end: start + 4 * MONTH,
+                test_clock: None,
+                discount_coupon: p.coupon.then(|| COUPON_ID.to_string()),
+                schedule_id: None,
+                months,
+                metadata,
+            });
+            facts.terms.push(Terms {
+                customer: cid.clone(),
+                subscription: format!("sub_local_{s}"),
+                status: status.into(),
+                trial_start: p.trial_days.map(|_| start),
+                trial_end: p.trial_days.map(|d| start + d * DAY),
+                list_month_cents: list_month(p),
+                discounts: if p.coupon {
+                    vec![Discount {
+                        coupon: COUPON_ID.into(),
+                        name: COUPON_NAME.into(),
+                        percent_off_bps: u32::try_from(COUPON_BPS).ok(),
+                        amount_off_cents: None,
+                        duration: "forever".into(),
+                        start,
+                        end: None,
+                    }]
+                } else {
+                    vec![]
+                },
+                discount_until: term_end,
+                term_source: term_end.map(|_| LOCAL_TERM_SOURCE.to_string()),
+                preview: None,
+                not_monthly: None,
+            });
+            if let Some(f) = fails_from {
+                facts.overdue.push(Overdue {
+                    customer: cid.clone(),
+                    status: "past_due".into(),
+                    invoice: format!("in_local_{s}_{f}"),
+                    due: start + i64::try_from(f).unwrap_or(0) * MONTH,
+                    amount_due_cents: invoice(f),
+                });
+            }
+            if p.runs_addon {
+                // the add-on bills each month's metered runs on the next renewal's invoice
+                for k in 1..=3usize {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let n = usage.get(&(cid.clone(), AGENT_RUN)).map_or(0.0, |u| u[k - 1]) as i64;
+                    let from = start + i64::try_from(k - 1).unwrap_or(0) * MONTH;
+                    facts.usage_lines.push(UsageLine {
+                        customer: cid.clone(),
+                        meter: AGENT_RUN.into(),
+                        invoice: format!("in_local_{s}_{k}"),
+                        period_start: from,
+                        period_end: from + MONTH,
+                        quantity: Qty::units(n),
+                        rate: Some(addon_rate),
+                    });
+                }
+            }
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        facts.meter_days.extend(addon_days.into_iter().map(|((customer, day), v)| MeterDay { customer, meter: AGENT_RUN.into(), day, value: Qty::units(v as i64) }));
+    }
+    customers.sort_by(|a, b| a.name.cmp(&b.name));
+    facts.terms.sort_by(|a, b| a.customer.cmp(&b.customer));
+    Local {
+        snapshot: Snapshot {
+            account_id: LOCAL_ACCOUNT.into(),
+            account_name: format!("{APP} (fictional demo, local seed)"),
+            as_of,
+            windows,
+            meters,
+            customers,
+            synced_at: now,
+            stripe_calls: 0,
+            took_ms: 0,
+        },
+        costs,
+        runs,
+        facts,
+    }
+}
+
+/// the default seed: builds pipwick into the local database and nothing else. it makes no
+/// Stripe call. it removes the last seed's local data first, then saves the snapshot with
+/// its ai cost the way a sync does, and the facts the money levers read for this snapshot
+///
+/// # Errors
+/// the database
+pub fn local(db: &Db, now: i64) -> Result<Snapshot> {
+    let l = build_local(now);
+    db.clear_costs()?;
+    for k in ["snapshot", "analysis", "proposals", "replay", "switch_run", "alarms", crate::levers::KEY, crate::levers::LOCAL_FACTS] {
+        db.del(k)?;
+    }
+    db.insert_costs(&l.costs)?;
+    if let Err(e) = db.ingest_audr(&l.runs)? {
+        return Err(anyhow!("AUDR records refused: {e}"));
+    }
+    let mut snap = l.snapshot;
+    crate::sync::attach_costs(&mut snap.customers, &snap.windows, db)?;
+    db.put("snapshot", &snap)?;
+    crate::levers::keep_local_facts(db, &snap, l.facts)?;
+    Ok(snap)
+}
+
 /// what every group adds to: ai cost events, and agent runs as AUDR records
 type Collected = (Arc<tokio::sync::Mutex<Vec<CostEvent>>>, Arc<tokio::sync::Mutex<Vec<crate::audr::AudrRec>>>);
 
@@ -627,35 +885,64 @@ async fn seed_group(
             advance(st, &clock, target).await?;
         }
         // usage for the month that just passed, in 6 slots of 5 days
-        let mut costs = vec![];
-        for (cid, p) in &custs {
-            let units = monthly_units(p, month, &mut r);
-            let weights: Vec<f64> = (0..6).map(|_| r.range(0.7, 1.3)).collect();
-            let wsum: f64 = weights.iter().sum();
-            for slot in 0..6usize {
-                let ts = start + month as i64 * MONTH + slot as i64 * 5 * DAY + 12 * 3600 + r.int(0, 3600 * 8);
-                let share = weights[slot] / wsum;
-                let mut slot_units = [0.0; 4];
-                for fi in 0..4 {
-                    slot_units[fi] = (units[fi] * share).round();
-                    let ident = format!("{cid}-{}-{month}-{slot}", FEATURES[fi].event);
-                    // the add-on customer's app drops a tenth of its agent run meter events
-                    let sent = if p.runs_addon && FEATURES[fi].event == AGENT_RUN { (slot_units[fi] * 0.9).floor() } else { slot_units[fi] };
-                    meter_event(st, FEATURES[fi].event, cid, sent, ts, &ident).await?;
-                }
-                if p.audr_runs {
-                    let ai = FEATURES.iter().position(|f| f.event == AGENT_RUN).unwrap_or(2);
-                    let runs = slot_units[ai];
-                    slot_units[ai] = 0.0;
-                    all_runs.lock().await.extend(agent_runs_as_audr(cid, runs, ts, &format!("{month}-{slot}"), &mut r));
-                }
-                costs.extend(cost_events_for(cid, &slot_units, ts, slot, &mut r));
-            }
+        let plan = plan_month(&custs, month, start, &mut r);
+        for e in &plan.meter {
+            meter_event(st, e.event, &e.customer, e.value, e.ts, &e.ident).await?;
         }
+        all_runs.lock().await.extend(plan.runs);
+        let costs = plan.costs;
         all_costs.lock().await.extend(costs);
         say(format!("Seed: clock {:02} month {} done", gi + 1, month + 1));
     }
     Ok(())
+}
+
+/// one meter event the seed reports to a billing meter
+pub struct MeterEvt {
+    pub event: &'static str,
+    pub customer: String,
+    pub value: f64,
+    pub ts: i64,
+    pub ident: String,
+}
+
+/// one month of usage for a group of customers: the meter events, the ai cost events and the
+/// agent runs as AUDR records. the stripe seed sends the meter events; the local seed adds them
+/// up into the snapshot. both walk the random numbers in the same order, so both give the same
+/// business
+pub struct MonthPlan {
+    pub meter: Vec<MeterEvt>,
+    pub costs: Vec<CostEvent>,
+    pub runs: Vec<crate::audr::AudrRec>,
+}
+
+pub fn plan_month(custs: &[(String, Profile)], month: usize, start: i64, r: &mut Rng) -> MonthPlan {
+    let mut plan = MonthPlan { meter: vec![], costs: vec![], runs: vec![] };
+    for (cid, p) in custs {
+        let units = monthly_units(p, month, r);
+        let weights: Vec<f64> = (0..6).map(|_| r.range(0.7, 1.3)).collect();
+        let wsum: f64 = weights.iter().sum();
+        for slot in 0..6usize {
+            let ts = start + month as i64 * MONTH + slot as i64 * 5 * DAY + 12 * 3600 + r.int(0, 3600 * 8);
+            let share = weights[slot] / wsum;
+            let mut slot_units = [0.0; 4];
+            for fi in 0..4 {
+                slot_units[fi] = (units[fi] * share).round();
+                let ident = format!("{cid}-{}-{month}-{slot}", FEATURES[fi].event);
+                // the add-on customer's app drops a tenth of its agent run meter events
+                let sent = if p.runs_addon && FEATURES[fi].event == AGENT_RUN { (slot_units[fi] * 0.9).floor() } else { slot_units[fi] };
+                plan.meter.push(MeterEvt { event: FEATURES[fi].event, customer: cid.clone(), value: sent, ts, ident });
+            }
+            if p.audr_runs {
+                let ai = FEATURES.iter().position(|f| f.event == AGENT_RUN).unwrap_or(2);
+                let runs = slot_units[ai];
+                slot_units[ai] = 0.0;
+                plan.runs.extend(agent_runs_as_audr(cid, runs, ts, &format!("{month}-{slot}"), r));
+            }
+            plan.costs.extend(cost_events_for(cid, &slot_units, ts, slot, r));
+        }
+    }
+    plan
 }
 
 pub async fn mirror_to_metronome(m: &Metronome, costs: &[CostEvent], now: i64) -> Result<usize> {
@@ -703,5 +990,45 @@ mod tests {
         // 60% of 50 on the first model, 40% on the second
         assert_eq!(by_model, vec![("claude-opus-5-5", 30), ("gpt-6.2-astra", 20)]);
         assert!(rows.iter().all(|r| r.feature == AGENT_RUN && r.cost_micros > 0));
+    }
+
+    /// 5 Dec 2026, 12:00 utc: the seed's three months run 6 Sep to 4 Dec
+    const NOW: i64 = 1_796_472_000;
+
+    #[test]
+    fn the_local_seed_finds_dollars_on_all_five_levers_with_no_stripe_call() {
+        use pricelab_core::levers::{Checked, Lever};
+        let db = Db::open(":memory:").unwrap();
+        let snap = local(&db, NOW).unwrap();
+        assert_eq!((snap.account_id.as_str(), snap.customers.len(), snap.stripe_calls), (LOCAL_ACCOUNT, 45, 0));
+        let (stored, money) = crate::levers::run_local(&db, 67.0).unwrap();
+        assert_eq!(stored.stripe_calls, 0);
+        for lever in Lever::ALL {
+            let line = money.levers.iter().find(|l| l.lever == lever).unwrap();
+            assert_eq!(line.checked, Checked::Found, "{lever:?}: {}", line.reason);
+            assert!(line.trailing_cents.unwrap_or(0) > 0, "{lever:?} counts no dollars");
+        }
+        // one customer's found cents by month, oldest first
+        let found = |lever: Lever, name: &str| -> Vec<(usize, i64)> {
+            let mut v: Vec<(usize, i64)> = stored.report.findings.iter().filter(|f| f.lever == lever && f.customer_name == name).map(|f| (f.month, f.found_cents)).collect();
+            v.sort_unstable();
+            v
+        };
+        // a 120 day trial on Pro ($20 a month): the second and third months are past a 30 day trial
+        assert_eq!(found(Lever::Discounts, "Birchwood Dev"), vec![(1, 2_000), (2, 2_000)]);
+        // 20% off Pro, agreed for the first 30 days only: $4 in each month after
+        assert_eq!(found(Lever::Discounts, "Umberfield Studio"), vec![(1, 400), (2, 400)]);
+        // the add-on meter drops a tenth of the agent runs: 44, 56 and 53 recorded, 38, 48 and 46
+        // metered and invoiced, the gap at $0.40 a run
+        assert_eq!(found(Lever::Unbilled, "Glimmerton Systems"), vec![(0, 240), (1, 320), (2, 280)]);
+        // the card fails from the third invoice (due at the start of the last month): the AI
+        // used in that month is after the due date
+        assert_eq!(found(Lever::Unpaid, "Tamarind Studio"), vec![(2, 739)]);
+        // the seven agent heavy customers lose money and run part of their agent runs on the
+        // dearer of two models
+        let mut cheaper: Vec<&str> = stored.report.findings.iter().filter(|f| f.lever == Lever::ModelSavings).map(|f| f.customer_name.as_str()).collect();
+        cheaper.sort_unstable();
+        cheaper.dedup();
+        assert_eq!(cheaper, ["Bluefin Studio", "Fernhill Software", "Mosswood Cloud", "Pebble Labs", "Uplander Logistics", "Yarrow Labs", "Yewbridge Logistics"]);
     }
 }
