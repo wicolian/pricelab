@@ -609,6 +609,7 @@ pub fn table() -> gate::Routes {
         .post("/api/sync", sync_now, Roles(EDITORS))
         .get("/api/analysis", analysis, Scoped(EVERYONE))
         .get("/api/levers", levers_get, Roles(EVERYONE))
+        .get("/api/ledger", ledger::get, Scoped(EVERYONE))
         .get("/api/proposals", get_proposals, Roles(EVERYONE))
         .post("/api/proposals", make_proposals, Roles(EDITORS))
         .post("/api/proposals/stream", stream_proposals, Roles(EDITORS))
@@ -3948,6 +3949,7 @@ async fn demo_page(Path(slug): Path<String>) -> Response {
 mod gate;
 mod platform_routes;
 pub mod workspace_routes;
+mod ledger;
 mod roles;
 pub mod v1;
 
