@@ -469,15 +469,17 @@ kbd {
   color: var(--ink-3);
 }
 
+/* a little room each side, so the ring sits on the value and clears the colon and the comma */
 .pen {
   position: relative;
+  padding-inline: 3px;
   color: var(--red);
 }
 
 /* the red pen ring is drawn once, by main.js, around the margin of the worst customer */
 .pen-ring {
   position: absolute;
-  inset: -8px -14px -7px -12px;
+  inset: -6px -1px -5px -1px;
   overflow: visible;
   pointer-events: none;
 }
