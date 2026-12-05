@@ -80,12 +80,87 @@ pub(crate) fn div_round(n: i128, d: i128, r: Rounding) -> i128 {
     }
 }
 
-/// an exact amount rounded to cents
+/// an exact amount rounded to cents (the bill always goes through [`to_cents_kept`])
 ///
 /// # Errors
 /// [`Error::Overflow`] when the amount does not fit in an `i64` of cents
+#[cfg(test)]
 pub(crate) fn to_cents(exact: i128, r: Rounding) -> Result<Cents, Error> {
-    i64::try_from(div_round(exact, EXACT, r)).map_err(|_| Error::Overflow)
+    to_cents_kept(exact, Keep::ALL, r)
+}
+
+/// what is left of an amount after discounts: `num / den`, exact. discounts multiply, and the
+/// factor is applied to the exact line amount, so a line is still rounded once
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Keep {
+    num: i128,
+    den: i128,
+}
+
+impl Keep {
+    /// no discount
+    pub(crate) const ALL: Keep = Keep { num: 1, den: 1 };
+
+    /// this factor with `bps` basis points more off (1000 = 10%)
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when too many discounts stack up to keep the factor exact
+    pub(crate) fn less_bps(self, bps: u32) -> Result<Keep, Error> {
+        let kept = 10_000_i128 - i128::from(bps.min(10_000));
+        let num = self.num.checked_mul(kept).ok_or(Error::Overflow)?;
+        let den = self.den.checked_mul(10_000).ok_or(Error::Overflow)?;
+        let g = gcd(num, den);
+        Ok(Keep {
+            num: num / g,
+            den: den / g,
+        })
+    }
+}
+
+fn gcd(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.abs().max(1)
+}
+
+/// `a + b`, or [`Error::Overflow`]
+pub(crate) fn add<T: num::Checked>(a: T, b: T) -> Result<T, Error> {
+    a.checked(b).ok_or(Error::Overflow)
+}
+
+/// the sum of `items`, or [`Error::Overflow`]
+pub(crate) fn sum<T: num::Checked + Default>(
+    items: impl IntoIterator<Item = T>,
+) -> Result<T, Error> {
+    items.into_iter().try_fold(T::default(), add)
+}
+
+pub(crate) mod num {
+    /// a whole number type with a checked add
+    pub trait Checked: Copy {
+        fn checked(self, other: Self) -> Option<Self>;
+    }
+    impl Checked for i64 {
+        fn checked(self, other: i64) -> Option<i64> {
+            self.checked_add(other)
+        }
+    }
+    impl Checked for i128 {
+        fn checked(self, other: i128) -> Option<i128> {
+            self.checked_add(other)
+        }
+    }
+}
+
+/// an exact amount less a discount factor, rounded to cents once
+///
+/// # Errors
+/// [`Error::Overflow`] when the amount does not fit
+pub(crate) fn to_cents_kept(exact: i128, keep: Keep, r: Rounding) -> Result<Cents, Error> {
+    let n = exact.checked_mul(keep.num).ok_or(Error::Overflow)?;
+    let d = EXACT.checked_mul(keep.den).ok_or(Error::Overflow)?;
+    i64::try_from(div_round(n, d, r)).map_err(|_| Error::Overflow)
 }
 
 /// a price per unit, in millionths of a cent. written and read as dollars: `"0.81"`
@@ -97,10 +172,22 @@ pub struct Rate(pub i64);
 pub struct Qty(pub i64);
 
 impl Rate {
-    /// a rate of whole cents per unit
+    /// a rate of whole cents per unit, for a number written in code. for a number that comes
+    /// from input use [`Rate::try_cents`]
+    ///
+    /// # Panics
+    /// past about $92 billion a unit, which no written price reaches
     #[must_use]
     pub const fn cents(c: i64) -> Rate {
         Rate(c * MICRO)
+    }
+
+    /// a rate of whole cents per unit
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when the rate does not fit
+    pub fn try_cents(c: i64) -> Result<Rate, Error> {
+        c.checked_mul(MICRO).map(Rate).ok_or(Error::Overflow)
     }
 
     /// a rate from a dollar figure such as `"0.81"` (up to 8 decimals)
@@ -127,10 +214,22 @@ impl Rate {
 }
 
 impl Qty {
-    /// a quantity of whole units
+    /// a quantity of whole units, for a number written in code. for a number that comes from
+    /// input use [`Qty::try_units`]
+    ///
+    /// # Panics
+    /// past about 9.2 trillion units, which no written quantity reaches
     #[must_use]
     pub const fn units(n: i64) -> Qty {
         Qty(n * MICRO)
+    }
+
+    /// a quantity of whole units
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when the quantity does not fit
+    pub fn try_units(n: i64) -> Result<Qty, Error> {
+        n.checked_mul(MICRO).map(Qty).ok_or(Error::Overflow)
     }
 
     /// a quantity from text such as `"500.823"` (up to 6 decimals)
@@ -159,15 +258,29 @@ pub(crate) fn exact_cents(c: Cents) -> i128 {
 
 /// a fraction of an exact amount, rounded to the cent: `amount * num / den`
 pub(crate) fn share(exact_amount: i128, num: i64, den: i64, r: Rounding) -> Result<Cents, Error> {
+    share_kept(exact_amount, num, den, Keep::ALL, r)
+}
+
+/// a fraction of an exact amount less a discount factor, rounded to the cent once
+pub(crate) fn share_kept(
+    exact_amount: i128,
+    num: i64,
+    den: i64,
+    keep: Keep,
+    r: Rounding,
+) -> Result<Cents, Error> {
     if den <= 0 {
         return Err(Error::Invalid("a period with no days".into()));
     }
-    i64::try_from(div_round(
-        exact_amount * i128::from(num),
-        EXACT * i128::from(den),
-        r,
-    ))
-    .map_err(|_| Error::Overflow)
+    let n = exact_amount
+        .checked_mul(i128::from(num))
+        .and_then(|x| x.checked_mul(keep.num))
+        .ok_or(Error::Overflow)?;
+    let d = EXACT
+        .checked_mul(i128::from(den))
+        .and_then(|x| x.checked_mul(keep.den))
+        .ok_or(Error::Overflow)?;
+    i64::try_from(div_round(n, d, r)).map_err(|_| Error::Overflow)
 }
 
 fn parse_fixed(s: &str, scale: u32) -> Result<i64, Error> {

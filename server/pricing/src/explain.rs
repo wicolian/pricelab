@@ -106,7 +106,7 @@ pub fn unit_words(u: &UnitDef) -> String {
             format!(
                 "1 {} = {} {}{about}, {agg}, {round}.",
                 u.name,
-                fmt_qty(Qty::units(*per)),
+                Qty::try_units(*per).map_or_else(|_| per.to_string(), fmt_qty),
                 meter_words(meter)
             )
         }

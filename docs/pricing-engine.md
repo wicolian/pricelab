@@ -14,7 +14,7 @@ A contract is built from four layers. Each layer is a plain serde type, so a con
 |---|---|---|
 | `meter` | one raw event | 1 api call, 1 task |
 | `derived` | `per` raw events of a meter | 1 unit = 15,000 api requests |
-| `seats` | the seat count on a day (`over_time: last` or `max`) | 12 seats |
+| `seats` | the seat count on a day (`over_time: last` or `max`). A count carries forward: a month or a split with no new record bills the last count before it | 12 seats |
 | `active_tenants` | the number of tenants with any usage of a meter in the period | 30 end tenants |
 | `credits` | a weighted sum of several meters | 1 chat = 1 credit, 1 agent run = 25 |
 
@@ -83,6 +83,8 @@ A charge puts a unit and a shape together. It can also have:
 - **Rates** are integer millionths of a cent. In JSON they are dollar strings with up to 8 decimals, for example `"0.81"` or `"0.000054"`.
 - **Quantities** are integer millionths of a unit. In JSON they are strings, for example `"500.823"`. JSON numbers are also read.
 - **Exact amounts:** a line's amount is first worked out with no loss (an i128 at a trillionth of a cent). It is then rounded **once per invoice line** with the contract's `rounding`: `half_up` (the default, half away from zero), `half_even`, `up` or `down`.
+- **Discounts** come off the exact line amount, not the rate. 15% off $0.15 per 1M tokens on 1,000,000,000 tokens is $127.50. A rounded discounted rate shows only in the words.
+- **Bad input is an error, never a panic or a wrong bill:** negative rates, amounts, caps and usage are refused (`Error::Invalid`). A sum or a quantity too large for 64 bits is `Error::Overflow`. Nothing is cut to the largest number.
 
 ## how a contract is billed
 
@@ -98,7 +100,7 @@ A charge puts a unit and a shape together. It can also have:
    - Tiers count every unit billed in the whole period, across its splits.
 5. **Caps** add a negative line. A **minimum** adds a top-up line when the period's spend is under it.
 6. **Commit true-up:** at a contract-year end, the shortfall is billed. When the term ends mid-year, the commit is prorated by days.
-7. **Fixed fees in advance:** the invoice on a period's first day has that period's fixed fees and the previous period's usage. The last usage is billed when the term ends.
+7. **Fixed fees in advance:** the invoice on a period's first day has that period's fixed fees and the previous period's usage. The last period's usage is billed on the day that period ends, also when the contract runs on past `to`. If it bills nothing, there is no invoice for it yet.
 
 `price_window(plan, usage, from, to, rounding)` prices one window with no proration. Replay and what-if use it.
 

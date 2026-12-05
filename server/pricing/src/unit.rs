@@ -7,7 +7,8 @@
 //! - active tenants: how many of an account's tenants used a meter in the period.
 //! - credits: a weighted sum of several meters (credits burned per event of each).
 
-use crate::money::{MICRO, Qty, Rounding, div_round};
+use crate::error::Error;
+use crate::money::{MICRO, Qty, Rounding, add, div_round, sum};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -151,7 +152,12 @@ impl Ledger<'_> {
             .collect()
     }
 
-    /// raw events of one meter in `[from, to)`. max and last are taken per tenant, then added
+    /// raw events of one meter in `[from, to)`. max and last are taken per tenant, then added.
+    /// with `carry` (seat counts), each tenant starts from its count as of `from`, so a count
+    /// that did not change in the range still counts
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when the events do not add up in an `i64`
     pub fn raw(
         &self,
         meter: &str,
@@ -159,49 +165,75 @@ impl Ledger<'_> {
         from: NaiveDate,
         to: NaiveDate,
         over: OverTime,
-    ) -> i64 {
-        match over {
-            OverTime::Sum => self
-                .records(meter, tenant, from, to)
-                .map(|u| u.quantity)
-                .sum(),
-            OverTime::Max | OverTime::Last => {
-                let mut per: BTreeMap<&str, (NaiveDate, i64)> = BTreeMap::new();
-                for u in self.records(meter, tenant, from, to) {
-                    let e = per.entry(u.tenant.as_str()).or_insert((u.day, u.quantity));
-                    match over {
-                        OverTime::Max => e.1 = e.1.max(u.quantity),
-                        _ if u.day >= e.0 => *e = (u.day, u.quantity),
-                        _ => {}
-                    }
-                }
-                per.values().map(|v| v.1).sum()
+        carry: bool,
+    ) -> Result<i64, Error> {
+        if over == OverTime::Sum {
+            return sum(self.records(meter, tenant, from, to).map(|u| u.quantity));
+        }
+        let mut per: BTreeMap<&str, (NaiveDate, i64)> = if carry {
+            self.latest(meter, tenant, from)
+        } else {
+            BTreeMap::new()
+        };
+        for u in self.records(meter, tenant, from, to) {
+            let e = per.entry(u.tenant.as_str()).or_insert((u.day, u.quantity));
+            match over {
+                OverTime::Max => e.1 = e.1.max(u.quantity),
+                _ if u.day >= e.0 => *e = (u.day, u.quantity),
+                _ => {}
             }
         }
+        sum(per.values().map(|v| v.1))
     }
 
-    /// the last record of `meter` on or before `day`, per tenant, added: a seat count "as of" a day
-    pub fn at(&self, meter: &str, day: NaiveDate) -> i64 {
+    /// per tenant, the last record of `meter` on or before `day`
+    fn latest<'s>(
+        &'s self,
+        meter: &str,
+        tenant: Option<&str>,
+        day: NaiveDate,
+    ) -> BTreeMap<&'s str, (NaiveDate, i64)> {
         let mut per: BTreeMap<&str, (NaiveDate, i64)> = BTreeMap::new();
         for u in self
             .usage
             .iter()
-            .filter(|u| u.meter == meter && u.day <= day)
+            .filter(|u| u.meter == meter && u.day <= day && tenant.is_none_or(|t| u.tenant == t))
         {
             let e = per.entry(u.tenant.as_str()).or_insert((u.day, u.quantity));
             if u.day >= e.0 {
                 *e = (u.day, u.quantity);
             }
         }
-        per.values().map(|v| v.1).sum()
+        per
     }
 
-    /// the quantity of `unit` in `[from, to)`, for one tenant or the whole account
-    pub fn qty(&self, unit: &UnitDef, tenant: Option<&str>, from: NaiveDate, to: NaiveDate) -> Qty {
+    /// the last record of `meter` on or before `day`, per tenant, added: a seat count "as of" a day
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when the counts do not add up in an `i64`
+    pub fn at(&self, meter: &str, day: NaiveDate) -> Result<i64, Error> {
+        sum(self.latest(meter, None, day).values().map(|v| v.1))
+    }
+
+    /// the quantity of `unit` in `[from, to)`, for one tenant or the whole account. a seat
+    /// count is carried in from before `from` when no new count is recorded in the range
+    ///
+    /// # Errors
+    /// [`Error::Overflow`] when the quantity does not fit in a [`Qty`]
+    pub fn qty(
+        &self,
+        unit: &UnitDef,
+        tenant: Option<&str>,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Qty, Error> {
         let micro = |raw: i64| i128::from(raw) * i128::from(MICRO);
         let v: i128 = match &unit.source {
-            Source::Meter { meter } | Source::Seats { meter } => {
-                micro(self.raw(meter, tenant, from, to, unit.over_time))
+            Source::Meter { meter } => {
+                micro(self.raw(meter, tenant, from, to, unit.over_time, false)?)
+            }
+            Source::Seats { meter } => {
+                micro(self.raw(meter, tenant, from, to, unit.over_time, true)?)
             }
             Source::Derived {
                 meter,
@@ -210,20 +242,16 @@ impl Ledger<'_> {
                 tenants,
                 decimals,
             } => match (tenants, tenant) {
-                (TenantAggregation::PerTenant, None) => self
-                    .tenants(&[meter.as_str()], from, to)
-                    .iter()
-                    .map(|t| {
-                        derive(
-                            self.raw(meter, Some(t), from, to, unit.over_time),
-                            *per,
-                            *rounding,
-                            *decimals,
-                        )
-                    })
-                    .sum(),
+                (TenantAggregation::PerTenant, None) => {
+                    let mut total = 0_i128;
+                    for t in self.tenants(&[meter.as_str()], from, to) {
+                        let raw = self.raw(meter, Some(&t), from, to, unit.over_time, false)?;
+                        total = add(total, derive(raw, *per, *rounding, *decimals))?;
+                    }
+                    total
+                }
                 _ => derive(
-                    self.raw(meter, tenant, from, to, unit.over_time),
+                    self.raw(meter, tenant, from, to, unit.over_time, false)?,
                     *per,
                     *rounding,
                     *decimals,
@@ -234,17 +262,21 @@ impl Ledger<'_> {
                 if let Some(t) = tenant {
                     active.retain(|x| x == t);
                 }
-                micro(i64::try_from(active.len()).unwrap_or(i64::MAX))
+                micro(i64::try_from(active.len()).map_err(|_| Error::Overflow)?)
             }
-            Source::Credits { burn } => burn
-                .iter()
-                .map(|(m, per_event)| {
-                    i128::from(self.raw(m, tenant, from, to, unit.over_time))
-                        * i128::from(per_event.0)
-                })
-                .sum(),
+            Source::Credits { burn } => {
+                let mut total = 0_i128;
+                for (m, per_event) in burn {
+                    let raw = self.raw(m, tenant, from, to, unit.over_time, false)?;
+                    let burned = i128::from(raw)
+                        .checked_mul(i128::from(per_event.0))
+                        .ok_or(Error::Overflow)?;
+                    total = add(total, burned)?;
+                }
+                total
+            }
         };
-        Qty(i64::try_from(v).unwrap_or(i64::MAX))
+        i64::try_from(v).map(Qty).map_err(|_| Error::Overflow)
     }
 }
 
@@ -301,7 +333,7 @@ mod tests {
     fn rounding_per_tenant_counts_each_started_unit_once_per_tenant() {
         let usage = [rec(3, "a", 7_500), rec(4, "b", 7_500)];
         let l = Ledger { usage: &usage };
-        let q = |r, t| l.qty(&unit(r, t), None, day(1), day(30));
+        let q = |r, t| l.qty(&unit(r, t), None, day(1), day(30)).unwrap();
         assert_eq!(
             q(UnitRounding::Up, TenantAggregation::RollUp),
             Qty::units(1)
