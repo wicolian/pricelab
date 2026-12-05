@@ -1,14 +1,15 @@
 //! workspace api keys on postgres: the same answers as the SQLite table in keys.rs.
-//! a key row lives under its workspace's tenant id (row level security); finding a
-//! key by its hash goes through `pricelab.api_key_routes` first.
+//! a key row lives under its workspace's tenant id (row level security). a bearer is found
+//! through `pricelab.api_key_routes` by its public prefix; every candidate hash is checked
+//! with a constant-time HMAC compare, as in keys.rs.
 
 use crate::db_pg::block;
-use crate::keys::{Environment, KeyRecord, OrgId, WorkspaceId, parse_scopes};
+use crate::keys::{Environment, KeyRecord, OrgId, WorkspaceId, key_matches, parse_scopes, shown_prefix};
 use crate::platform::pg::{Pg, TenantId};
 use anyhow::Result;
 use sqlx::Row;
 
-const COLS: &str = "id, org_id, tenant_id, name, prefix, environment, scopes, created_at, last_used_at, revoked_at";
+const COLS: &str = "id, org_id, tenant_id, name, prefix, environment, scopes, created_at, last_used_at, revoked_at, account, minted_open";
 
 fn record(r: &sqlx::postgres::PgRow) -> Result<Option<KeyRecord>> {
     let env: String = r.try_get(5)?;
@@ -27,9 +28,8 @@ fn record(r: &sqlx::postgres::PgRow) -> Result<Option<KeyRecord>> {
         created_at: r.try_get(7)?,
         last_used_at: r.try_get(8)?,
         revoked_at: r.try_get(9)?,
-        // bound to no account until the 0003 columns: such a key is refused (fail closed)
-        account: String::new(),
-        minted_open: false,
+        account: r.try_get(10)?,
+        minted_open: r.try_get(11)?,
     }))
 }
 
@@ -46,10 +46,10 @@ pub fn insert(pg: &Pg, rec: &KeyRecord, hash: &str, scopes: &str) -> Result<()> 
     block(async {
         let t = rec.workspace.as_str();
         let mut tx = pg.tenant(&TenantId::new(t)?).await?;
-        sqlx::query("insert into pricelab.api_key_routes(hash, tenant_id) values ($1, $2)").bind(hash).bind(t).execute(&mut *tx).await?;
+        sqlx::query("insert into pricelab.api_key_routes(hash, tenant_id, prefix) values ($1, $2, $3)").bind(hash).bind(t).bind(&rec.prefix).execute(&mut *tx).await?;
         sqlx::query(
-            "insert into pricelab.api_keys(tenant_id, id, org_id, name, prefix, hash, environment, scopes, created_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            "insert into pricelab.api_keys(tenant_id, id, org_id, name, prefix, hash, environment, scopes, created_at, account, minted_open)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(t)
         .bind(&rec.id)
@@ -60,6 +60,8 @@ pub fn insert(pg: &Pg, rec: &KeyRecord, hash: &str, scopes: &str) -> Result<()> 
         .bind(rec.environment.as_str())
         .bind(scopes)
         .bind(rec.created_at)
+        .bind(&rec.account)
+        .bind(rec.minted_open)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -67,15 +69,26 @@ pub fn insert(pg: &Pg, rec: &KeyRecord, hash: &str, scopes: &str) -> Result<()> 
     })
 }
 
+/// the stored key this bearer is: the routes with its public prefix, each hash checked with a
+/// constant-time compare (all of them, so the time taken does not say which matched), then the
+/// row read inside its own tenant
 pub fn find(pg: &Pg, pepper: &[u8], key: &str) -> Result<Option<KeyRecord>> {
-    let hash = &crate::keys::key_hash(pepper, key);
     block(async {
-        let tenant: Option<String> = sqlx::query_scalar("select tenant_id from pricelab.api_key_routes where hash = $1").bind(hash).fetch_optional(pg.pool()).await?;
-        let Some(tenant) = tenant else { return Ok(None) };
+        let routes: Vec<(String, String)> = sqlx::query_as("select hash, tenant_id from pricelab.api_key_routes where prefix = $1")
+            .bind(shown_prefix(key))
+            .fetch_all(pg.pool())
+            .await?;
+        let mut hit = None;
+        for (hash, tenant) in routes {
+            if key_matches(pepper, key, &hash) && hit.is_none() {
+                hit = Some((hash, tenant));
+            }
+        }
+        let Some((hash, tenant)) = hit else { return Ok(None) };
         let mut tx = pg.tenant(&TenantId::new(&tenant)?).await?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!("select {COLS} from pricelab.api_keys where tenant_id = $1 and hash = $2")))
             .bind(&tenant)
-            .bind(hash)
+            .bind(&hash)
             .fetch_optional(&mut *tx)
             .await?;
         tx.commit().await?;

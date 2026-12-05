@@ -87,3 +87,10 @@ jobs:
         env:
           PRICELAB_TEST_PG_URL: postgres://pl_owner:ci-only-owner@127.0.0.1:5432/pricelab
         run: cargo test --locked -p pricelab -- pg_tests on_postgres pg_store
+      - name: the api key tests again, with the keys on postgres
+        working-directory: server
+        env:
+          PRICELAB_TEST_PG_URL: postgres://pl_owner:ci-only-owner@127.0.0.1:5432/pricelab
+          PRICELAB_TEST_KEYS_ON_PG: "1"
+          RUST_TEST_THREADS: "1"
+        run: cargo test --locked -p pricelab -- key_tests
