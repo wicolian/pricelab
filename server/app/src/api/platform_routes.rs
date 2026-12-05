@@ -136,6 +136,20 @@ pub async fn audit_get(State(app): State<App>, W(ws): W, caller: Option<Extensio
     super::roles::require(&app, &ws, &headers, caller.as_ref().map(|c| &c.0))?;
     let rows = app.gov.audit(&ws.id).await?;
     let check = crate::platform::audit::verify(&rows);
-    let newest: Vec<_> = rows.iter().rev().take(500).collect();
-    Ok(Json(json!({"intact": check.is_ok(), "break": check.err(), "count": rows.len(), "entries": newest})))
+    let count = rows.len();
+    let newest: Vec<_> = rows.into_iter().rev().take(500).map(|mut row| {
+        row.tenant = super::v1::workspace_handle(&ws.id);
+        row.actor = super::v1::display_actor(&row.actor, &ws.id);
+        if row.target_id == ws.id {
+            row.target_id = row.tenant.clone();
+        }
+        if row.action == "webhook.created" {
+            if let Some(url) = row.detail.as_object_mut().and_then(|d| d.remove("url")) {
+                row.detail["host"] = json!(url.as_str().and_then(|u| reqwest::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_string)));
+            }
+        }
+        super::v1::display_value(&mut row.detail, &ws.id);
+        row
+    }).collect();
+    Ok(Json(json!({"intact": check.is_ok(), "break": check.err(), "count": count, "entries": newest})))
 }

@@ -72,6 +72,12 @@ pub struct Run {
 
 pub type Shared = Arc<Mutex<Run>>;
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BoundSchedule {
+    pub at: i64,
+    pub phase_start: i64,
+}
+
 fn log(state: &Shared, label: &str, detail: String, object: Option<String>, url: Option<String>) {
     let mut r = state.lock().unwrap();
     r.steps.push(Step { at: chrono::Utc::now().timestamp(), label: label.into(), detail, object, url, ok: true });
@@ -87,6 +93,7 @@ pub async fn run(
     model_id: String,
     chosen: Vec<String>,
     state: Shared,
+    bound_schedule: Option<BTreeMap<String, BoundSchedule>>,
 ) -> Result<()> {
     let st = st.why("Switch: products, prices and meters for the new pricing");
     let metronome = metronome.map(|m| m.why("Switch: Metronome rate card for contract deals"));
@@ -123,7 +130,12 @@ pub async fn run(
             Some(m) => {
                 // a demo reset turns this meter off; a new switch turns it back on
                 if m["status"].as_str() == Some("inactive") {
-                    st.post(&format!("/v1/billing/meters/{}/reactivate", s(&m["id"])), &Form::new()).await?;
+                    let path = format!("/v1/billing/meters/{}/reactivate", s(&m["id"]));
+                    if bound_schedule.is_some() {
+                        st.post_idem(&path, &Form::new(), &format!("{run_id}-meter-reactivate")).await?;
+                    } else {
+                        st.post(&path, &Form::new()).await?;
+                    }
                 }
                 log(&state, "meter", format!("Reusing meter {credits_event}"), Some(s(&m["id"])), None);
                 s(&m["id"])
@@ -201,7 +213,9 @@ pub async fn run(
             continue;
         };
         let st = st.why(format!("Switch: move {} at renewal, no mid-month change", c.name));
+        let bound = bound_schedule.as_ref().and_then(|schedule| schedule.get(&c.id));
         let sched = match &c.schedule_id {
+            Some(id) if bound.is_some() => serde_json::json!({"id": id}),
             Some(id) => st.get(&format!("/v1/subscription_schedules/{id}"), &Form::new()).await?,
             None => {
                 st.post_idem(
@@ -215,11 +229,13 @@ pub async fn run(
         let sched_id = s(&sched["id"]);
         // guardrail: the new price waits for the first renewal at least 30 days away
         let today = chrono::Utc::now().timestamp().clamp(c.period_end - 31 * 86_400, c.period_end);
-        let at = crate::guard::switch_at(c.period_end, today);
-        let phase_start = sched["current_phase"]["start_date"]
-            .as_i64()
-            .or(sched["phases"][0]["start_date"].as_i64())
-            .unwrap_or(c.period_end - 30 * 86400);
+        let at = bound.map_or_else(|| crate::guard::switch_at(c.period_end, today), |s| s.at);
+        let phase_start = bound.map_or_else(
+            || sched["current_phase"]["start_date"].as_i64()
+                .or(sched["phases"][0]["start_date"].as_i64())
+                .unwrap_or(c.period_end - 30 * 86_400),
+            |s| s.phase_start,
+        );
         let mut f = Form::new()
             .set("end_behavior", "release")
             .set("phases[0][items][0][price]", &c.price_id)

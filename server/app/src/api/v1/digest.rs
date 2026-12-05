@@ -78,6 +78,22 @@ pub fn check_slack(url: &str) -> Result<reqwest::Url, V1Error> {
     Ok(u)
 }
 
+/// An operator names the exact HTTP catcher sockets. The public URL is unrelated.
+fn slack_socket(url: &reqwest::Url, allowlist: &str) -> Result<std::net::SocketAddr, V1Error> {
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    let port = url.port_or_known_default().unwrap_or(0);
+    allowlist.split(',').filter_map(|entry| entry.trim().parse::<std::net::SocketAddr>().ok())
+        .find(|addr| addr.ip().is_loopback() && addr.port() == port
+              && (host == "localhost" || host.parse::<std::net::IpAddr>().ok() == Some(addr.ip())))
+        .ok_or_else(|| bad_dest("The operator must allow this local Slack catcher in PRICELAB_LOCAL_CATCHERS"))
+}
+
+fn allowed_slack(url: &str) -> Result<(reqwest::Url, std::net::SocketAddr), V1Error> {
+    let url = check_slack(url)?;
+    let address = slack_socket(&url, &std::env::var("PRICELAB_LOCAL_CATCHERS").unwrap_or_default())?;
+    Ok((url, address))
+}
+
 /// the SMTP catcher from PRICELAB_SMTP_URL (smtp://127.0.0.1:1025), only on this machine
 pub fn smtp_target() -> Result<(String, u16), V1Error> {
     let raw = std::env::var("PRICELAB_SMTP_URL").map_err(|_| bad_dest("Email needs PRICELAB_SMTP_URL, a local SMTP catcher such as smtp://127.0.0.1:1025"))?;
@@ -134,19 +150,16 @@ pub fn compose(ws: &Ws, demo: bool) -> Result<DigestPreview, V1Error> {
     Ok(DigestPreview { subject, text: lines.join("\n") })
 }
 
-static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-    reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
-});
-
 async fn send_slack(url: &str, p: &DigestPreview) -> SendResult {
-    let r = match check_slack(url) {
-        Err(e) => Err(e.message),
-        Ok(u) => match HTTP.post(u).json(&json!({"text": format!("*{}*\n{}", p.subject, p.text)})).send().await {
-            Ok(r) if r.status().is_success() => Ok(format!("the catcher answered {}", r.status().as_u16())),
-            Ok(r) => Err(format!("the catcher answered {}", r.status().as_u16())),
-            Err(_) => Err("could not reach the catcher".into()),
-        },
-    };
+    let r = async {
+        let (url, addr) = allowed_slack(url).map_err(|e| e.message)?;
+        let pin = (url.host_str() == Some("localhost")).then_some(("localhost", addr));
+        let client = super::webhooks::pinned_client(pin).map_err(|_| "could not make the http client".to_string())?;
+        let reply = client.post(url).json(&json!({"text": format!("*{}*\n{}", p.subject, p.text)}))
+            .send().await.map_err(|_| "could not reach the catcher".to_string())?;
+        let status = format!("the catcher answered {}", reply.status().as_u16());
+        if reply.status().is_success() { Ok(status) } else { Err(status) }
+    }.await;
     SendResult { destination: "slack".into(), ok: r.is_ok(), detail: r.unwrap_or_else(|e| e) }
 }
 
@@ -166,7 +179,11 @@ async fn smtp_line(r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) -> Result<
 
 /// a minimal SMTP client, enough for a local catcher (no TLS, no auth)
 async fn smtp_send(host: &str, port: u16, to: &str, p: &DigestPreview) -> Result<(), String> {
-    let stream = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::TcpStream::connect((host, port)))
+    let ip = if host == "localhost" { std::net::Ipv4Addr::LOCALHOST.into() } else {
+        host.parse::<std::net::IpAddr>().map_err(|_| "invalid SMTP catcher address".to_string())?
+    };
+    let addr = std::net::SocketAddr::new(ip, port);
+    let stream = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::TcpStream::connect(addr))
         .await
         .map_err(|_| "the SMTP catcher did not answer in 5 seconds".to_string())?
         .map_err(|_| "could not reach the SMTP catcher".to_string())?;
@@ -199,11 +216,8 @@ async fn send_email(to: &str, p: &DigestPreview) -> SendResult {
     SendResult { destination: "email".into(), ok: r.is_ok(), detail: r.unwrap_or_else(|e| e) }
 }
 
-async fn send_all(s: &DigestSettings, p: &DigestPreview, local: bool) -> Vec<SendResult> {
+async fn send_all(s: &DigestSettings, p: &DigestPreview) -> Vec<SendResult> {
     let mut out = vec![];
-    if !local {
-        return vec![SendResult { destination: "all".into(), ok: false, detail: "not sent: test catchers only, and this server does not run on the machine it serves".into() }];
-    }
     if let Some(u) = s.slack_webhook_url.as_deref().filter(|u| !u.trim().is_empty()) {
         out.push(send_slack(u, p).await);
     }
@@ -228,12 +242,8 @@ pub async fn settings(State(app): State<App>, c: Ctx<ReadScope>) -> Out<DigestSe
 pub async fn save(State(app): State<App>, c: Ctx<WriteScope>, Json(mut s): Json<DigestSettings>) -> Out<DigestSettings> {
     need_flag(&app, &c.ws, Flag::DigestDecision).await?;
     need_writable(c.demo, "change the digest")?;
-    let wants = s.slack_webhook_url.as_deref().is_some_and(|u| !u.trim().is_empty()) || s.email_to.as_deref().is_some_and(|e| !e.trim().is_empty());
-    if wants && !super::local_server(&app) {
-        return Err(bad_dest("On this build the digest goes only to a test catcher, and this server does not run on the machine it serves"));
-    }
     if let Some(u) = s.slack_webhook_url.as_deref().filter(|u| !u.trim().is_empty()) {
-        check_slack(u)?;
+        allowed_slack(u)?;
     }
     if let Some(e) = s.email_to.as_deref().filter(|e| !e.trim().is_empty()) {
         check_email(e)?;
@@ -264,7 +274,7 @@ pub async fn test_send(State(app): State<App>, c: Ctx<WriteScope>) -> Out<TestOu
         return Err(V1Error::conflict("No destination saved. PUT /v1/digest with a slack_webhook_url or email_to first"));
     }
     let p = compose(&c.ws, c.demo)?;
-    let sent = send_all(&s, &p, super::local_server(&app)).await;
+    let sent = send_all(&s, &p).await;
     audit(&app, &c.ws, &c.who, "digest.test_sent", "digest", &c.ws.id, json!({"sent": sent.iter().filter(|r| r.ok).count()})).await;
     Ok(Json(TestOut { preview: p, sent }))
 }
@@ -288,7 +298,7 @@ async fn run_once(app: &App) {
         }
         let demo = super::super::is_demo(app, &ws);
         let Ok(p) = compose(&ws, demo) else { continue };
-        let sent = send_all(&s, &p, super::local_server(app)).await;
+        let sent = send_all(&s, &p).await;
         s.last_sent_at = Some(now.timestamp());
         let _ = ws.db.put(STORE, &s);
         tracing::info!(target: "pricelab::digest", workspace = %ws.id, ok = sent.iter().filter(|r| r.ok).count(), "weekly digest sent");

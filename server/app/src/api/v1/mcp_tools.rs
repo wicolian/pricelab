@@ -110,6 +110,10 @@ async fn visible(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Ve
     let v2 = app.gov.flag_on(Flag::McpToolsV2, &ws.id).await;
     let write = key.is_some() && app.gov.flag_on(Flag::McpWrite, &ws.id).await;
     let approvals = app.gov.flag_on(Flag::Approvals, &ws.id).await;
+    let maker = match key {
+        Some(key) if write => super::key_maker(app, ws, &key.id).await.ok(),
+        _ => None,
+    };
     EXTRA
         .iter()
         .filter(|t| match t.scope {
@@ -117,7 +121,7 @@ async fn visible(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Ve
             Some(s) => {
                 // propose and confirm need the approvals flag; a replay only needs the scope
                 let switch = matches!(s, Scope::SwitchWrite | Scope::SwitchApprove) && t.name != "run_replay";
-                write && key.is_some_and(|k| k.scopes.contains(&s)) && (!switch || approvals)
+                write && key.is_some_and(|k| k.scopes.contains(&s)) && maker.as_ref().is_some_and(|m| m.permits(s)) && (!switch || approvals)
             }
         })
         .collect()
