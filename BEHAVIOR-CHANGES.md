@@ -2,6 +2,13 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## public api review fixes, round 2
+
+- Idempotent writes recheck the credential, role, workspace and feature flags after reading the body and before looking up a cached response. HTTP and MCP switch confirmations recheck the approver and any delegated key's maker after the final Stripe reads.
+- A v1 proposal needs a replay for the subscription item, current price and draft tier it would change. Run a fresh replay before proposing if the saved replay has no binding or the subscription or pricing inputs have changed.
+- The app route, `POST /api/switch`, still moves eligible customers and lists those it skips for finance holds or locked rules. A v1 proposal shows known exclusions in `diff.excluded`. Its confirmation moves the approved eligible customers and returns `409 stale_proposal` for the whole selection if the approved fingerprint changes, including a change in eligibility.
+- On restart, an unfinished claimed v1 switch shows `interrupted` in switch status and needs a new proposal. Retrying the confirmation with the same idempotency key returns `409 conflict` with the interrupted status in the message. It never dispatches again on its own. Check Stripe for changes from the interrupted run before proposing again.
+
 ## public api review fixes
 
 - Private `/v1` endpoints expect a scoped key, invited member token, or workspace cookie. The self-host key-management aliases retain their existing authentication rules. Public OpenAPI and public demo reads remain available.

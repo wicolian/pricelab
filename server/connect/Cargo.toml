@@ -6,6 +6,9 @@ edition.workspace = true
 license-file = "../../LICENSE"
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 pricelab-core.workspace = true
 anyhow.workspace = true

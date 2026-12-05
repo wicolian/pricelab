@@ -883,7 +883,7 @@
             }
           },
           "409": {
-            "description": "No replay, or the drafts changed after it (stale_proposal)",
+            "description": "Replay missing or stale, or all selected customers excluded",
             "content": {
               "application/json": {
                 "schema": {
@@ -993,6 +993,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SwitchOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Approval credential is no longer valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1775,12 +1785,22 @@
             "items": {
               "type": "string"
             },
-            "description": "the customers to move, sorted"
+            "description": "the selected customers, sorted"
           },
           "rows": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DiffRow"
+            }
+          },
+          "excluded": {
+            "type": "object",
+            "description": "selected customers that a finance hold or locked rule excludes from dispatch",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
             }
           },
           "rules_version": {
@@ -2444,7 +2464,7 @@
         "properties": {
           "status": {
             "type": "string",
-            "description": "running, done or error"
+            "description": "running, done, error or interrupted"
           },
           "steps": {
             "type": "array",
@@ -2718,7 +2738,7 @@
           },
           "status": {
             "type": "string",
-            "description": "proposed, running, done, error, expired, stale"
+            "description": "proposed, running, done, error, expired, stale, interrupted"
           },
           "diff": {
             "$ref": "#/components/schemas/Diff"

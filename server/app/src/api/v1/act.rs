@@ -12,7 +12,7 @@
 //! the run itself is the same code as the app's Switch button (`begin_switch`): the same
 //! guardrails, finance holds and Stripe steps, checked again when it runs.
 
-use super::super::{App, SwitchReq, begin_switch};
+use super::super::{App, SwitchFailure, SwitchReq, begin_switch};
 use std::collections::BTreeMap;
 use rusqlite::OptionalExtension;
 use super::error::{Code, V1Error};
@@ -52,9 +52,12 @@ pub struct Diff {
     pub drafts_hash: String,
     pub model: String,
     pub model_name: String,
-    /// the customers to move, sorted
+    /// the selected customers, sorted
     pub customers: Vec<String>,
     pub rows: Vec<DiffRow>,
+    /// selected customers that a finance hold or locked rule excludes from dispatch
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub excluded: BTreeMap<String, String>,
     /// the guardrail list's fingerprint; the rules are checked again when the switch runs
     pub rules_version: String,
 }
@@ -82,7 +85,7 @@ struct Stored {
 
 #[derive(Serialize, ToSchema)]
 pub struct Receipt {
-    /// running, done or error
+    /// running, done, error or interrupted
     pub status: String,
     pub steps: Vec<ReceiptStep>,
     pub error: Option<String>,
@@ -102,7 +105,7 @@ pub struct ReceiptStep {
 pub struct SwitchOut {
     /// sw_...
     pub id: String,
-    /// proposed, running, done, error, expired, stale
+    /// proposed, running, done, error, expired, stale, interrupted
     pub status: String,
     pub diff: Diff,
     pub created_at: Option<String>,
@@ -156,8 +159,8 @@ fn load(ws: &super::Ws) -> Result<Vec<Stored>, V1Error> {
     Ok(ws.db.get::<Vec<Stored>>(STORE)?.unwrap_or_default())
 }
 
-fn update<T>(ws: &super::Ws, change: impl FnOnce(&mut Vec<Stored>) -> Result<T, V1Error>) -> Result<T, V1Error> {
-    let mut conn = ws.db.conn();
+fn update<T>(db: &crate::db::Db, change: impl FnOnce(&mut Vec<Stored>) -> Result<T, V1Error>) -> Result<T, V1Error> {
+    let mut conn = db.conn();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(V1Error::internal)?;
     let saved: Option<String> = tx.query_row("select value from kv where key = ?1", [STORE], |r| r.get(0))
         .optional().map_err(V1Error::internal)?;
@@ -174,7 +177,7 @@ fn update<T>(ws: &super::Ws, change: impl FnOnce(&mut Vec<Stored>) -> Result<T, 
 }
 
 fn transition(ws: &super::Ws, expected: &Stored, set: impl FnOnce(&mut Stored)) -> Result<Stored, V1Error> {
-    update(ws, |all| {
+    update(&ws.db, |all| {
         let row = all.iter_mut().find(|row| row.id == expected.id)
             .ok_or_else(|| V1Error::not_found("No such switch proposal in this workspace"))?;
         if row != expected {
@@ -182,6 +185,48 @@ fn transition(ws: &super::Ws, expected: &Stored, set: impl FnOnce(&mut Stored)) 
         }
         set(row);
         Ok(row.clone())
+    })
+}
+
+fn unfinished(status: &str) -> bool {
+    matches!(status, "confirmed" | "running")
+}
+
+const INTERRUPTED: &str = "The server stopped before this switch finished. Check Stripe for changes, then make a new proposal";
+
+pub(crate) fn recover(db: &crate::db::Db) -> Result<(), V1Error> {
+    let proposals = db.get::<Vec<Stored>>(STORE)?.unwrap_or_default();
+    if !proposals.iter().any(|row| unfinished(&row.status)) {
+        return Ok(());
+    }
+    let run = db.get::<crate::switch::Run>("switch_run")?;
+    update(db, |all| {
+        for row in all.iter_mut().filter(|row| unfinished(&row.status)) {
+            let terminal = run.as_ref().filter(|r| row.run_id.as_ref() == Some(&r.id) && matches!(r.status.as_str(), "done" | "error"));
+            if let Some(r) = terminal {
+                row.status.clone_from(&r.status);
+            } else {
+                row.status = "interrupted".into();
+                row.note = Some(INTERRUPTED.into());
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn interrupted(ws: &super::Ws, id: &str) -> Result<bool, V1Error> {
+    Ok(load(ws)?.iter().any(|row| row.id == id && row.status == "interrupted"))
+}
+
+pub(in crate::api) fn finish(ws: &super::Ws, run: &crate::switch::Run) -> Result<(), V1Error> {
+    if !load(ws)?.iter().any(|row| row.run_id.as_ref() == Some(&run.id)) {
+        return Ok(());
+    }
+    update(&ws.db, |all| {
+        if let Some(row) = all.iter_mut().find(|row| row.run_id.as_ref() == Some(&run.id) && unfinished(&row.status)) {
+            row.status.clone_from(&run.status);
+        }
+        Ok(())
     })
 }
 
@@ -201,9 +246,13 @@ fn receipt(ws: &super::Ws, run_id: &Option<String>) -> Option<Receipt> {
 }
 
 fn out(ws: &super::Ws, s: &Stored, confirmation: Option<String>) -> SwitchOut {
-    let receipt = receipt(ws, &s.run_id);
+    let mut receipt = receipt(ws, &s.run_id);
+    if let Some(receipt) = receipt.as_mut().filter(|_| s.status == "interrupted") {
+        receipt.status = "interrupted".into();
+        receipt.error = Some(INTERRUPTED.into());
+    }
     let mut status = s.status.clone();
-    if let Some(r) = receipt.as_ref().filter(|_| status == "running" || status == "confirmed") {
+    if let Some(r) = receipt.as_ref().filter(|_| unfinished(&status)) {
         status = r.status.clone();
     }
     let now = chrono::Utc::now().timestamp();
@@ -213,7 +262,7 @@ fn out(ws: &super::Ws, s: &Stored, confirmation: Option<String>) -> SwitchOut {
     let next = match status.as_str() {
         "proposed" => format!("An owner or admin confirms: pricelab switch confirm {} --confirmation <id>", s.id),
         "running" => format!("pricelab switch status {}", s.id),
-        "expired" | "stale" => "Propose again: pricelab switch request".into(),
+        "expired" | "stale" | "interrupted" => "Propose again: pricelab switch request".into(),
         _ => "pricelab margin, after the next renewals".into(),
     };
     SwitchOut {
@@ -240,6 +289,8 @@ pub(in crate::api) struct Execution {
     pub proposals: crate::pricing::Proposals,
     pub replay: crate::replay::Replay,
     pub schedule: BTreeMap<String, crate::switch::BoundSchedule>,
+    exclusions: BTreeMap<String, String>,
+    pub account_guards: BTreeMap<String, crate::guard::Block>,
     local_hash: String,
     live_hash: String,
 }
@@ -249,13 +300,21 @@ impl Execution {
         hash(&format!("{}:{}", self.local_hash, self.live_hash))
     }
 
-    pub(in crate::api) async fn recheck(&self, ws: &super::Ws, model: &str, customers: &[String]) -> Result<(), V1Error> {
-        let (_, fresh) = current_plan(ws, model, customers)?;
-        if fresh.local_hash != self.local_hash || fresh.check_stripe(ws).await?.live_hash != self.live_hash {
+    pub(in crate::api) async fn recheck(self, ws: &super::Ws, model: &str, customers: &[String]) -> Result<Self, V1Error> {
+        let (_, fresh) = current_plan(ws, model, customers).map_err(|_| stale())?;
+        if fresh.local_hash != self.local_hash {
             return Err(stale());
         }
-        // Check local data once more after Stripe reads finish.
-        if current_plan(ws, model, customers)?.1.local_hash != self.local_hash {
+        let fresh = fresh.check_stripe(ws).await?;
+        if fresh.fingerprint() != self.fingerprint() {
+            return Err(stale());
+        }
+        Ok(fresh)
+    }
+
+    pub(in crate::api) fn check_local(&self, ws: &super::Ws, model: &str, customers: &[String]) -> Result<(), V1Error> {
+        let (_, current) = current_plan(ws, model, customers).map_err(|_| stale())?;
+        if current.local_hash != self.local_hash {
             return Err(stale());
         }
         Ok(())
@@ -272,6 +331,7 @@ impl Execution {
         if account["id"].as_str() != Some(self.snapshot.account_id.as_str()) {
             return Err(stale());
         }
+        let guard_inputs = chosen.iter().map(|c| (c.id.clone(), c.subscription_id.clone())).collect();
         let facts: BTreeMap<String, (i64, serde_json::Value)> = stream::iter(chosen).map(|c| {
             let st = st.clone();
             async move {
@@ -308,7 +368,13 @@ impl Execution {
                 schedule.phase_start = *start;
             }
         }
-        self.live_hash = hash(&serde_json::to_string(&facts).map_err(V1Error::internal)?);
+        self.account_guards = crate::guard::account_rules_many(&st, guard_inputs).await.into_iter()
+            .filter_map(|(id, block)| block.map(|block| (id, block))).collect();
+        if self.account_guards.values().any(|block| block.rule == "unchecked") {
+            return Err(stale());
+        }
+        self.exclusions.extend(self.account_guards.iter().map(|(id, block)| (id.clone(), block.rule.clone())));
+        self.live_hash = hash(&serde_json::to_string(&(facts, &self.account_guards)).map_err(V1Error::internal)?);
         Ok(self)
     }
 }
@@ -321,7 +387,9 @@ fn stale() -> V1Error {
 fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Diff, Execution), V1Error> {
     let p: crate::pricing::Proposals = ws.db.get("proposals")?.ok_or_else(|| V1Error::not_ready("No pricing drafts yet. POST /v1/drafts makes them"))?;
     let m = p.models.iter().find(|m| m.id == model).ok_or_else(|| V1Error::bad(format!("No draft with id {model}. GET /v1/drafts lists them")))?;
-    let r: crate::replay::Replay = ws.db.get("replay")?.filter(|r: &crate::replay::Replay| r.status == "done").ok_or_else(|| V1Error::not_ready("No finished replay. POST /v1/replays, then propose"))?;
+    let saved: crate::replay::SavedReplay = ws.db.get("replay")?.filter(|r: &crate::replay::SavedReplay| r.replay.status == "done")
+        .ok_or_else(|| V1Error::not_ready("No finished replay. POST /v1/replays, then propose"))?;
+    let r = saved.replay;
     if r.proposals_hash != p.hash {
         return Err(V1Error::new(StatusCode::CONFLICT, Code::StaleProposal, "The drafts changed after the last replay. Replay again (POST /v1/replays), then propose"));
     }
@@ -358,12 +426,21 @@ fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Di
         model_name: m.name.clone(),
         customers: ids,
         rows,
+        excluded: BTreeMap::new(),
         rules_version: rules_version(),
     };
     let selected: Vec<_> = snap.customers.iter().filter(|c| diff.customers.contains(&c.id)).collect();
     let now = chrono::Utc::now().timestamp();
     let mut schedule = BTreeMap::new();
+    let notes: Vec<crate::finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let holds: Vec<_> = crate::finance::holds(&notes, &today).into_iter()
+        .filter(|(id, _)| diff.customers.iter().any(|chosen| chosen == id)).collect();
+    let mut exclusions: BTreeMap<_, _> = holds.iter().map(|(id, _)| (id.to_string(), "finance_hold".into())).collect();
     for c in selected.iter().filter(|c| c.subscription_id.is_some() && c.items == 1) {
+        if exclusions.contains_key(&c.id) {
+            continue;
+        }
         let row = r.rows.iter().find(|row| row.customer == c.id).ok_or_else(stale)?;
         if row.actual_cents.is_empty() || row.models.get(model).is_none_or(Vec::is_empty)
             || row.previews.get(model).and_then(|ids| ids.last()).is_none_or(String::is_empty)
@@ -371,14 +448,19 @@ fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Di
             || m.tier_for(&c.plan).is_none() || c.currency != "usd" {
             return Err(stale());
         }
+        let binding = crate::replay::switch_binding(&snap.account_id, c, m);
+        let replayed = saved.switch_bindings.get(&c.id).and_then(|models| models.get(model));
+        if binding.is_none() || binding.as_ref() != replayed {
+            return Err(V1Error::new(StatusCode::CONFLICT, Code::StaleProposal, "The replay does not match this subscription item and price. Replay again, then propose"));
+        }
+        if let Some(block) = super::super::price_block(&r, model, c).and_then(|p| p.3) {
+            exclusions.insert(c.id.clone(), block.rule);
+            continue;
+        }
         let at = crate::guard::switch_at(c.period_end, now.clamp(c.period_end - 31 * 86_400, c.period_end));
         schedule.insert(c.id.clone(), crate::switch::BoundSchedule { at, phase_start: 0 });
     }
     let ontology = crate::ontology::approved(&ws.db)?;
-    let notes: Vec<crate::finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let holds: Vec<_> = crate::finance::holds(&notes, &today).into_iter()
-        .filter(|(id, _)| diff.customers.iter().any(|chosen| chosen == id)).collect();
     let price_forms: Vec<_> = m.tiers.iter().map(|tier| {
         let forms: Vec<_> = tier.components.iter().map(|c| crate::replay::price_form(c, "usd").0).collect();
         (&tier.plan, forms)
@@ -387,22 +469,26 @@ fn current_plan(ws: &super::Ws, model: &str, customers: &[String]) -> Result<(Di
         "account": snap.account_id, "linked_account": ws.account["id"],
         "connection": ws.link.as_ref().map(|(id, _)| id), "account_header": ws.cfg.stripe_account,
         "livemode": ws.st.is_live(), "ontology": ontology, "holds": holds,
-        "model": m, "price_forms": price_forms, "schedule": schedule, "customers": selected, "meters": snap.meters,
+        "model": m, "price_forms": price_forms, "schedule": schedule, "exclusions": exclusions, "customers": selected, "meters": snap.meters,
         "scope": ws.cfg.scope_meta(), "meter_prefix": ws.cfg.meter_prefix(),
         "shadow_prices": r.shadow_prices,
         "rows": r.rows.iter().filter(|row| diff.customers.contains(&row.customer)).collect::<Vec<_>>(),
         "diff": diff,
     });
     let local_hash = hash(&terms.to_string());
-    Ok((diff, Execution { snapshot: snap, proposals: p, replay: r, schedule, local_hash, live_hash: String::new() }))
+    Ok((diff, Execution { snapshot: snap, proposals: p, replay: r, schedule, exclusions, account_guards: BTreeMap::new(), local_hash, live_hash: String::new() }))
 }
 
 /// propose a switch: shared by POST /v1/switches and the MCP propose_switch tool
 pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool, req: ProposeIn) -> Result<SwitchOut, V1Error> {
     need_flag(app, ws, Flag::Approvals).await?;
     need_writable(demo, "switch customers")?;
-    let (diff, plan) = current_plan(ws, &req.model, &req.customers)?;
+    let (mut diff, plan) = current_plan(ws, &req.model, &req.customers)?;
     let plan = plan.check_stripe(ws).await?;
+    diff.excluded = plan.exclusions.clone();
+    if diff.excluded.len() == diff.customers.len() {
+        return Err(V1Error::conflict("Every selected customer is held by finance or blocked by a locked rule"));
+    }
     let now = chrono::Utc::now().timestamp();
     let id = format!("sw_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
     let confirmation = format!("swc_{}", uuid::Uuid::new_v4().simple());
@@ -422,7 +508,7 @@ pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool
         run_id: None,
         note: None,
     };
-    update(ws, |all| { all.push(s.clone()); Ok(()) })?;
+    update(&ws.db, |all| { all.push(s.clone()); Ok(()) })?;
     audit(app, ws, who, "switch.proposed", "switch", &id, json!({"model": s.diff.model, "customers": s.diff.customers.len(), "replay": s.diff.replay_id})).await;
     let o = out(ws, &s, Some(confirmation));
     super::webhooks::emit(app, ws, "switch.approval_requested", json!({"switch": o.id, "model": o.diff.model_name, "customers": o.diff.customers.len(), "expires_at": o.expires_at})).await;
@@ -436,6 +522,41 @@ async fn approvers(app: &App, ws: &super::Ws) -> usize {
         // when the list cannot be read, assume more than one: four eyes stays on
         Err(_) => 2,
     }
+}
+
+/// Recheck the principal after the last awaited Stripe reads and before the worker is launched.
+pub(in crate::api) async fn authorize_dispatch(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Principal) -> Result<(), V1Error> {
+    need_flag(app, ws, Flag::Approvals).await?;
+    let forbidden = || V1Error::new(StatusCode::FORBIDDEN, Code::ForbiddenRole, "Only an active owner or admin can confirm a switch");
+    if who.actor.kind == "key" {
+        let scope = crate::keys::Scope::SwitchApprove;
+        let maker = super::key_maker(app, ws, &who.actor.id).await?;
+        super::require_maker(&maker, scope)?;
+        let keys = app.keys.list(&crate::keys::WorkspaceId::new(&ws.id))?;
+        let key = keys.iter().find(|key| key.id == who.actor.id)
+            .ok_or_else(|| V1Error::new(StatusCode::UNAUTHORIZED, Code::InvalidKey, "This approval key is no longer available"))?;
+        if key.revoked_at.is_some() {
+            return Err(V1Error::new(StatusCode::UNAUTHORIZED, Code::KeyRevoked, "This approval key was revoked"));
+        }
+        if !app.keys.enabled() || crate::keys::permit(key, scope, super::super::ws_env(ws)).is_err()
+            || super::key_person(app, &key.id).map_err(V1Error::internal)? != who.person {
+            return Err(forbidden());
+        }
+    } else {
+        let role = match who.actor.kind.as_str() {
+            "member" => app.gov.members(&ws.id).await?.into_iter()
+                .find(|member| member.id == who.actor.id && member.revoked_at.is_none()).map(|member| member.role),
+            "session" => Some(app.gov.session_role(&ws.id).await?),
+            _ => None,
+        };
+        if !role.is_some_and(|role| matches!(role, Role::Owner | Role::Admin)) {
+            return Err(forbidden());
+        }
+    }
+    if !app.get(&ws.id).is_some_and(|current| std::sync::Arc::ptr_eq(&current, ws)) {
+        return Err(V1Error::not_found("This workspace connection changed. Connect again"));
+    }
+    Ok(())
 }
 
 /// confirm a switch: shared by POST /v1/switches/{id}/confirm and the MCP confirm_switch tool
@@ -475,7 +596,13 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
         return Err(V1Error::new(StatusCode::FORBIDDEN, Code::SecondApproverNeeded, why));
     }
     let fresh = match current_plan(ws, &s.diff.model, &s.diff.customers) {
-        Ok((diff, plan)) if diff == s.diff => plan.check_stripe(ws).await,
+        Ok((mut diff, plan)) => match plan.check_stripe(ws).await {
+            Ok(plan) => {
+                diff.excluded = plan.exclusions.clone();
+                if diff == s.diff { Ok(plan) } else { Err(stale()) }
+            }
+            Err(error) => Err(error),
+        },
         _ => Err(stale()),
     };
     let plan = match fresh {
@@ -490,10 +617,7 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
         transition(ws, &s, |row| row.status = "expired".into())?;
         return Err(V1Error::new(StatusCode::GONE, Code::ConfirmationExpired, "The 15 minutes to confirm have passed. Propose again"));
     }
-    if who.actor.kind == "key" {
-        let maker = super::key_maker(app, ws, &who.actor.id).await?;
-        super::require_maker(&maker, crate::keys::Scope::SwitchApprove)?;
-    }
+    authorize_dispatch(app, ws, who).await?;
     // Keep the claim and execution id in the same transaction. A second HTTP or MCP caller
     // cannot launch the same proposal even if the first run has already ended.
     let run_id = uuid::Uuid::new_v4().to_string();
@@ -505,11 +629,14 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
         row.run_id = Some(run_id.clone());
     })?;
     let req = SwitchReq { model: s.diff.model.clone(), customers: s.diff.customers.clone() };
-    let run = begin_switch(app.clone(), ws.clone(), req, Some((run_id, plan))).await;
+    let run = begin_switch(app.clone(), ws.clone(), req, Some((run_id, plan, who))).await;
     let started = match run {
-        Ok(_) => transition(ws, &claimed, |row| row.status = "running".into())?,
-        Err(e) => {
-            let err = V1Error::from(e);
+        Ok(_) => claimed,
+        Err(error) => {
+            let err = match error {
+                SwitchFailure::App(error) => V1Error::from(error),
+                SwitchFailure::Approval(error) => error,
+            };
             transition(ws, &claimed, |row| {
                 row.status = if err.code == Code::StaleProposal { "stale" } else { "error" }.into();
                 row.note = Some(err.message.clone());
@@ -526,7 +653,7 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
 #[utoipa::path(post, path = "/v1/switches", tag = "act", request_body = ProposeIn,
     params(("Idempotency-Key" = Option<String>, Header, description = "same key and body give the same answer")),
     responses((status = 201, description = "Proposed. The answer holds the confirmation_id, once", body = SwitchOut),
-        (status = 409, description = "No replay, or the drafts changed after it (stale_proposal)", body = super::error::ErrorBody),
+        (status = 409, description = "Replay missing or stale, or all selected customers excluded", body = super::error::ErrorBody),
         (status = 403, description = "approvals flag off (flag_off), or the demo", body = super::error::ErrorBody)),
     security(("api_key" = ["switch:write"])))]
 pub async fn propose(State(app): State<App>, c: Ctx<SwitchScope>, Json(req): Json<ProposeIn>) -> Result<(StatusCode, Json<SwitchOut>), V1Error> {
@@ -537,6 +664,7 @@ pub async fn propose(State(app): State<App>, c: Ctx<SwitchScope>, Json(req): Jso
 #[utoipa::path(post, path = "/v1/switches/{id}/confirm", tag = "act", request_body = ConfirmIn,
     params(("id" = String, Path, description = "sw_..."), ("Idempotency-Key" = String, Header, description = "required: this moves money")),
     responses((status = 200, description = "Confirmed and running", body = SwitchOut),
+        (status = 401, description = "Approval credential is no longer valid", body = super::error::ErrorBody),
         (status = 403, description = "confirmation_mismatch, second_approver_needed, forbidden_role or flag_off", body = super::error::ErrorBody),
         (status = 409, description = "stale_proposal, or not waiting for a confirmation", body = super::error::ErrorBody),
         (status = 410, description = "confirmation_expired", body = super::error::ErrorBody)),

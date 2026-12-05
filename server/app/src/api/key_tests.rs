@@ -40,6 +40,10 @@ impl Fx {
     pub(super) async fn start(opts: Opts) -> Fx {
         let (mut app, dir) = fixture::app(opts);
         fixture::keys_on_postgres(&mut app, opts).await;
+        Self::serve(app, dir).await
+    }
+
+    pub(super) async fn serve(app: App, dir: std::path::PathBuf) -> Fx {
         let a = app.get(DEFAULT_WS).unwrap();
         let b = app.workspaces.read().unwrap().values().find(|w| w.visitor).cloned().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

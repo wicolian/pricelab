@@ -14,7 +14,7 @@ use super::super::App;
 use super::error::{Code, V1Error};
 use axum::{
     body::{Body, to_bytes},
-    extract::{MatchedPath, Request, State},
+    extract::{FromRequestParts, MatchedPath, Path, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -102,12 +102,26 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
         None
     };
     let (mut parts, body) = req.into_parts();
-    let authorized = match super::authorize(&app, &mut parts, &path).await {
+    let authorized = match super::authorize(&app, &mut parts, &path, false).await {
         Ok(a) => a,
         Err(r) => return r,
     };
-    // Preserve the established namespace for successful requests, including in-flight writes
-    // from before this release. The self-host key-admin exception has its own namespace.
+    let Some(key) = key else {
+        parts.extensions.insert(authorized);
+        return next.run(Request::from_parts(parts, body)).await;
+    };
+    let Ok(bytes) = to_bytes(body, MAX_BODY).await else {
+        return V1Error::new(StatusCode::PAYLOAD_TOO_LARGE, Code::PayloadTooLarge, "The request body is over 1 MiB").into_response();
+    };
+    let current = match super::authorize(&app, &mut parts, &path, true).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if !std::sync::Arc::ptr_eq(&authorized.ws, &current.ws) || authorized.who.id() != current.who.id() {
+        return V1Error::not_found("The workspace connection changed. Try again").into_response();
+    }
+    let authorized = current;
+    // Preserve the established namespace, including the self-host key-admin exception.
     let identity = if authorized.who.actor.kind == "session" {
         format!("session:{}", authorized.ws.id)
     } else {
@@ -115,15 +129,6 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
     };
     let scope = format!("{}|{identity}", authorized.ws.id);
     let workspace = authorized.ws.id.clone();
-    parts.extensions.insert(authorized);
-    let req = Request::from_parts(parts, body);
-    let Some(key) = key else {
-        return next.run(req).await;
-    };
-    let (parts, body) = req.into_parts();
-    let Ok(bytes) = to_bytes(body, MAX_BODY).await else {
-        return V1Error::new(StatusCode::PAYLOAD_TOO_LARGE, Code::PayloadTooLarge, "The request body is over 1 MiB").into_response();
-    };
     let mut h = Sha256::new();
     h.update(parts.method.as_str().as_bytes());
     h.update([0]);
@@ -136,6 +141,18 @@ pub async fn layer(State(app): State<App>, matched: Option<MatchedPath>, req: Re
         Ok(s) => s,
         Err(e) => return V1Error::internal(e).into_response(),
     };
+    // Recovery ends an in-flight confirmation even if its idempotency slot still says
+    // running or holds the response from before the restart.
+    if path == "/v1/switches/{id}/confirm" && matches!(slot, Slot::Running | Slot::Replay(..)) {
+        if let Ok(Path(id)) = Path::<String>::from_request_parts(&mut parts, &app).await {
+            match super::act::interrupted(&authorized.ws, &id) {
+                Ok(true) => return V1Error::conflict("This switch was interrupted. Check Stripe, then make a new proposal").into_response(),
+                Ok(false) => {}
+                Err(error) => return error.into_response(),
+            }
+        }
+    }
+    parts.extensions.insert(authorized);
     match slot {
         Slot::Reused => {
             return V1Error::new(StatusCode::CONFLICT, Code::IdempotencyKeyReused, "This Idempotency-Key was already used for a different request. Use a new key for a new request").into_response();
