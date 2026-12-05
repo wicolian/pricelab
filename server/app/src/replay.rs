@@ -15,7 +15,7 @@
 use crate::{
     pricing::{Component, Kind, PricingModel, Proposals},
     stripe::{i, s, Form, Stripe},
-    sync::Snapshot,
+    sync::{Customer, Snapshot},
 };
 use anyhow::{Context, Result};
 use futures::{stream, StreamExt};
@@ -132,10 +132,45 @@ async fn ensure_shadow_prices(st: &Stripe, p: &Proposals, rates: &Rates) -> Resu
 
 pub type Shared = Arc<Mutex<Replay>>;
 
+/// Private switch evidence saved atomically with the replay. The public replay shape is unchanged.
+#[derive(serde::Serialize)]
+pub(crate) struct SavedReplay {
+    #[serde(flatten)]
+    pub replay: Replay,
+    pub switch_bindings: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl<'de> serde::Deserialize<'de> for SavedReplay {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Deserialize the replay through JSON because serde's flatten buffer cannot read its u128 duration.
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let switch_bindings = value.as_object_mut().and_then(|fields| fields.remove("switch_bindings"))
+            .map(serde_json::from_value).transpose().map_err(serde::de::Error::custom)?.unwrap_or_default();
+        let replay = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self { replay, switch_bindings })
+    }
+}
+
+pub(crate) fn switch_binding(account: &str, customer: &Customer, model: &PricingModel) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let sub = customer.subscription_id.as_deref()?;
+    let item = customer.subscription_item_id.as_deref()?;
+    let tier = model.tier_for(&customer.plan)?;
+    if customer.price_id.is_empty() {
+        return None;
+    }
+    let terms = serde_json::to_vec(&(
+        account, &customer.id, sub, item, &customer.price_id, &customer.plan, tier,
+        customer.seats, customer.quantity, &customer.currency, &customer.discount_coupon,
+    )).ok()?;
+    Some(hex::encode(Sha256::digest(terms)))
+}
+
 /// `detached`: the previews run in pricelab's own sandbox, not in the account being replayed
 /// (a live or read-only connection). stripe then prices each month for a customer described by
 /// country and currency instead of the real customer id, and account-specific coupons are left out
-pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state: Shared) -> Result<Replay> {
+pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state: Shared) -> Result<SavedReplay> {
     let t0 = std::time::Instant::now();
     // customers who pay in another currency are replayed in it: stripe's rate for each one
     let mut rates = Rates::new();
@@ -241,6 +276,7 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
 
     let rows_map = rows.lock().unwrap().clone();
     let mut out_rows = vec![];
+    let mut switch_bindings = BTreeMap::new();
     for (ci, c) in snap.customers.iter().enumerate() {
         let mut row = Row {
             customer: c.id.clone(),
@@ -259,6 +295,12 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
             for (wi, t, id) in rows_map.get(&(ci, mi)).cloned().unwrap_or_default() {
                 totals[wi] = t;
                 ids[wi] = id;
+            }
+            if ids.last().is_some_and(|id| !id.is_empty()) {
+                if let Some(binding) = switch_binding(&snap.account_id, c, m) {
+                    switch_bindings.entry(c.id.clone()).or_insert_with(BTreeMap::new)
+                        .insert(m.id.clone(), binding);
+                }
             }
             row.models.insert(m.id.clone(), totals);
             row.previews.insert(m.id.clone(), ids);
@@ -280,5 +322,5 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
     s.status = "done".into();
     s.finished_at = chrono::Utc::now().timestamp();
     s.took_ms = t0.elapsed().as_millis();
-    Ok(s.clone())
+    Ok(SavedReplay { replay: s.clone(), switch_bindings })
 }

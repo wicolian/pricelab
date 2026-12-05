@@ -140,9 +140,8 @@ pub(super) struct Authorized {
     scope: Scope,
 }
 
-pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str) -> Result<Authorized, Response> {
+pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str, recheck: bool) -> Result<Authorized, Response> {
     let keys_route = matches!(path, "/v1/keys" | "/v1/keys/{id}");
-    let caller = parts.extensions.get::<gate::Caller>().cloned();
     let auth = &parts.headers.get_all(header::AUTHORIZATION);
     if auth.iter().count() > 1 || auth.iter().any(|value| value.to_str().is_err()) {
         return Err(V1Error::bad("Send one readable Authorization header").into_response());
@@ -172,11 +171,19 @@ pub(super) async fn authorize(app: &App, parts: &mut Parts, path: &str) -> Resul
         _ => Scope::Read,
     };
     let (ws, who) = if let gate::Credential::ApiKey(token) = credential {
-        let (ws, rec) = super::key_access(app, &parts.headers, token, scope).await?;
+        let (ws, rec) = if recheck {
+            super::check_key_access(app, &parts.headers, token, scope).await?
+        } else {
+            super::key_access(app, &parts.headers, token, scope).await?
+        };
         let maker = key_maker(app, &ws, &rec.id).await.map_err(IntoResponse::into_response)?;
         require_maker(&maker, scope).map_err(IntoResponse::into_response)?;
         (ws, Principal::key(app, &rec))
     } else {
+        if recheck {
+            parts.extensions.insert(gate::recheck(app, parts, path).await?);
+        }
+        let caller = parts.extensions.get::<gate::Caller>().cloned();
         let super::W(ws) = super::W::from_request_parts(parts, app).await.map_err(IntoResponse::into_response)?;
         if legacy && ws.id != super::DEFAULT_WS {
             return Err(V1Error::not_found("No such workspace").into_response());

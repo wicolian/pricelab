@@ -728,3 +728,327 @@ async fn review_a14_v1_ontology_approval_checks_its_flag_even_on_replay() {
     assert_eq!(fx.req(M::POST, "/api/ontology/draft", Some(&admin)).send().await.unwrap().status(), Http::OK);
     assert_eq!(fx.req(M::POST, "/api/ontology/approve", Some(&admin)).json(&json!({"approved_by":"fixture admin"})).send().await.unwrap().status(), Http::OK);
 }
+
+async fn serve_round_two(router: Router) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    address
+}
+
+#[tokio::test]
+async fn round_two_a4_revoked_member_cannot_replay_after_body_receipt() {
+    use axum::body::Body;
+    use axum::extract::Request;
+    use futures::StreamExt;
+
+    let fx = Fx::start(Opts::default()).await;
+    let writer = member(&fx, Role::Admin).await;
+    let who = fx.app.gov.find_member(&writer).await.unwrap().unwrap();
+    let path = "/v1/ontology/drafts";
+    let body = json!({"note": "preexisting receipt"});
+    let first = fx.req(M::POST, path, Some(&writer)).header("idempotency-key", "draft").json(&body);
+    assert_eq!(first.send().await.unwrap().status(), Http::CREATED);
+
+    let gov = fx.app.gov.clone();
+    let paused_body = axum::middleware::map_request(move |req: Request| {
+        let gov = gov.clone();
+        let who = who.clone();
+        async move {
+            let (parts, body) = req.into_parts();
+            let stream = futures::stream::once(async move {
+                assert!(gov.revoke_member(&who.workspace, &who.id, Actor::system("test")).await.unwrap());
+                body.into_data_stream()
+            }).flatten();
+            Request::from_parts(parts, Body::from_stream(stream))
+        }
+    });
+    let address = serve_round_two(router(fx.app.clone()).layer(paused_body)).await;
+    let response = fx.http.post(format!("http://{address}{path}")).bearer_auth(&writer)
+        .header("idempotency-key", "draft").json(&body).send().await.unwrap();
+    assert_eq!(response.status(), Http::UNAUTHORIZED);
+    assert!(response.headers().get("idempotent-replayed").is_none());
+    assert_eq!(code(&response.json().await.unwrap()), "invalid_member");
+}
+
+#[derive(Default)]
+struct SwitchStripe {
+    customers: Mutex<HashMap<String, crate::sync::Customer>>,
+    unpaid: Mutex<Option<String>>,
+    account_reads: std::sync::atomic::AtomicUsize,
+    dispatch_read: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    pause_dispatch: bool,
+    mutations: Mutex<Vec<(String, String)>>,
+}
+
+impl SwitchStripe {
+    async fn respond(self: Arc<Self>, req: axum::extract::Request) -> Response {
+        use std::sync::atomic::Ordering::SeqCst;
+        let path = req.uri().path().to_string();
+        if req.method() == M::GET {
+            let payload = match path.as_str() {
+                "/v1/account" => {
+                    if self.account_reads.fetch_add(1, SeqCst) == 2 && self.pause_dispatch {
+                        self.dispatch_read.notify_one();
+                        self.release.notified().await;
+                    }
+                    json!({"id": "acct_fixture"})
+                }
+                "/v1/invoices" if self.unpaid.lock().unwrap().as_ref().is_some_and(|id| {
+                    req.uri().query().is_some_and(|query| query.contains(id))
+                }) => json!({"data": [{"id": "in_held", "amount_remaining": 1200}]}),
+                "/v1/invoices" | "/v1/prices" | "/v1/charges" => json!({"data": []}),
+                path if path.starts_with("/v1/subscriptions/") => {
+                    let id = path.trim_start_matches("/v1/subscriptions/");
+                    let customers = self.customers.lock().unwrap();
+                    let c = &customers[id];
+                    json!({
+                        "id": id, "customer": c.id, "status": c.sub_status, "currency": c.currency,
+                        "items": {"data": [{
+                            "id": c.subscription_item_id, "price": {"id": c.price_id}, "quantity": c.quantity,
+                            "current_period_start": c.period_end - 30 * 86_400, "current_period_end": c.period_end
+                        }]},
+                    })
+                }
+                _ => return Http::BAD_REQUEST.into_response(),
+            };
+            return Json(payload).into_response();
+        }
+        let body = axum::body::to_bytes(req.into_body(), 32 * 1024).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        self.mutations.lock().unwrap().push((path.clone(), body));
+        let payload = match path.as_str() {
+            "/v1/products" => json!({"id": "prod_fixture"}),
+            "/v1/prices" => json!({"id": "price_proposed"}),
+            "/v1/invoices/create_preview" => json!({"id": "upcoming_fixture", "total": 2100}),
+            "/v1/subscription_schedules" => json!({"id": "sub_sched_fixture"}),
+            "/v1/subscription_schedules/sub_sched_fixture" => json!({"id": "sub_sched_fixture"}),
+            _ => return Http::BAD_REQUEST.into_response(),
+        };
+        Json(payload).into_response()
+    }
+}
+
+async fn switch_fixture(pause_dispatch: bool) -> (Fx, Arc<SwitchStripe>, String) {
+    let stripe = Arc::new(SwitchStripe { pause_dispatch, ..Default::default() });
+    let mock = stripe.clone();
+    let address = serve_round_two(Router::new().fallback(move |req| mock.clone().respond(req))).await;
+    let (app, dir) = fixture::app(Opts::default());
+    for ws in app.workspaces.write().unwrap().values_mut() {
+        let ws = Arc::get_mut(ws).unwrap();
+        ws.st = ws.st.clone().for_test_server(address).unwrap();
+    }
+    let fx = Fx::serve(app, dir).await;
+    let mut p = seed(&fx).await;
+    let mut snap: crate::sync::Snapshot = fx.b.db.get("snapshot").unwrap().unwrap();
+    snap.account_id = "acct_fixture".into();
+    for c in snap.customers.iter_mut().filter(|c| matches!(c.id.as_str(), "cus_v1_brook" | "cus_v1_hollow")) {
+        let label = c.id.trim_start_matches("cus_v1_");
+        let sub = format!("sub_{label}");
+        c.subscription_id = Some(sub.clone());
+        c.subscription_item_id = Some(format!("si_{label}"));
+        c.price_id = format!("price_{label}");
+        c.items = 1;
+        c.quantity = 1;
+        c.sub_status = "active".into();
+        c.period_end = chrono::Utc::now().timestamp() + 21 * 86_400;
+        stripe.customers.lock().unwrap().insert(sub, c.clone());
+    }
+    // One flat price keeps this fixture focused on the subscription schedule.
+    p.models.truncate(1);
+    for tier in &mut p.models[0].tiers {
+        tier.components.truncate(1);
+        tier.components[0].kind = crate::pricing::Kind::Flat;
+        tier.components[0].source = None;
+    }
+    let model = p.models[0].id.clone();
+    fx.b.db.put("snapshot", &snap).unwrap();
+    fx.b.db.put("proposals", &p).unwrap();
+    fx.b.replay.lock().unwrap().proposals_hash = p.hash.clone();
+    let replay = crate::replay::run(fx.b.st.clone(), false, snap, p, fx.b.replay.clone()).await.unwrap();
+    fx.b.db.put("replay", &replay).unwrap();
+    stripe.mutations.lock().unwrap().clear();
+    flag(&fx, Flag::Approvals).await;
+    (fx, stripe, model)
+}
+
+async fn propose_round_two(fx: &Fx, model: &str) -> (Http, Value) {
+    send(fx.req(M::POST, "/v1/switches", None).header("cookie", fx.cookie())
+        .json(&json!({"model": model, "customers": ["cus_v1_brook", "cus_v1_hollow"]}))).await
+}
+
+fn confirmation(proposal: &Value) -> (&str, &str) {
+    (proposal["id"].as_str().unwrap(), proposal["confirmation_id"].as_str().unwrap())
+}
+
+async fn wait_for_dispatch_read(stripe: &SwitchStripe) {
+    tokio::time::timeout(std::time::Duration::from_secs(3), stripe.dispatch_read.notified())
+        .await.expect("confirmation should reach the final Stripe reads");
+}
+
+#[tokio::test]
+async fn round_two_a5_revalidates_http_credential_and_mcp_maker_before_dispatch() {
+    let mut results = Vec::new();
+    for mcp in [false, true] {
+        let (fx, stripe, model) = switch_fixture(true).await;
+        flag(&fx, Flag::McpWrite).await;
+        let (admin, maker) = fx.app.gov.add_member(&fx.b.id, Role::Admin, "approver", Actor::system("test")).await.unwrap();
+        let (status, created) = send(fx.req(M::POST, "/v1/keys", Some(&admin))
+            .json(&json!({"scopes": ["read", "switch:approve"]}))).await;
+        assert_eq!(status, Http::OK, "{created}");
+        let key_id = created["id"].as_str().unwrap();
+        let key = created["key"].as_str().unwrap();
+        let (status, proposal) = propose_round_two(&fx, &model).await;
+        assert_eq!(status, Http::CREATED, "{proposal}");
+        let (id, confirmation) = confirmation(&proposal);
+        let request = if mcp {
+            fx.req(M::POST, "/mcp", Some(key)).json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "confirm_switch", "arguments": {"switch": id, "confirmation_id": confirmation}}}))
+        } else {
+            confirm(&fx, id, Some(key), confirmation, "revoke-at-dispatch")
+        };
+        let sent = tokio::spawn(send(request));
+        wait_for_dispatch_read(&stripe).await;
+        if mcp {
+            assert!(fx.app.gov.revoke_member(&fx.b.id, &maker.id, Actor::system("test")).await.unwrap());
+        } else {
+            let response = fx.req(M::DELETE, &format!("/v1/keys/{key_id}"), None)
+                .header("cookie", fx.cookie()).send().await.unwrap();
+            assert!(response.status().is_success());
+        }
+        stripe.release.notify_one();
+        let (status, body) = sent.await.unwrap();
+        let refused = if mcp {
+            status == Http::OK && body["result"]["isError"] == true
+                && body["result"]["content"][0]["text"].as_str().is_some_and(|text| text.contains("forbidden_role"))
+        } else {
+            status == Http::UNAUTHORIZED && body["code"] == "key_revoked"
+        };
+        let wrote = !stripe.mutations.lock().unwrap().is_empty();
+        results.push((mcp, refused, wrote, status, body));
+    }
+    assert!(results.iter().all(|(_, refused, wrote, _, _)| *refused && !wrote), "{results:?}");
+}
+
+#[tokio::test]
+async fn round_two_a10_refuses_a_replay_for_an_old_subscription_item_and_price() {
+    let (fx, stripe, model) = switch_fixture(false).await;
+    let (status, proposal) = propose_round_two(&fx, &model).await;
+    assert_eq!(status, Http::CREATED, "{proposal}");
+
+    // A sync now sees a replacement item and price. The historical preview still belongs to the old item.
+    let mut snap: crate::sync::Snapshot = fx.b.db.get("snapshot").unwrap().unwrap();
+    let moved = snap.customers.iter_mut().find(|c| c.id == "cus_v1_hollow").unwrap();
+    moved.subscription_item_id = Some("si_new_hollow".into());
+    moved.price_id = "price_new_hollow".into();
+    stripe.customers.lock().unwrap().insert("sub_hollow".into(), moved.clone());
+    fx.b.db.put("snapshot", &snap).unwrap();
+
+    let (status, refused) = propose_round_two(&fx, &model).await;
+    assert_eq!(status, Http::CONFLICT, "{refused}");
+    assert_eq!(code(&refused), "stale_proposal");
+    assert!(refused["confirmation_id"].is_null());
+}
+
+#[tokio::test]
+async fn round_two_a11_restart_shows_a_claim_as_interrupted_without_dispatching() {
+    let (fx, stripe, model) = switch_fixture(true).await;
+    let admin = member(&fx, Role::Admin).await;
+    let (status, proposal) = propose_round_two(&fx, &model).await;
+    assert_eq!(status, Http::CREATED, "{proposal}");
+    let (id, confirmation) = confirmation(&proposal);
+    let pending = tokio::spawn(send(confirm(&fx, id, Some(&admin), confirmation, "once")));
+    wait_for_dispatch_read(&stripe).await;
+
+    // A fresh server starts from the persisted claim, without the old process's run state.
+    let (restarted, dir) = fixture::app(Opts::default());
+    {
+        let mut workspaces = restarted.workspaces.write().unwrap();
+        let copy = Arc::get_mut(workspaces.get_mut(DEFAULT_WS).unwrap()).unwrap();
+        copy.st = fx.b.st.clone().owned_by(DEFAULT_WS);
+    }
+    let copy = restarted.get(DEFAULT_WS).unwrap();
+    let claims: Value = fx.b.db.get("v1_switches").unwrap().unwrap();
+    assert_eq!(claims[0]["status"], "confirmed");
+    copy.db.put("v1_switches", &claims).unwrap();
+    let (restart_admin, approver) = restarted.gov.add_member(DEFAULT_WS, Role::Admin, "approver", Actor::system("test")).await.unwrap();
+    restarted.gov.set_flag(Flag::Approvals, flags::Scope::Workspace(DEFAULT_WS.into()), true, Actor::system("test")).await.unwrap();
+    // Copy the in-flight idempotency slot from the original request to the restored principal's scope.
+    let (fingerprint, created, schema): (String, i64, String) = fx.app.accounts.conn().query_row(
+        "select fingerprint, created, (select sql from sqlite_schema where name = 'v1_idempotency')
+         from v1_idempotency where key = 'once' and status = 0", [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    restarted.accounts.conn().execute_batch(&schema).unwrap();
+    restarted.accounts.conn().execute(
+        "insert into v1_idempotency (scope, key, fingerprint, status, created) values (?1, 'once', ?2, 0, ?3)",
+        rusqlite::params![format!("{DEFAULT_WS}|member:{}", approver.id), fingerprint, created],
+    ).unwrap();
+    let restarted = Fx::serve(restarted, dir).await;
+
+    let (status, row) = restarted.get(&format!("/v1/switches/{id}"), Some(&restart_admin), None).await;
+    assert_eq!(status, Http::OK, "{row}");
+    assert_eq!(row["status"], "interrupted", "{row}");
+    assert!(row["next"].as_str().is_some_and(|next| next.contains("Propose again")));
+    let (status, refused) = send(confirm(&restarted, id, Some(&restart_admin), confirmation, "once")).await;
+    assert_eq!((status, code(&refused)), (Http::CONFLICT, "conflict"));
+    assert!(refused["error"]["message"].as_str().unwrap().contains("interrupted"));
+    let saved: Value = copy.db.get("v1_switches").unwrap().unwrap();
+    assert_eq!(saved[0]["run_id"], claims[0]["run_id"]);
+    assert!(copy.db.get::<crate::switch::Run>("switch_run").unwrap().is_none());
+    assert!(stripe.mutations.lock().unwrap().is_empty());
+    pending.abort();
+}
+
+#[tokio::test]
+async fn round_two_a29_switch_batches_keep_known_holds_and_refuse_changed_eligibility() {
+    let hold = crate::finance::Note {
+        id: "lock".into(), kind: "price_lock".into(), customer_id: Some("cus_v1_brook".into()),
+        customer: "Brookline Tutors".into(), summary: "Price held through renewal".into(),
+        until: None, channel: "finance".into(), link: None, fictional: true, edited: false,
+    };
+    let (legacy, _, model) = switch_fixture(false).await;
+    legacy.b.db.put("finance_notes", &vec![hold.clone()]).unwrap();
+    let (status, run) = send(legacy.req(M::POST, "/api/switch", None).header("cookie", legacy.cookie())
+        .json(&json!({"model": model, "customers": ["cus_v1_hollow", "cus_v1_brook"]}))).await;
+    assert_eq!(status, Http::OK, "{run}");
+    assert_eq!(run["customers"], json!(["cus_v1_hollow"]));
+    assert!(run["steps"].as_array().unwrap().iter().any(|step| step["label"] == "held" && step["object"] == "cus_v1_brook"));
+
+    let (fx, stripe, model) = switch_fixture(false).await;
+    fx.b.db.put("finance_notes", &vec![hold]).unwrap();
+    let admin = member(&fx, Role::Admin).await;
+    let (status, proposal) = propose_round_two(&fx, &model).await;
+    assert_eq!(status, Http::CREATED, "{proposal}");
+    let (id, token) = confirmation(&proposal);
+    *stripe.unpaid.lock().unwrap() = Some("cus_v1_hollow".into());
+    let (status, refused) = send(confirm(&fx, id, Some(&admin), token, "eligibility-changed")).await;
+    assert_eq!(status, Http::CONFLICT, "{refused}");
+    assert_eq!(code(&refused), "stale_proposal", "{refused}");
+    assert!(stripe.mutations.lock().unwrap().is_empty());
+
+    *stripe.unpaid.lock().unwrap() = None;
+    let (status, proposal) = propose_round_two(&fx, &model).await;
+    assert_eq!(status, Http::CREATED, "{proposal}");
+    assert_eq!(proposal["diff"]["excluded"], json!({"cus_v1_brook": "finance_hold"}));
+    let (id, token) = confirmation(&proposal);
+    let (status, switched) = send(confirm(&fx, id, Some(&admin), token, "known-hold")).await;
+    assert_eq!(status, Http::OK, "{switched}");
+    assert!(switched["receipt"]["steps"].as_array().unwrap().iter()
+        .any(|step| step["label"] == "held" && step["object"] == "cus_v1_brook"));
+    // Wait for the asynchronous switch to report its schedule receipt.
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let (_, row) = fx.get(&format!("/v1/switches/{id}"), Some(&admin), None).await;
+            if row["status"] != "running" {
+                break row;
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(completed["status"], "done", "{completed}");
+    let mutations = stripe.mutations.lock().unwrap();
+    let schedules: Vec<_> = mutations.iter().filter(|(path, _)| path == "/v1/subscription_schedules").collect();
+    assert_eq!(schedules.len(), 1);
+    assert_eq!(schedules[0].1, "from_subscription=sub_hollow");
+}

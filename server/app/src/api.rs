@@ -489,6 +489,24 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
 /// a request with a pricelab api key: refused unless the key is known, live, for this
 /// workspace, in its environment and carries the scope. logs show the 12-character prefix only
 async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::keys::Scope) -> Result<(Arc<Ws>, crate::keys::KeyRecord), Response> {
+    let (ws, rec) = check_key_access(app, headers, key, scope).await?;
+    let prefix = crate::keys::shown_prefix(key);
+    let class = if scope == crate::keys::Scope::IngestWrite { crate::platform::limits::Class::Ingest } else { crate::platform::limits::Class::Reads };
+    if let Err(wait) = app.gov.limits.take(&rec.id, class, std::time::Instant::now()) {
+        tracing::info!(target: "pricelab::keys", key = %prefix, wait, "api key rate limited");
+        let mut res = refusal(StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("Too many requests for this key. Try again in {wait} s"));
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        return Err(res);
+    }
+    let now = chrono::Utc::now().timestamp();
+    ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
+    app.keys.touch(&rec, now);
+    tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %crate::platform::handle(&ws.id), scope = scope.as_str(), "api key accepted");
+    Ok((ws, rec))
+}
+
+/// the key checks without the rate limit or a touch, also used to check a key again before a switch runs
+async fn check_key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::keys::Scope) -> Result<(Arc<Ws>, crate::keys::KeyRecord), Response> {
     use crate::keys::{Refusal, bound, identify, permit, shown_prefix};
     let prefix = shown_prefix(key);
     if !app.keys.enabled() {
@@ -529,21 +547,19 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
     }
     bound(rec, ws_account(&ws), app.ingest_token.is_some()).map_err(refuse)?;
     permit(rec, scope, ws_env(&ws)).map_err(refuse)?;
-    let class = if scope == crate::keys::Scope::IngestWrite { crate::platform::limits::Class::Ingest } else { crate::platform::limits::Class::Reads };
-    if let Err(wait) = app.gov.limits.take(&rec.id, class, std::time::Instant::now()) {
-        tracing::info!(target: "pricelab::keys", key = %prefix, wait, "api key rate limited");
-        let mut res = refusal(StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("Too many requests for this key. Try again in {wait} s"));
-        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
-        return Err(res);
-    }
-    let now = chrono::Utc::now().timestamp();
-    ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
-    app.keys.touch(rec, now);
-    tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %crate::platform::handle(id.as_str()), scope = scope.as_str(), "api key accepted");
     Ok((ws, rec.clone()))
 }
 
 pub fn router(app: App) -> Router {
+    let mut workspaces = app.workspaces.write().unwrap();
+    workspaces.retain(|_, ws| match v1::act::recover(&ws.db) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!("could not recover switch proposals: {}", error.message);
+            false
+        }
+    });
+    drop(workspaces);
     table()
         .router
         // inside the gate: an Idempotency-Key is kept per workspace, after the caller is known
@@ -862,7 +878,7 @@ fn connect_cfg(app: &App, req: &ConnectReq) -> Config {
     cfg
 }
 
-fn data_dir(cfg: &Config) -> String {
+pub(crate) fn data_dir(cfg: &Config) -> String {
     std::path::Path::new(&cfg.db_path).parent().map(|p| p.display().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| ".".into())
 }
 
@@ -1638,34 +1654,65 @@ pub(crate) struct SwitchReq {
     pub(crate) customers: Vec<String>,
 }
 
+enum SwitchFailure {
+    App(ApiError),
+    Approval(v1::error::V1Error),
+}
+
+impl From<ApiError> for SwitchFailure {
+    fn from(error: ApiError) -> Self {
+        Self::App(error)
+    }
+}
+
+impl From<anyhow::Error> for SwitchFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::App(error.into())
+    }
+}
+
+impl From<v1::error::V1Error> for SwitchFailure {
+    fn from(error: v1::error::V1Error) -> Self {
+        Self::Approval(error)
+    }
+}
+
 async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchReq>) -> R<switch::Run> {
-    Ok(Json(begin_switch(app, ws, req, None).await?))
+    let run = begin_switch(app, ws, req, None).await.map_err(|error| match error {
+        SwitchFailure::App(error) => error,
+        SwitchFailure::Approval(error) => bad(error.status, error.message),
+    })?;
+    Ok(Json(run))
 }
 
 /// check and start a switch in the background, for the app and for a confirmed /v1 proposal
-async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(String, v1::act::Execution)>) -> Result<switch::Run, ApiError> {
+async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(String, v1::act::Execution, &v1::Principal)>) -> Result<switch::Run, SwitchFailure> {
     writable(&app, &ws, "run the switch")?;
     if ws.link.as_ref().is_some_and(|l| l.1 == oauth::AppKind::Reader) {
-        return Err(bad(StatusCode::UPGRADE_REQUIRED, "Moving customers needs permission to write to your Stripe account. Review what pricelab will change, then grant it"));
+        return Err(bad(StatusCode::UPGRADE_REQUIRED, "Moving customers needs permission to write to your Stripe account. Review what pricelab will change, then grant it").into());
     }
     if ws.st.is_live() {
         let (_, db) = app.billing_for(&ws);
         if outcome::state(&db, &ws.id)?.and_then(|s| s.subscription).is_none() {
-            return Err(bad(StatusCode::PAYMENT_REQUIRED, "Add a card on Your bill before a live switch. Nothing is charged until moved customers pay more"));
+            return Err(bad(StatusCode::PAYMENT_REQUIRED, "Add a card on Your bill before a live switch. Nothing is charged until moved customers pay more").into());
         }
     }
+    let approved = match approved {
+        Some((id, plan, who)) => Some((id, plan.recheck(&ws, &req.model, &req.customers).await?, who)),
+        None => None,
+    };
     let (snap, p) = match approved.as_ref() {
-        Some((_, plan)) => (plan.snapshot.clone(), plan.proposals.clone()),
+        Some((_, plan, _)) => (plan.snapshot.clone(), plan.proposals.clone()),
         None => (
             ws.db.get("snapshot")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Check margin first"))?,
             ws.db.get("proposals")?.ok_or_else(|| bad(StatusCode::CONFLICT, "Suggest pricing models first"))?,
         ),
     };
     if !p.models.iter().any(|m| m.id == req.model) {
-        return Err(bad(StatusCode::BAD_REQUEST, "Unknown pricing model"));
+        return Err(bad(StatusCode::BAD_REQUEST, "Unknown pricing model").into());
     }
     let valid: Vec<String> =
-        req.customers.into_iter().filter(|id| snap.customers.iter().any(|c| &c.id == id)).collect();
+        req.customers.iter().filter(|id| snap.customers.iter().any(|c| &c.id == *id)).cloned().collect();
     // a running price lock or custom deal from the finance notes keeps a customer where they are
     let notes: Vec<finance::Note> = ws.db.get("finance_notes")?.unwrap_or_default();
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
@@ -1678,16 +1725,16 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
         })
         .collect();
     let valid: Vec<String> = valid.into_iter().filter(|v| !held.iter().any(|(id, _)| id == v)).collect();
-    if approved.as_ref().is_some_and(|(_, plan)| plan.schedule.len() != valid.len()) {
-        return Err(bad(StatusCode::CONFLICT, "Every approved customer needs an eligible subscription and no active hold"));
-    }
     // locked guardrails: checked here, on the server, against stripe as it is now. a blocked customer is skipped and logged
     let replay_now: Option<Replay> = match approved.as_ref() {
-        Some((_, plan)) => Some(plan.replay.clone()),
+        Some((_, plan, _)) => Some(plan.replay.clone()),
         None => ws.db.get("replay")?,
     };
     let picked: Vec<&crate::sync::Customer> = snap.customers.iter().filter(|c| valid.contains(&c.id)).collect();
-    let accounts = account_blocks(&ws, &picked, true).await?;
+    let accounts = match &approved {
+        Some((_, plan, _)) => plan.account_guards.iter().map(|(id, block)| (id.clone(), Some(block.clone()))).collect(),
+        None => account_blocks(&ws, &picked, true).await?,
+    };
     let mut guarded: Vec<(String, String)> = vec![];
     let mut entries = vec![];
     for c in &picked {
@@ -1698,38 +1745,38 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
         }
     }
     guard::log(&ws.db, entries)?;
-    let valid: Vec<String> = valid.into_iter().filter(|v| !guarded.iter().any(|(id, _)| id == v)).collect();
-    if valid.is_empty() && !guarded.is_empty() {
-        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is blocked by a locked rule. {}", guarded[0].1)));
+    let mut held: Vec<(String, String)> = held.into_iter().chain(guarded.iter().cloned()).collect();
+    if let Some((_, plan, _)) = &approved {
+        for customer in picked.iter().filter(|c| !plan.schedule.contains_key(&c.id) && !guarded.iter().any(|(id, _)| id == &c.id)) {
+            held.push((customer.id.clone(), format!("Skipped {}: no eligible subscription", customer.name)));
+        }
     }
-    let held: Vec<(String, String)> = held.into_iter().chain(guarded).collect();
+    let valid: Vec<String> = valid.into_iter().filter(|v| !held.iter().any(|(id, _)| id == v)).collect();
+    if valid.is_empty() && !guarded.is_empty() {
+        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is blocked by a locked rule. {}", guarded[0].1)).into());
+    }
     if valid.is_empty() && !held.is_empty() {
-        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is on hold. {}", held[0].1)));
+        return Err(bad(StatusCode::CONFLICT, format!("Every customer you picked is on hold. {}", held[0].1)).into());
     }
     if valid.is_empty() {
-        return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer"));
+        return Err(bad(StatusCode::BAD_REQUEST, "Pick at least one customer").into());
     }
     let (run_id, replay, bound_schedule) = match approved {
-        Some((id, plan)) => {
-            if !held.is_empty() || plan.schedule.len() != valid.len() {
-                return Err(bad(StatusCode::CONFLICT, "Every approved customer needs an eligible subscription and no active hold"));
-            }
-            plan.recheck(&ws, &req.model, &valid).await.map_err(|e| bad(e.status, e.message))?;
+        Some((id, plan, who)) => {
+            v1::act::authorize_dispatch(&app, &ws, who).await?;
+            plan.check_local(&ws, &req.model, &req.customers)?;
             (id, Some(plan.replay), Some(plan.schedule))
         }
         None => (uuid::Uuid::new_v4().to_string(), ws.db.get("replay")?, None),
     };
     if replay.as_ref().map(|r| r.proposals_hash != p.hash).unwrap_or(true) {
-        return Err(bad(StatusCode::CONFLICT, "The pricing models changed after the last replay. Replay again before you switch"));
-    }
-    if bound_schedule.is_some() && !app.gov.flag_on(crate::platform::flags::Flag::Approvals, &ws.id).await {
-        return Err(bad(StatusCode::FORBIDDEN, "Switch approvals are off in this workspace"));
+        return Err(bad(StatusCode::CONFLICT, "The pricing models changed after the last replay. Replay again before you switch").into());
     }
     let model_name = p.models.iter().find(|m| m.id == req.model).map(|m| m.name.clone()).unwrap_or_default();
     let previous = {
         let mut r = ws.switch.lock().unwrap();
         if r.status == "running" {
-            return Err(bad(StatusCode::CONFLICT, "A switch is already running"));
+            return Err(bad(StatusCode::CONFLICT, "A switch is already running").into());
         }
         std::mem::replace(
             &mut *r,
@@ -1768,7 +1815,7 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
         )
         .await;
         let ok = res.is_ok();
-        {
+        let run = {
             let mut r = ws2.switch.lock().unwrap();
             r.finished_at = chrono::Utc::now().timestamp();
             match res {
@@ -1778,9 +1825,14 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
                     r.error = Some(format!("{e:#}"));
                 }
             }
-        }
-        let run = ws2.switch.lock().unwrap().clone();
-        let _ = ws2.db.put("switch_run", &run);
+            if let Err(error) = ws2.db.put("switch_run", &*r) {
+                tracing::error!(run = %r.id, "could not persist switch receipt: {error:#}");
+            }
+            if let Err(error) = v1::act::finish(&ws2, &r) {
+                tracing::error!(run = %r.id, "could not persist proposal result: {}", error.message);
+            }
+            r.clone()
+        };
         if ok {
             if let Err(e) = outcome::record_moved(&ws2.db, &run, &snap2) {
                 tracing::warn!("could not record moved customers: {e:#}");
