@@ -49,6 +49,11 @@ impl SimulationKey {
 #[derive(Clone)]
 pub struct Sandbox(Arc<Inner>);
 
+/// The router must have routes before the sandbox can protect them.
+#[derive(Debug, thiserror::Error)]
+#[error("add routes before applying pricelab sandbox middleware")]
+pub struct NoRoutes;
+
 struct Inner {
     api: Client,
     input: QuoteRequest,
@@ -115,8 +120,17 @@ impl Sandbox {
 
     /// Protect routes already present in this router. Apply application authentication outside
     /// this middleware. The protected handler runs after pricelab acknowledges the receipt.
-    pub fn protect<S: Clone + Send + Sync + 'static>(&self, router: Router<S>) -> Router<S> {
-        router.route_layer(middleware::from_fn_with_state(self.clone(), handle))
+    ///
+    /// # Errors
+    /// Returns `NoRoutes` when the router has no routes to protect.
+    pub fn protect<S: Clone + Send + Sync + 'static>(
+        &self,
+        router: Router<S>,
+    ) -> Result<Router<S>, NoRoutes> {
+        if !router.has_routes() {
+            return Err(NoRoutes);
+        }
+        Ok(router.route_layer(middleware::from_fn_with_state(self.clone(), handle)))
     }
 }
 

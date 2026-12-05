@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         key.clone(),
     );
-    let (protected, protected_server) = serve(sandbox.protect(route)).await?;
+    let (protected, protected_server) = serve(sandbox.protect(route)?).await?;
     let http = reqwest::Client::new();
     let before = http.get(bare).send().await?;
     println!("route without middleware: {}", before.status());

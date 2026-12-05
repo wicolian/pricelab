@@ -15,7 +15,7 @@ Quote and receipt methods use `/v1/quotes` and `/v1/paid-requests`. AUDR ingest 
 
 ## Sandbox HTTP 402 for Axum
 
-`pricelab-402` wraps the routes already present in an Axum router. Configure a `QuoteRequest` for that route group, generate a `SimulationKey`, and apply `Sandbox::protect`. Put application authentication outside the sandbox layer. Share the simulation key with the authorized test runner through your test environment.
+`pricelab-402` wraps the routes already present in an Axum router. Configure a `QuoteRequest` for that route group, generate a `SimulationKey`, and apply `Sandbox::protect` after adding routes. An empty router returns a setup error. Put application authentication outside the sandbox layer. Share the simulation key with the authorized test runner through your test environment.
 
 1. Call the protected route. HTTP 402 includes the API quote, x402 v2 `PAYMENT-REQUIRED` and MPP `WWW-Authenticate`.
 2. Repeat the method and URI on the same middleware instance. Send the returned `pricelab-quote-id` and the separate `pricelab-test-key`.

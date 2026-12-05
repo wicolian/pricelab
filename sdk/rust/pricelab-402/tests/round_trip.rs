@@ -13,7 +13,9 @@ use axum::{
     routing::{get, post},
 };
 use mpp::protocol::core::Base64UrlJson;
-use pricelab_402::{QUOTE_ID_HEADER, Sandbox, SimulationKey, TEST_KEY_HEADER, TEST_RECEIPT_HEADER};
+use pricelab_402::{
+    NoRoutes, QUOTE_ID_HEADER, Sandbox, SimulationKey, TEST_KEY_HEADER, TEST_RECEIPT_HEADER,
+};
 use pricelab_sdk::{Client, PaidRequest, QuoteRequest};
 use serde_json::{Value, json};
 use x402_types::util::Base64Bytes;
@@ -62,8 +64,14 @@ async fn sandbox_retries_keep_one_receipt_and_one_handler_execution() {
             async { "done" }
         }
     });
-    let protected =
-        Sandbox::new(api, input, key.clone()).protect(Router::new().route("/answer", handler));
+    let sandbox = Sandbox::new(api, input, key.clone());
+    assert!(matches!(
+        sandbox.protect(Router::<()>::new()),
+        Err(NoRoutes)
+    ));
+    let protected = sandbox
+        .protect(Router::new().route("/answer", handler))
+        .unwrap();
     let url = format!("{}/answer", serve(protected).await);
     let http = reqwest::Client::new();
     let id = get_challenge(&http, &url).await;
@@ -162,7 +170,9 @@ async fn a_challenge_with_a_different_body_and_header_is_refused() {
         customer: None,
     };
     let sandbox = Sandbox::new(api, input, SimulationKey::generate());
-    let router = sandbox.protect(Router::new().route("/answer", get(|| async { "done" })));
+    let router = sandbox
+        .protect(Router::new().route("/answer", get(|| async { "done" })))
+        .unwrap();
     let response = reqwest::get(format!("{}/answer", serve(router).await))
         .await
         .unwrap();
