@@ -13,7 +13,7 @@ AI providers: ![OpenAI](https://img.shields.io/badge/OpenAI-000000) ![Anthropic]
 Coding agents: ![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?logo=claude&logoColor=white) ![Codex](https://img.shields.io/badge/Codex-000000)<br>
 Finance context: ![Slack](https://img.shields.io/badge/Slack-4A154B)
 
-**Live demo:** https://pricelab.kelashik.workers.dev. Open the link and the demo data loads, view only. Bring your own Stripe sandbox key to run the switch (it stays in server memory only, never on disk, and is dropped after 6 idle hours), or sign in with **Continue with Stripe**. Pricing: free to find the leak, then 1% of your Stripe revenue, $9 to $499 a month ([details](#pricing)).
+**Live demo:** https://pricelab.kelashik.workers.dev. Open the link and the demo data loads, view only. Bring your own Stripe sandbox key to run the switch (it stays in server memory only, never on disk, and is dropped after 6 idle hours), or sign in with **Continue with Stripe**. Signed-out visitors land on a one-page pitch (also at `/pitch`). The **Start here** card walks six steps from sign up to payment; on the demo the one writable step is paying pricelab itself with test card 4242, and the **Your bill** page flips to Paid from the signed webhook. Pricing: free to find the leak, then 1% of your Stripe revenue, $9 to $499 a month ([details](#pricing)).
 
 ## Try it
 
@@ -39,9 +39,9 @@ Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --re
 
 ## How it works
 
-1. **Workspace** imports your products, prices, meters, customers and invoices from Stripe.
+1. **Connections** imports your products, prices, meters, customers and invoices from Stripe.
 2. **Margin** lines up what each customer paid with the AI cost they created, by feature and by plan, and flags losses every week.
-3. **Pricing** drafts seat plus overage, unified credits and pay per output from your unit costs. An LLM then tunes and explains them.
+3. **Pricing** drafts seat plus overage, unified credits and pay per output from your unit costs, at the target margin on AI usage you pick (50 to 80% on the page, 67% by default, so usage is priced at about 3x what it costs you). An LLM then tunes and explains them inside rails that keep that margin. The Margin, Replay and Switch pages colour each margin against that target, and Connections shows the markup it means.
 4. **Replay** asks Stripe to price every customer, month and model with an invoice preview.
 5. **Guardrails** are rules the server checks before it writes anything to Stripe: the first new bill is at most 50% above the last one, no bill goes above $2,000 a month, the new price starts at the first renewal at least 30 days away, and no customer with an open dispute or an unpaid invoice is moved. A blocked customer is skipped and the block is logged with its rule.
 6. **Switch** creates the prices in Stripe, moves customers at renewal with subscription schedules, caps the first new bill with a credit grant, and shows that first bill on a test clock.
@@ -53,15 +53,15 @@ Without Docker: run `pnpm install && pnpm build` in `web/`, then `cargo run --re
 
 **Weekly alert** posts the weekly margin check to a Slack channel: the headline, gross margin, who loses money and the leak a month, with a link back. Open **Margin**, then **Weekly alert**, paste a Slack incoming webhook and press **Send a test now**. The webhook is sealed with the server key and pricelab posts only to `hooks.slack.com`. The public demo shows the preview only.
 
-**Local prices** shows what a customer abroad pays for each price of the recommended model, in 12 currencies. Open **Models**, then **Local prices**. Two numbers sit side by side and are labelled: what **Stripe converts** (Adaptive Pricing at checkout, at Stripe's live rate read from the FX Quotes API, plus the 2 to 4% the customer pays on top) and what **pricelab suggests** as a manual currency price (the US price scaled by the local price level from the World Bank PPP conversion factor, never under half the US price because AI cost is billed in dollars). **Copy currency_options** gives the suggested prices ready for a Stripe price; **Download CSV** gives the table. The replay prices a customer who pays in another currency in that currency, at the price pricelab suggests, and counts them in dollars at Stripe's rate in the totals.
+**Local prices** shows what a customer abroad pays for each price of the recommended model, in 12 currencies. Open **Pricing**, then **Local prices by country** in the menu next to the title. Two numbers sit side by side and are labelled: what **Stripe converts** (Adaptive Pricing at checkout, at Stripe's live rate read from the FX Quotes API, plus the 2 to 4% the customer pays on top) and what **pricelab suggests** as a manual currency price (the US price scaled by the local price level from the World Bank PPP conversion factor, never under half the US price because AI cost is billed in dollars). **Copy currency_options** gives the suggested prices ready for a Stripe price; **Download CSV** gives the table. The replay prices a customer who pays in another currency in that currency, at the price pricelab suggests, and counts them in dollars at Stripe's rate in the totals.
 
-**Claude, ChatGPT and other MCP clients** can ask pricelab about your margin. Open **Margin**, then **Connect to Claude or ChatGPT**, make a key and paste the address into your AI app. The MCP server at `/mcp` speaks streamable HTTP and has five read-only tools: `margin_summary`, `losing_customers`, `replay_results`, `pricing_models` and `data_sources_coverage`. A key opens one workspace and can change nothing; pricelab keeps only its hash, so it is shown once. Send it as `Authorization: Bearer plm_...` or as part of the address (`/mcp/plm_...`) for apps that take only a URL. The public demo answers at `/mcp/demo` with demo data only:
+**Claude, ChatGPT and other MCP clients** can ask pricelab about your margin. Open **AI chat** in the sidebar (or **Ask in Claude or ChatGPT** in the Margin menu), make a key and paste the address into your AI app. The MCP server at `/mcp` speaks streamable HTTP and has five read-only tools: `margin_summary`, `losing_customers`, `replay_results`, `pricing_models` and `data_sources_coverage`. A key opens one workspace and can change nothing; pricelab keeps only its hash, so it is shown once. Send it as `Authorization: Bearer plm_...` or as part of the address (`/mcp/plm_...`) for apps that take only a URL. The public demo answers at `/mcp/demo` with demo data only:
 
 ```
 claude mcp add --transport http pricelab https://pricelab.kelashik.workers.dev/mcp/demo
 ```
 
-**Under the hood** (top right) shows every Stripe, Metronome and LLM call live, with the reason for it.
+**Under the hood** (in the sidebar, under More tools) shows every Stripe, Metronome and LLM call live, with the reason for it.
 
 ## Stripe and Metronome APIs used
 
@@ -107,11 +107,11 @@ npx github:wicolian/pricelab init        # in your app's folder; --dry-run to wr
 6. **Pricing page.** Give it your public pricing page (`--pricing-url`) and up to three competitor pages (`--competitor`, repeatable). It reads them and stores the plans it finds, so the pricing step can explain itself against them.
 7. **Report.** Coverage in dollars and percent, and the gaps, biggest first.
 
-Every call goes to your own providers only, and lands in a local audit log (`.pricelab/audit.log` in that folder) with no keys or bodies. The **Data** page shows the same report in the app; on the demo the AI provider side is labelled example data.
+Every call goes to your own providers only, and lands in a local audit log (`.pricelab/audit.log` in that folder) with no keys or bodies. The **AI cost sources** page shows the same report in the app; on the demo the AI provider side is labelled example data.
 
 ## Pricing context
 
-The pricing step reads your public pricing page and up to three competitor pages, and turns each into plans: price, currency, billing period, unit, what is included, limits, overage, free tier, and who the page sells to. Any price that is not in the page text is marked "Check this", and you can correct every field. The three models are then explained against that context, and each sentence carries chips for its sources (pricing page, Stripe, AI cost, the proposal, a competitor). pricelab checks every sentence after the model writes it and drops any that quotes a number found in no source; "How this was worked out" lists every fact it could use. Pages are fetched over https only, on port 443, with a 12 second timeout and a 2 MB cap, and any address that resolves to a private, loopback or link-local network is refused at every redirect. With no LLM key, a plain parser reads the plans and the explanations are written from the same facts. The demo reads a fictional tutorly page and two fictional competitors served by the app itself (`/demo/tutorly/pricing`), all prepared at startup.
+The pricing step reads your public pricing page and up to three competitor pages, and turns each into plans: price, currency, billing period, unit, what is included, limits, overage, free tier, and who the page sells to. Any price that is not in the page text is marked "Check this", and you can correct every field. The three models are then explained against that context, and each sentence carries chips for its sources (pricing page, Stripe, AI cost, the proposal, a competitor). pricelab checks every sentence after the model writes it and drops any that quotes a number found in no source; "How this was worked out" lists every fact it could use. Pages are fetched over https only, on port 443, with a 12 second timeout and a 2 MB cap, and any address that resolves to a private, loopback or link-local network is refused at every redirect. With no LLM key, a plain parser reads the plans and the explanations are written from the same facts. The demo reads a fictional pipwick page and two fictional competitors, Larkhook and Mossbyte, served by the app itself (`/demo/pipwick/pricing`), all prepared at startup.
 
 ## AI cost
 
@@ -122,7 +122,7 @@ curl -X POST localhost:8080/api/cost-events -H 'content-type: application/json' 
   -d '[{"id":"call_1","customer":"cus_123","feature":"pipwick_agent_run","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":1796000000}]'
 ```
 
-Or set a cost per unit for each meter on the workspace page.
+Or set a cost per unit for each meter on the **Connections** page. Pricing drafts charge a multiple of these costs set by your target margin.
 
 ## Screens
 
@@ -130,7 +130,7 @@ Or set a cost per unit for each meter on the workspace page.
 |---|---|
 | ![replay](docs/img/replay.png) | ![switch](docs/img/switch.png) |
 
-On the demo business, Stripe ran 405 invoice previews in 25 seconds. Unified credits takes it from 46.6% to 65.2% gross margin with no customer losing money, and the switch goes live with a paid first invoice on a test clock.
+On the demo business (pipwick, a fictional AI coding assistant), Stripe ran 405 invoice previews. Unified credits takes it from 47.5% to 79.0% gross margin and from 7 customers losing money to none, and the switch goes live with a paid first invoice on a test clock.
 
 ## Pricing
 
