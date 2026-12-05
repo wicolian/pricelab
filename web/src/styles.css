@@ -1446,3 +1446,4 @@ button.mm-row:active { transform: scale(0.99); }
 .replay-note b { color: var(--ink); }
 .num-cap { display: block; font-size: 12px; font-weight: 400; color: var(--ink-3); white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+@media (max-width: 760px) { .num-cap { display: none; } }
