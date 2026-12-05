@@ -41,14 +41,14 @@ export function showPitch(path: string, state: AppState | null): boolean {
 }
 
 // 45 customers in the pipwick sandbox, 90 days. 7 cost more in AI than they pay today;
-// after the replay none do, and 24 of the 45 bills stay exactly the same.
+// after the replay none do, and 25 of the 45 bills stay exactly the same.
 const CUSTOMERS = 45
 const LOSING = new Set([3, 9, 16, 22, 27, 35, 41])
-const SAME_AFTER = new Set([0, 1, 2, 4, 5, 7, 8, 10, 12, 13, 14, 17, 19, 20, 23, 24, 26, 29, 31, 32, 36, 38, 40, 43])
+const SAME_AFTER = new Set([0, 1, 2, 4, 5, 7, 8, 10, 12, 13, 14, 17, 19, 20, 23, 24, 26, 29, 31, 32, 36, 38, 40, 43, 44])
 
 function Plates({ after }: { after?: boolean }) {
   return (
-    <div className="pt-plates" role="img" aria-label={after ? '45 customers, none losing money, 24 bills unchanged' : '45 customers, 7 losing money'}>
+    <div className="pt-plates" role="img" aria-label={after ? '45 customers, none losing money, 25 bills unchanged' : '45 customers, 7 losing money'}>
       {Array.from({ length: CUSTOMERS }, (_, i) => {
         const kind = after ? (SAME_AFTER.has(i) ? 'same' : 'new') : LOSING.has(i) ? 'loss' : 'ok'
         return <span key={i} className={'pt-plate ' + kind} />
@@ -123,7 +123,7 @@ const ANSWERS = [
   },
   {
     q: 'Is it fair',
-    a: 'At most 50% more per step, notice before any change, and 24 of 45 bills do not change at all. The server refuses to switch a customer with an open dispute or an unpaid invoice.',
+    a: 'At most 50% more per step, notice before any change, and 25 of 45 bills do not change at all. The server refuses to switch a customer with an open dispute or an unpaid invoice.',
   },
 ]
 
@@ -205,14 +205,14 @@ export default function Pitch({ onDemo, onSignUp, onSignIn }: { onDemo: () => vo
             <figure className="pt-panel">
               <figcaption>
                 <span className="pt-when">After the replay</span>
-                <span className="pt-big pt-gain">79.2%</span>
+                <span className="pt-big pt-gain">79.0%</span>
                 <span className="pt-sub">gross margin, with Unified credits</span>
               </figcaption>
               <Plates after />
               <p className="pt-key">
                 <b className="pt-gain">0 customers</b> lose money.
                 <br />
-                <span className="pt-plate same" aria-hidden /> 24 bills stay the same
+                <span className="pt-plate same" aria-hidden /> 25 bills stay the same
                 <span className="pt-gap" />
                 <span className="pt-plate new" aria-hidden /> 21 get a new price
               </p>
@@ -220,7 +220,7 @@ export default function Pitch({ onDemo, onSignUp, onSignIn }: { onDemo: () => vo
           </div>
 
           <div className="pt-worst">
-            <p className="pt-worst-t">The heaviest customer paid $5,700 and used $11,210 of AI.</p>
+            <p className="pt-worst-t">The heaviest customer paid $5,700 and used $11,203 of AI.</p>
             <div className="pt-bars" aria-hidden>
               <span className="pt-bar-row">
                 <span className="pt-bar-l">Paid</span>
@@ -230,7 +230,7 @@ export default function Pitch({ onDemo, onSignUp, onSignIn }: { onDemo: () => vo
               <span className="pt-bar-row">
                 <span className="pt-bar-l">AI cost</span>
                 <span className="pt-bar-track"><span className="pt-bar-fill cost" style={{ width: '100%' }} /></span>
-                <span className="pt-bar-v">$11,210</span>
+                <span className="pt-bar-v">$11,203</span>
               </span>
             </div>
           </div>
