@@ -200,6 +200,7 @@ fn price_rate(p: &Price) -> String {
 
 /// the Stripe mapping of every block of a contract
 #[must_use]
+#[tracing::instrument(level = "debug", skip_all, fields(contract = %c.id))]
 pub fn map(c: &Contract) -> Vec<Mapping> {
     let mut out: Vec<Mapping> = c
         .list
