@@ -3,7 +3,7 @@
 //! - an owner or admin (or a key with `webhooks:write`) adds an endpoint: a url and the
 //!   events it wants. the answer shows the endpoint's signing secret once.
 //! - every delivery is a POST with a json event and the header
-//!   `Pricelab-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`.
+//!   `pricelab-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`.
 //!   a receiver checks the HMAC and refuses a `t` more than 5 minutes old ([`verify`]).
 //! - a delivery that does not get a 2xx is tried again after 30 s, 2 min, 10 min, 1 h and
 //!   6 h, then marked failed. every try is in the delivery log.
@@ -112,7 +112,8 @@ pub fn verify(secret: &str, header: &str, body: &[u8], now: i64) -> Result<(), V
 
 /// https anywhere public; plain http only to this machine (a local test receiver).
 /// private, link-local and other internal addresses are refused
-pub fn check_url(raw: &str) -> Result<reqwest::Url, V1Error> {
+/// `local`: this server runs on this machine, so a receiver on this machine is allowed (see `local_server`)
+pub fn check_url(raw: &str, local: bool) -> Result<reqwest::Url, V1Error> {
     let bad = |m: &str| V1Error::new(StatusCode::BAD_REQUEST, Code::DestinationNotAllowed, m);
     let url = reqwest::Url::parse(raw.trim()).map_err(|_| bad("That is not a url"))?;
     if !url.username().is_empty() || url.password().is_some() {
@@ -127,6 +128,9 @@ pub fn check_url(raw: &str) -> Result<reqwest::Url, V1Error> {
     };
     if internal {
         return Err(bad("Webhooks cannot go to a private or internal address"));
+    }
+    if loopback && !local {
+        return Err(bad("Webhooks cannot go to this server's own machine"));
     }
     match (url.scheme(), loopback) {
         ("https", _) | ("http", true) => Ok(url),
@@ -157,8 +161,8 @@ fn internal_ip(ip: IpAddr) -> bool {
 /// check the url, then look the name up and check every address it gives: a public name that
 /// points at a private or loopback address is refused. returns the address to connect to, so the
 /// delivery goes to the address that was checked (no second lookup can move it)
-pub async fn vet(raw: &str) -> Result<(reqwest::Url, Option<(String, SocketAddr)>), V1Error> {
-    let url = check_url(raw)?;
+pub async fn vet(raw: &str, local: bool) -> Result<(reqwest::Url, Option<(String, SocketAddr)>), V1Error> {
+    let url = check_url(raw, local)?;
     let bad = |m: &str| V1Error::new(StatusCode::BAD_REQUEST, Code::DestinationNotAllowed, m);
     let host = host_of(&url).ok_or_else(|| bad("The url has no host"))?;
     // an address in the url, or this machine by name: nothing to look up
@@ -270,7 +274,7 @@ fn endpoint_out(e: &EndpointRow, secret: Option<String>) -> EndpointOut {
 pub async fn create(State(app): State<App>, c: Ctx<HooksScope>, Json(req): Json<EndpointIn>) -> Result<(StatusCode, Json<EndpointOut>), V1Error> {
     need_flag(&app, &c.ws, Flag::WebhooksOut).await?;
     need_writable(c.demo, "add a webhook")?;
-    let (url, _) = vet(&req.url).await?;
+    let (url, _) = vet(&req.url, super::local_server(&app)).await?;
     let mut events: Vec<String> = req.events.iter().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
     events.sort();
     events.dedup();
@@ -509,7 +513,7 @@ async fn deliver_one(app: &App, ws: &Ws, id: &str) {
     };
     // checked when saved; checked again now (a name can be pointed somewhere else later),
     // and the request goes to the address just checked
-    let client = match vet(&ep.url).await {
+    let client = match vet(&ep.url, super::local_server(app)).await {
         Err(e) => {
             close("failed", None, Some(e.message), now);
             return;
@@ -648,18 +652,27 @@ mod tests {
     #[tokio::test]
     async fn a_public_name_that_points_at_this_machine_is_refused() {
         // "localhost." style names and names that resolve to loopback are not this machine's test receiver
-        let e = vet("https://localtest.me/hook").await.err();
+        let e = vet("https://localtest.me/hook", true).await.err();
         // offline boxes cannot resolve it: then it is refused as not resolving, never allowed
         assert_eq!(e.map(|e| e.code), Some(Code::DestinationNotAllowed));
     }
 
     #[test]
+    fn a_hosted_server_never_sends_a_webhook_to_its_own_machine() {
+        for url in ["http://127.0.0.1:9000/hook", "http://localhost:9000/hook", "https://127.0.0.1/hook", "https://[::1]/hook"] {
+            let e = check_url(url, false).err().unwrap_or_else(|| panic!("{url} was allowed"));
+            assert_eq!(e.code, Code::DestinationNotAllowed, "{url}");
+        }
+        assert!(check_url("https://hooks.example.com/pricelab", false).is_ok());
+    }
+
+    #[test]
     fn webhooks_go_to_public_https_or_to_this_machine_only() {
-        assert!(check_url("https://hooks.example.com/pricelab").is_ok());
-        assert!(check_url("http://127.0.0.1:9000/hook").is_ok());
-        assert!(check_url("http://localhost:9000/hook").is_ok());
+        assert!(check_url("https://hooks.example.com/pricelab", true).is_ok());
+        assert!(check_url("http://127.0.0.1:9000/hook", true).is_ok());
+        assert!(check_url("http://localhost:9000/hook", true).is_ok());
         for bad in ["http://hooks.example.com/x", "https://169.254.169.254/latest", "https://10.0.0.5/x", "https://192.168.1.2/x", "https://user:pw@hooks.example.com/x", "ftp://hooks.example.com", "https://[fd00::1]/x", "https://metadata.internal/x", "https://[::ffff:10.0.0.1]/x", "https://0.0.0.0/x", "https://metadata.internal./x"] {
-            let e = check_url(bad).err().unwrap_or_else(|| panic!("{bad} was allowed"));
+            let e = check_url(bad, true).err().unwrap_or_else(|| panic!("{bad} was allowed"));
             assert_eq!(e.code, Code::DestinationNotAllowed, "{bad}");
         }
     }

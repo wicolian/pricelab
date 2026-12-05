@@ -199,8 +199,11 @@ async fn send_email(to: &str, p: &DigestPreview) -> SendResult {
     SendResult { destination: "email".into(), ok: r.is_ok(), detail: r.unwrap_or_else(|e| e) }
 }
 
-async fn send_all(s: &DigestSettings, p: &DigestPreview) -> Vec<SendResult> {
+async fn send_all(s: &DigestSettings, p: &DigestPreview, local: bool) -> Vec<SendResult> {
     let mut out = vec![];
+    if !local {
+        return vec![SendResult { destination: "all".into(), ok: false, detail: "not sent: test catchers only, and this server does not run on the machine it serves".into() }];
+    }
     if let Some(u) = s.slack_webhook_url.as_deref().filter(|u| !u.trim().is_empty()) {
         out.push(send_slack(u, p).await);
     }
@@ -225,6 +228,10 @@ pub async fn settings(State(app): State<App>, c: Ctx<ReadScope>) -> Out<DigestSe
 pub async fn save(State(app): State<App>, c: Ctx<WriteScope>, Json(mut s): Json<DigestSettings>) -> Out<DigestSettings> {
     need_flag(&app, &c.ws, Flag::DigestDecision).await?;
     need_writable(c.demo, "change the digest")?;
+    let wants = s.slack_webhook_url.as_deref().is_some_and(|u| !u.trim().is_empty()) || s.email_to.as_deref().is_some_and(|e| !e.trim().is_empty());
+    if wants && !super::local_server(&app) {
+        return Err(bad_dest("On this build the digest goes only to a test catcher, and this server does not run on the machine it serves"));
+    }
     if let Some(u) = s.slack_webhook_url.as_deref().filter(|u| !u.trim().is_empty()) {
         check_slack(u)?;
     }
@@ -257,7 +264,7 @@ pub async fn test_send(State(app): State<App>, c: Ctx<WriteScope>) -> Out<TestOu
         return Err(V1Error::conflict("No destination saved. PUT /v1/digest with a slack_webhook_url or email_to first"));
     }
     let p = compose(&c.ws, c.demo)?;
-    let sent = send_all(&s, &p).await;
+    let sent = send_all(&s, &p, super::local_server(&app)).await;
     audit(&app, &c.ws, &c.who, "digest.test_sent", "digest", &c.ws.id, json!({"sent": sent.iter().filter(|r| r.ok).count()})).await;
     Ok(Json(TestOut { preview: p, sent }))
 }
@@ -281,7 +288,7 @@ async fn run_once(app: &App) {
         }
         let demo = super::super::is_demo(app, &ws);
         let Ok(p) = compose(&ws, demo) else { continue };
-        let sent = send_all(&s, &p).await;
+        let sent = send_all(&s, &p, super::local_server(app)).await;
         s.last_sent_at = Some(now.timestamp());
         let _ = ws.db.put(STORE, &s);
         tracing::info!(target: "pricelab::digest", workspace = %ws.id, ok = sent.iter().filter(|r| r.ok).count(), "weekly digest sent");
