@@ -14,10 +14,17 @@
 //! 5. the replayed bills summed per model: [`replay`]
 //! 6. the rules a switch can not break: [`guard`]; the pre-call check: [`harness`]
 //! 7. the words all of it agrees on: [`ontology`]
+//!
+//! all pricing math (units, price shapes, contracts, tenants, invoices to the cent) lives in
+//! the [`engine`] crate, pricelab-pricing. [`contracts`] prices a contract's margin and what-if
+//! with it, and [`replay`] uses it for the shapes Stripe has no native object for.
+
+pub use pricelab_pricing as engine;
 
 pub mod audr;
 pub mod connector;
 pub mod context;
+pub mod contracts;
 pub mod cost;
 pub mod explain;
 pub mod finance;

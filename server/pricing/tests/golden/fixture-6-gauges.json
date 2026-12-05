@@ -1,0 +1,174 @@
+{
+  "billed_through": "2026-03-01",
+  "contract": {
+    "billing": {
+      "anchor": "calendar",
+      "every_months": 1,
+      "fixed_fees": "arrears",
+      "rounding": "half_up"
+    },
+    "customer": "Orrin Fieldworks",
+    "id": "fixture-6-gauges",
+    "list": {
+      "charges": [
+        {
+          "id": "running",
+          "included": {
+            "per": "period",
+            "units": "5"
+          },
+          "label": "Agents running at month end",
+          "price": {
+            "kind": "per_unit",
+            "rate": "2.00"
+          },
+          "unit": "agent"
+        },
+        {
+          "id": "peak",
+          "label": "Peak agents",
+          "price": {
+            "kind": "per_unit",
+            "rate": "2.00"
+          },
+          "unit": "peak"
+        }
+      ],
+      "currency": "usd",
+      "id": "agents",
+      "name": "Agents",
+      "units": [
+        {
+          "id": "agent",
+          "name": "agent",
+          "over_time": "last",
+          "source": {
+            "kind": "meter",
+            "meter": "agents"
+          }
+        },
+        {
+          "id": "peak",
+          "name": "peak agent",
+          "over_time": "max",
+          "source": {
+            "kind": "meter",
+            "meter": "agents"
+          }
+        }
+      ]
+    },
+    "overrides": [
+      {
+        "charge": "running",
+        "from": "2026-01-16",
+        "kind": "rate",
+        "rate": "3.00",
+        "until": "2026-02-16"
+      },
+      {
+        "charge": "peak",
+        "from": "2026-01-16",
+        "kind": "rate",
+        "rate": "3.00",
+        "until": "2026-02-16"
+      }
+    ],
+    "start": "2026-01-01"
+  },
+  "statement": {
+    "contract": "fixture-6-gauges",
+    "currency": "usd",
+    "invoices": [
+      {
+        "issued_on": "2026-02-01",
+        "lines": [
+          {
+            "amount": 1200,
+            "charge": "running",
+            "end": "2026-02-01",
+            "how": "9 agents, 5 included, 4 billed at $3.00 each = $12.00",
+            "kind": "usage",
+            "label": "Agents running at month end",
+            "quantity": "4",
+            "start": "2026-01-16"
+          },
+          {
+            "amount": 2700,
+            "charge": "peak",
+            "end": "2026-02-01",
+            "how": "9 peak agents at $3.00 each = $27.00",
+            "kind": "usage",
+            "label": "Peak agents",
+            "quantity": "9",
+            "start": "2026-01-16"
+          }
+        ],
+        "total": 3900
+      },
+      {
+        "issued_on": "2026-03-01",
+        "lines": [
+          {
+            "amount": 200,
+            "charge": "running",
+            "end": "2026-03-01",
+            "how": "6 agents, 5 included, 1 billed at $2.00 each = $2.00",
+            "kind": "usage",
+            "label": "Agents running at month end",
+            "quantity": "1",
+            "start": "2026-02-16"
+          },
+          {
+            "amount": 3600,
+            "charge": "peak",
+            "end": "2026-02-16",
+            "how": "12 peak agents at $3.00 each = $36.00",
+            "kind": "usage",
+            "label": "Peak agents",
+            "quantity": "12",
+            "start": "2026-02-01"
+          }
+        ],
+        "total": 3800
+      }
+    ],
+    "total": 7700
+  },
+  "usage": [
+    {
+      "day": "2026-01-05",
+      "meter": "agents",
+      "quantity": 4
+    },
+    {
+      "day": "2026-01-25",
+      "meter": "agents",
+      "quantity": 9
+    },
+    {
+      "day": "2026-02-03",
+      "meter": "agents",
+      "quantity": 12
+    },
+    {
+      "day": "2026-02-20",
+      "meter": "agents",
+      "quantity": 6
+    }
+  ],
+  "words": [
+    "Orrin Fieldworks is on Agents from 2026-01-01, running until cancelled.",
+    "1 agent = 1 agents event.",
+    "1 peak agent = 1 agents event.",
+    "List price, Agents running at month end: $2.00 per agent, 5 included each period.",
+    "List price, Peak agents: $2.00 per peak agent.",
+    "Contract rate for running: $3.00 each, from 2026-01-16 to 2026-02-15. After that the list price applies ($2.00 each).",
+    "Contract rate for peak: $3.00 each, from 2026-01-16 to 2026-02-15. After that the list price applies ($2.00 each).",
+    "Billed monthly on calendar periods (from the 1st), in arrears, on actual usage at period end.",
+    "No minimum: they pay only for what they use.",
+    "Invoice of 2026-02-01: Agents running at month end, 2026-01-16 to 2026-01-31: 9 agents, 5 included, 4 billed at $3.00 each = $12.00; Peak agents, 2026-01-16 to 2026-01-31: 9 peak agents at $3.00 each = $27.00. Total $39.00.",
+    "Invoice of 2026-03-01: Agents running at month end, 2026-02-16 to 2026-02-28: 6 agents, 5 included, 1 billed at $2.00 each = $2.00; Peak agents, 2026-02-01 to 2026-02-15: 12 peak agents at $3.00 each = $36.00. Total $38.00.",
+    "All invoices: $77.00."
+  ]
+}

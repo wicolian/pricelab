@@ -39,6 +39,11 @@ pub struct Tier {
     pub plan: String,
     pub name: String,
     pub components: Vec<Component>,
+    /// a price book in the engine's blocks, for shapes the components cannot say (derived
+    /// units, volume or stair tiers, caps, per tenant). when set, replay prices this tier
+    /// from it; when it is not a Stripe shape, pricelab works out the amount itself
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<crate::engine::Plan>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +107,71 @@ impl PricingModel {
                 Some(src) => usage.get(src).copied().unwrap_or(0.0).round(),
                 None => 0.0,
             },
+        }
+    }
+}
+
+/// the meter name the engine reads a customer's seat count from
+pub const SEATS_METER: &str = "seats";
+
+impl Tier {
+    /// this tier as an engine price book: its own `engine` plan, or the components said in
+    /// the engine's blocks (flat fee, price per seat, usage after an allowance)
+    pub fn engine_plan(&self, m: &PricingModel) -> crate::engine::Plan {
+        use crate::engine::{Allowance, AllowancePer, Charge, OverTime, Plan, Price, Qty, Rate, Source, UnitDef};
+        if let Some(p) = &self.engine {
+            return p.clone();
+        }
+        let micro = |x: f64| (x * 1_000_000.0).round() as i64;
+        let mut units: Vec<UnitDef> = vec![];
+        let mut charges = vec![];
+        for c in &self.components {
+            let unit = match c.kind {
+                Kind::Flat => None,
+                Kind::PerSeat => Some(UnitDef { id: "seat".into(), name: "seat".into(), source: Source::Seats { meter: SEATS_METER.into() }, over_time: OverTime::Last, about: String::new() }),
+                Kind::Usage => match c.source.as_deref() {
+                    Some("credits") => Some(UnitDef {
+                        id: "credits".into(),
+                        name: "credit".into(),
+                        source: Source::Credits { burn: m.credit_rates.iter().map(|(k, r)| (k.clone(), Qty(micro(*r)))).collect() },
+                        over_time: OverTime::Sum,
+                        about: String::new(),
+                    }),
+                    Some(src) => Some(UnitDef { id: src.into(), name: c.unit_label.clone(), source: Source::Meter { meter: src.into() }, over_time: OverTime::Sum, about: String::new() }),
+                    None => None,
+                },
+            };
+            let price = match c.kind {
+                Kind::Flat => Price::Flat { amount: c.amount_cents },
+                Kind::PerSeat => Price::PerUnit { rate: Rate::cents(c.amount_cents) },
+                Kind::Usage => Price::PerUnit { rate: Rate(micro(c.unit_cents)) },
+            };
+            let included = (c.kind == Kind::Usage && c.included > 0).then(|| Allowance { units: Qty::units(c.included), per: AllowancePer::Period, times: None });
+            let unit_id = unit.as_ref().map(|u| u.id.clone());
+            if let Some(u) = unit.filter(|u| !units.iter().any(|x| x.id == u.id)) {
+                units.push(u);
+            }
+            charges.push(Charge { id: c.key.clone(), label: c.label.clone(), unit: unit_id, price, included, cap: None, per_tenant: false });
+        }
+        Plan { id: format!("{}:{}", m.id, self.plan), name: self.name.clone(), currency: "usd".into(), units, charges }
+    }
+
+    /// Stripe's invoice preview prices this tier in a replay: true only for a tier made of
+    /// components, because replay builds its shadow prices from components. a tier with an
+    /// engine price book is priced by the engine, even when every block has a native Stripe
+    /// shape (`engine::map` still says which blocks Stripe could price once they are pushed)
+    pub fn native(&self, _m: &PricingModel) -> bool {
+        self.engine.is_none()
+    }
+}
+
+impl PricingModel {
+    /// who prices this model in a replay: Stripe, unless one of its tiers needs pricelab's engine
+    pub fn priced_by(&self) -> crate::engine::PricedBy {
+        if self.tiers.iter().all(|t| t.native(self)) {
+            crate::engine::PricedBy::Stripe
+        } else {
+            crate::engine::PricedBy::Engine
         }
     }
 }
@@ -282,7 +352,7 @@ pub fn draft(snap: &Snapshot, a: &Analysis, margin_pct: f64) -> Vec<PricingModel
                         unit_cents: nice_cents(uc.get(ev).copied().unwrap_or(1.0) / share),
                     });
                 }
-                Tier { plan: p.plan.clone(), name: format!("{} + usage", p.plan_name), components: comps }
+                Tier { plan: p.plan.clone(), name: format!("{} + usage", p.plan_name), components: comps, engine: None }
             })
             .collect(),
     };
@@ -332,6 +402,7 @@ pub fn draft(snap: &Snapshot, a: &Analysis, margin_pct: f64) -> Vec<PricingModel
                             unit_cents: credit_cents,
                         },
                     ],
+                    engine: None,
                 }
             })
             .collect(),
@@ -381,7 +452,7 @@ pub fn draft(snap: &Snapshot, a: &Analysis, margin_pct: f64) -> Vec<PricingModel
                         unit_cents: nice_cents(cost_per / 0.4 * (DEFAULT_COST_SHARE / share)),
                     });
                 }
-                Tier { plan: p.plan.clone(), name: format!("{} outcomes", p.plan_name), components: comps }
+                Tier { plan: p.plan.clone(), name: format!("{} outcomes", p.plan_name), components: comps, engine: None }
             })
             .collect(),
     };

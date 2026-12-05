@@ -5,7 +5,7 @@
 //! margin target are. pricelab drafts it from what it already reads; a person
 //! approves it, and each approval is a new version.
 
-use crate::{cost::CostEvent, pricing, snapshot::Snapshot};
+use crate::{cost::CostEvent, engine, pricing, snapshot::Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +30,29 @@ pub struct Ontology {
     /// what the draft was built from, so a reviewer can check it
     #[serde(default)]
     pub evidence: BTreeMap<String, i64>,
+    /// the pricing itself in the engine's blocks: units, price books, contracts and tenants
+    #[serde(default, skip_serializing_if = "Book::is_empty")]
+    pub pricing: Book,
+}
+
+/// the pricing in the engine's blocks (pricelab-pricing). the draft holds one raw unit per
+/// Stripe meter, as Stripe shows it; a person adds derived units (for example 1 unit =
+/// 15,000 api requests), price books and customer contracts when approving. Stripe's
+/// observations are never edited by the caller: an edit to a raw unit Stripe shows is ignored
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Book {
+    #[serde(default)]
+    pub units: Vec<engine::UnitDef>,
+    #[serde(default)]
+    pub plans: Vec<engine::Plan>,
+    #[serde(default)]
+    pub contracts: Vec<engine::Contract>,
+}
+
+impl Book {
+    pub fn is_empty(&self) -> bool {
+        self.units.is_empty() && self.plans.is_empty() && self.contracts.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +133,7 @@ pub fn draft_from(snap: Option<&Snapshot>, costs: &[CostEvent], runs: (i64, i64)
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
     let mut features: BTreeMap<String, Feature> = BTreeMap::new();
     let mut evidence = BTreeMap::new();
+    let mut units = vec![];
     if let Some(s) = snap {
         for c in s.customers.iter().filter(|c| !c.plan.is_empty()) {
             let p = plans.entry(c.plan.clone()).or_insert_with(|| Plan { id: c.plan.clone(), name: c.plan_name.clone(), price_ids: vec![], customers: 0 });
@@ -119,6 +143,13 @@ pub fn draft_from(snap: Option<&Snapshot>, costs: &[CostEvent], runs: (i64, i64)
             }
         }
         for m in &s.meters {
+            units.push(engine::UnitDef {
+                id: m.event_name.clone(),
+                name: m.event_name.replace(['_', '-'], " "),
+                source: engine::Source::Meter { meter: m.event_name.clone() },
+                over_time: engine::OverTime::Sum,
+                about: format!("from Stripe meter {}", m.display_name),
+            });
             features.insert(
                 m.event_name.clone(),
                 Feature { event: m.event_name.clone(), name: m.display_name.clone(), meter_id: Some(m.id.clone()), unit: format!("one {} meter event", m.event_name) },
@@ -159,6 +190,7 @@ pub fn draft_from(snap: Option<&Snapshot>, costs: &[CostEvent], runs: (i64, i64)
         cost_basis: CostBasis { include: vec!["ai".into()] },
         margin_target: MarginTarget { default_pct: target_margin_pct, by_plan: BTreeMap::new() },
         evidence,
+        pricing: Book { units, ..Book::default() },
     }
 }
 
@@ -183,7 +215,47 @@ pub fn validate(o: &Ontology) -> Result<(), String> {
     if o.cost_basis.include.iter().any(|c| c != "ai") {
         return Err("cost_basis.include can only be ai for now".into());
     }
+    validate_book(o)
+}
+
+/// every unit reads a meter this ontology knows (a feature, or the seat count), and every
+/// price book and contract passes the engine's checks
+fn validate_book(o: &Ontology) -> Result<(), String> {
+    let known = |m: &str| m == pricing::SEATS_METER || o.features.iter().any(|f| f.event == m);
+    let check_units = |where_: &str, units: &[engine::UnitDef]| -> Result<(), String> {
+        for u in units {
+            if let Some(m) = u.meters().into_iter().find(|m| !known(m)) {
+                return Err(format!("{where_}: unit {} reads {m}, which is not a feature of this ontology", u.id));
+            }
+        }
+        Ok(())
+    };
+    let mut ids = BTreeSet::new();
+    if let Some(u) = o.pricing.units.iter().find(|u| !ids.insert(u.id.as_str())) {
+        return Err(format!("pricing.units: {} appears twice", u.id));
+    }
+    check_units("pricing.units", &o.pricing.units)?;
+    for p in &o.pricing.plans {
+        p.validate().map_err(|e| format!("pricing.plans {}: {e}", p.id))?;
+        check_units(&format!("pricing.plans {}", p.id), &p.units)?;
+    }
+    for c in &o.pricing.contracts {
+        c.validate().map_err(|e| format!("pricing.contracts {}: {e}", c.id))?;
+        check_units(&format!("pricing.contracts {}", c.id), &c.list.units)?;
+    }
     Ok(())
+}
+
+/// the ontology's pricing in plain words: its units, price books and contracts
+pub fn pricing_words(o: &Ontology) -> Vec<String> {
+    let mut out: Vec<String> = o.pricing.units.iter().map(engine::unit_words).collect();
+    for p in &o.pricing.plans {
+        out.extend(engine::plan_words(p));
+    }
+    for c in &o.pricing.contracts {
+        out.extend(engine::contract_words(c));
+    }
+    out
 }
 
 #[derive(Debug)]
@@ -213,6 +285,10 @@ pub fn approval(mut o: Ontology, edit: Option<Ontology>, current: Option<Ontolog
         o.cost_basis = edit.cost_basis;
         o.margin_target = edit.margin_target;
         o.margin_target.by_plan.retain(|id, _| o.plans.iter().any(|p| &p.id == id));
+        // raw units stay as Stripe shows them; a person adds the rest
+        let observed = o.pricing.units.clone();
+        let added = edit.pricing.units.into_iter().filter(|u| !observed.iter().any(|x| x.id == u.id));
+        o.pricing = Book { units: observed.iter().cloned().chain(added).collect(), plans: edit.pricing.plans, contracts: edit.pricing.contracts };
     }
     validate(&o).map_err(ApproveError::Invalid)?;
     o.version = current.map(|a| a.version).unwrap_or(0).checked_add(1)
@@ -221,4 +297,47 @@ pub fn approval(mut o: Ontology, edit: Option<Ontology>, current: Option<Ontolog
     o.approved_by = Some(by.to_string());
     o.approved_at = Some(now);
     Ok(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{fixtures, OverTime, Source, TenantAggregation, UnitDef, UnitRounding};
+
+    fn draft() -> Ontology {
+        let snap: Snapshot = serde_json::from_value(serde_json::json!({
+            "account_id": "acct", "account_name": "fixture", "as_of": 100, "synced_at": 100,
+            "stripe_calls": 0, "took_ms": 0, "windows": [], "customers": [],
+            "meters": [{ "id": "mtr_observed", "event_name": "api_requests", "display_name": "API requests" }]
+        }))
+        .unwrap();
+        draft_from(Some(&snap), &[], (0, 0), 60.0, 100)
+    }
+
+    #[test]
+    fn the_pricing_book_keeps_stripe_raw_units_and_takes_a_persons_derived_units_and_contracts() {
+        let d = draft();
+        assert_eq!(d.pricing.units.len(), 1);
+        let mut edit = d.clone();
+        // a person tries to change what Stripe shows, and adds a derived unit and a contract
+        edit.pricing.units[0].over_time = OverTime::Max;
+        edit.pricing.units.push(UnitDef {
+            id: "unit".into(),
+            name: "unit".into(),
+            source: Source::Derived { meter: "api_requests".into(), per: 15_000, rounding: UnitRounding::Exact, tenants: TenantAggregation::RollUp, decimals: 4 },
+            over_time: OverTime::Sum,
+            about: "about 750 dashboard views".into(),
+        });
+        edit.pricing.contracts.push(fixtures::enterprise());
+        let approved = approval(d.clone(), Some(edit.clone()), None, "owner", 101).unwrap();
+        assert_eq!(approved.pricing.units[0], d.pricing.units[0]);
+        assert_eq!(approved.pricing.units.len(), 2);
+        assert_eq!(approved.pricing.contracts, vec![fixtures::enterprise()]);
+        assert!(pricing_words(&approved).iter().any(|w| w.contains("1 unit = 15,000 api requests")));
+
+        // a unit on a meter this business does not have is refused
+        let mut bad = edit;
+        bad.pricing.units.push(UnitDef { id: "x".into(), name: "x".into(), source: Source::Meter { meter: "made_up".into() }, over_time: OverTime::Sum, about: String::new() });
+        assert!(matches!(approval(d, Some(bad), None, "owner", 102), Err(ApproveError::Invalid(m)) if m.contains("made_up")));
+    }
 }
