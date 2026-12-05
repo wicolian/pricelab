@@ -15,7 +15,15 @@ end
 $$;
 
 -- the owner may act as the app role (the server does `set role pricelab_app` on connect)
-grant pricelab_app to current_user;
+do $$
+begin
+  -- postgres 16+: the creator of a role has admin on it but may not set role to it until granted
+  if not exists (select 1 from pg_auth_members m
+                 where m.roleid = 'pricelab_app'::regrole and m.member = current_user::regrole and m.set_option) then
+    execute 'grant pricelab_app to ' || quote_ident(current_user) || ' with set true, inherit false';
+  end if;
+end
+$$;
 
 create schema if not exists pricelab;
 revoke all on schema pricelab from public;
