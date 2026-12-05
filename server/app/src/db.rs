@@ -523,9 +523,8 @@ impl Db {
 
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         let conn = self.0.lock().unwrap();
-        let v: Option<String> = conn
-            .query_row("select value from kv where key=?1", params![key], |r| r.get(0))
-            .ok();
+        // no row is "absent"; a read that fails is an error, never "absent"
+        let v: Option<String> = conn.query_row("select value from kv where key=?1", params![key], |r| r.get(0)).optional()?;
         Ok(match v {
             Some(s) => match serde_json::from_str(&s) {
                 Ok(v) => Some(v),
@@ -538,9 +537,29 @@ impl Db {
         })
     }
 
+    /// write `put_key` and delete `del_key` in one transaction: both land or neither does
+    pub fn put_and_del<T: Serialize>(&self, put_key: &str, value: &T, del_key: &str) -> Result<()> {
+        let json = serde_json::to_string(value)?;
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "insert into kv(key,value,updated) values(?1,?2,?3)
+             on conflict(key) do update set value=excluded.value, updated=excluded.updated",
+            params![put_key, json, chrono::Utc::now().timestamp()],
+        )?;
+        tx.execute("delete from kv where key=?1", params![del_key])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn del(&self, key: &str) -> Result<()> {
         self.0.lock().unwrap().execute("delete from kv where key=?1", params![key])?;
         Ok(())
+    }
+
+    /// the connection, for stores that keep their own tables in this file (api keys)
+    pub fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.0.lock().unwrap()
     }
 }
 

@@ -18,6 +18,8 @@
 //! all pricing math (units, price shapes, contracts, tenants, invoices to the cent) lives in
 //! the [`engine`] crate, pricelab-pricing. [`contracts`] prices a contract's margin and what-if
 //! with it, and [`replay`] uses it for the shapes Stripe has no native object for.
+//!
+//! who owns what, and what an api key may do: [`tenancy`]
 
 pub use pricelab_pricing as engine;
 
@@ -40,3 +42,4 @@ pub mod replay;
 pub mod rng;
 pub mod snapshot;
 pub mod sources;
+pub mod tenancy;

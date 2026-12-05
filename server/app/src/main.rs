@@ -10,6 +10,7 @@ mod emails;
 mod init;
 mod levers;
 mod invoice;
+mod keys;
 mod llm;
 mod margin;
 mod mcp;
@@ -217,16 +218,31 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
     if !oauth.ready(vault.is_some()) {
         tracing::info!("Continue with Stripe is off: set PRICELAB_TOKEN_KEY and PRICELAB_STRIPE_READER_APP_URL to turn it on");
     }
+    let accounts = db::Db::open(&format!("{data}/accounts.db"))?;
+    let keys = keys::Keyring::open(accounts.clone(), std::env::var(keys::PEPPER_ENV).ok())?;
+    if !keys.enabled() {
+        tracing::info!("workspace api keys are off: set {} (32 or more random characters) to turn them on", keys::PEPPER_ENV);
+    }
+    // read as before: any value, even empty, is the token
+    let ingest_token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
+    if ingest_token.is_some() {
+        tracing::info!("PRICELAB_INGEST_TOKEN is set: the legacy ingest path. it reaches the server's own workspace only; apps should move to workspace api keys (/api/keys)");
+    }
+    if keys.enabled() && ingest_token.is_none() {
+        tracing::warn!("api keys are on but PRICELAB_INGEST_TOKEN is not set: anyone who can reach this server can make keys for its own workspace. set PRICELAB_INGEST_TOKEN; keys made before it is set stop working then");
+    }
     // on the public demo the server's own account is look-only, so it is never where visitors are billed
     let app = api::App {
         base: cfg.clone(),
         workspaces: std::sync::Arc::new(std::sync::RwLock::new(workspaces)),
         billing,
-        accounts: db::Db::open(&format!("{data}/accounts.db"))?,
+        accounts,
         vault,
         oauth,
         slack: finance::Setup::from_env(),
         demo_limits: std::sync::Arc::new(demopay::Limits::default()),
+        keys: std::sync::Arc::new(keys),
+        ingest_token,
     };
     // keep signed-in Stripe connections fresh (access tokens last an hour)
     let refresher = app.clone();
