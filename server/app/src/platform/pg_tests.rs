@@ -145,9 +145,18 @@ async fn t12_an_audit_row_cannot_be_updated_or_deleted() {
     let err = sqlx::query("delete from pricelab.audit_log where seq = 2").execute(&mut *tx).await.unwrap_err();
     assert!(err.to_string().contains("permission denied"), "{err}");
     drop(tx);
+    // the owner: forced row level security means no tenant, no rows; with the tenant set, the trigger stops it
     let owner = owner_pool().await.unwrap();
-    let err = sqlx::query("update pricelab.audit_log set detail = '{}' where tenant_id = $1").bind(&a).execute(&owner).await.unwrap_err();
+    let superuser: bool = sqlx::query_scalar("select rolsuper from pg_roles where rolname = current_user").fetch_one(&owner).await.unwrap();
+    if !superuser {
+        let n = sqlx::query("update pricelab.audit_log set detail = '{}' where tenant_id = $1").bind(&a).execute(&owner).await.unwrap().rows_affected();
+        assert_eq!(n, 0, "the owner with no tenant set sees no audit rows");
+    }
+    let mut otx = owner.begin().await.unwrap();
+    sqlx::query("select set_config('app.tenant_id', $1, true)").bind(&a).execute(&mut *otx).await.unwrap();
+    let err = sqlx::query("update pricelab.audit_log set detail = '{}' where tenant_id = $1").bind(&a).execute(&mut *otx).await.unwrap_err();
     assert!(err.to_string().contains("append only"), "{err}");
+    drop(otx);
     let rows = gov.audit(&a).await.unwrap();
     assert_eq!(rows.len(), 3);
     assert!(super::audit::verify(&rows).is_ok());
