@@ -322,6 +322,8 @@ async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) ->
                 Ok(n) => tracing::info!("purged {n} deleted workspaces"),
                 Err(e) => tracing::warn!("delete queue read failed: {e:#}"),
             }
+            // a workspace that another server closed or purged leaves this server's memory too
+            api::drop_closed(&purger);
             tokio::time::sleep(Duration::from_secs(600)).await;
         }
     });
