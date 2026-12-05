@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! html to plain text: the page title and readable text, with scripts, styles and markup out
 
 /// the most page text kept, in bytes

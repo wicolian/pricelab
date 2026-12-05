@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! tiny seeded prng (splitmix64) so the demo data is the same on every run.
 
 pub struct Rng(u64);

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! AUDR (Agent Usage Detail Record, https://openaudr.dev) as a cost source.
 //! one record is one metered ai operation. this checks each record and reduces
 //! it to what pricelab stores; the sink (the server's database) deduplicates on

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! finance notes: what pricing has to respect from a business's own deals.
 //! promised discounts, custom deals, plan exceptions, renewal dates and cost
 //! notes, each tied to a customer. the server reads them from slack.

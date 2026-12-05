@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! business context for pricing: what the business's own pricing page promises,
 //! and what one to three competitors charge. the server fetches the pages and
 //! has a model read them; this is the plain parser, the page types and the

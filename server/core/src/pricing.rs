@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! three pricing models for the business: seat plus overage, unified credits,
 //! and pay per output. a data-driven draft is computed first (unit costs and
 //! usage percentiles per plan), then the llm tunes the numbers inside guard

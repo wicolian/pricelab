@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! ai cost as pricelab counts it: one cost event per operation, rows summed
 //! per customer, feature and model, and the cost put on each customer month.
 

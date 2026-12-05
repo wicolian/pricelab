@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! pricelab-core: the math behind pricelab, with no io. no network, no
 //! database, no async runtime, no clock reads: plain serde types in, plain
 //! results out, so it runs the same in a server, a cli, a test or a notebook.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! local prices: what stripe's adaptive pricing would charge in each currency, next to
 //! what pricelab suggests as a manual currency price. stripe converts at its live rate and
 //! the customer pays a 2 to 4% conversion fee on top. pricelab scales the us price by the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! replay results: what each real customer would have paid in each of the last
 //! three months under each proposed model. the amounts come from stripe's
 //! invoice preview (the server runs those calls); this is the shape of the

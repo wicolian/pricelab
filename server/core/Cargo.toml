@@ -3,7 +3,7 @@ name = "pricelab-core"
 description = "pricelab's pricing math: margin per customer, pricing proposals, replay sums, guard rules, AUDR records and the pricing ontology. no io, no async runtime, no network, no database"
 version.workspace = true
 edition.workspace = true
-license-file = "../../LICENSE"
+license = "Apache-2.0"
 publish = false
 
 [dependencies]

@@ -7,6 +7,11 @@ This license applies to pricelab version 0.3.0 and later, and to every commit
 made after it was added. Version 0.2.0 and earlier, and the commits before this
 license, stay under the MIT License they were released with (see LICENSE-MIT).
 
+Some parts of this repository are open source under the Apache License 2.0
+instead of this license. LICENSING.md lists them, and each one has a
+LICENSE-APACHE file. This license covers everything else in the repository, and
+"Software" in section 1 means that rest.
+
 1. Definitions
    "Software" means this repository and everything in it, and any build of it.
    "You" means the person or organization using the Software, together with every

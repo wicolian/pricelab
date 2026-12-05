@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! the seams a connector plugs into. pricelab-core never calls a network or a
 //! database itself: a billing system, an ai cost source or a cost store is
 //! anything that implements one of these traits. pricelab-connect ships the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! the pricing ontology: one approved map of what this business's pricing
 //! words mean, so the harness, the AUDR intake, the pricing drafts and the
 //! screens agree on what a customer, a plan, a unit, a resolved task and the

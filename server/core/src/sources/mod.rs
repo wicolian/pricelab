@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! where the ai cost per customer comes from. pricelab reads cost from the ai
 //! providers' own usage and cost apis, works out which stripe customer each line
 //! belongs to, and stores it as cost events next to the ones an app reports.

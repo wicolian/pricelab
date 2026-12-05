@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! margin alarm: who costs more than they pay, and where the margin leaks.
 
 use crate::cost::CostRow;

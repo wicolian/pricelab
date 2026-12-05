@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! the pre-call check the pricing harness asks before a model call: allow it,
 //! switch it to a cheaper model, or cap it, for a customer who already costs
 //! more than they pay. off by default: every answer is allow, and a losing

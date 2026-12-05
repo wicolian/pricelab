@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! guardrails for a price switch. these are rules the software cannot break: the server checks
 //! them before it writes anything to stripe, the ui only shows them. a blocked customer is
 //! skipped and the block is logged with its rule.

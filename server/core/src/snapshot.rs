@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! one read of a billing account: customers, their subscription, invoices and
 //! meter usage for the last 3 months, plus the ai cost put on each month.
 //! everything later (margin, proposals, replay) works off this snapshot.

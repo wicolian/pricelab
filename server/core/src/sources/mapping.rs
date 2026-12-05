@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! which stripe customer each line of provider cost belongs to. best first: a
 //! customer tag on the request, a key or project that is the customer's own,
 //! stripe metadata that names the key or project, a name that matches the

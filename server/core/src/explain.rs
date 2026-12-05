@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! explanations that can be checked. every number the pricing explanations may
 //! use is written out first as a fact with its source (the pricing page, stripe,
 //! the ai cost, a competitor page, or the proposal itself). the model only

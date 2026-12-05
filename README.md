@@ -230,6 +230,8 @@ To move the demo to another sandbox: run `pricelab seed` against it, update the 
 
 From version 0.3.0, pricelab is source available under the [pricelab License](LICENSE). It is free for Stripe sandboxes and test mode, for evaluation (30 days), for companies under $100k revenue, and for personal use. Production use on live Stripe data needs a paid licence. Version 0.2.0 and earlier, and every commit before the licence change, stay under the [MIT License](LICENSE-MIT) they were released with.
 
+pricelab is open core: the pricing core (`server/core`, `server/pricing`) and the SDKs (`sdk/`) are open source under the [Apache License 2.0](server/core/LICENSE-APACHE). [LICENSING.md](LICENSING.md) lists which parts are open and which stay under the pricelab License.
+
 The server refuses live keys and live Stripe sign-ins unless it holds a valid licence key: an Ed25519-signed key that names the Stripe accounts it covers and when it expires. It is checked offline against a public key compiled into the binary, the same way on the hosted service and on a self-hosted build. There is no switch or environment variable that turns the check off. Put the key in `PRICELAB_LICENCE`, or its path in `PRICELAB_LICENCE_FILE`, and check it with:
 
 ```
