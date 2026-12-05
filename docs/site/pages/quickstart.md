@@ -55,6 +55,7 @@ The `/v1` API is not in a release yet. Today `npx github:wicolian/pricelab` serv
 git clone https://github.com/wicolian/pricelab.git && cd pricelab
 git checkout open/9-docs
 cp .env.example .env     # add your Stripe sandbox key, and PRICELAB_KEY_PEPPER (32 or more random characters)
+sed -i.bak '/^PRICELAB_SCOPE=/d' .env     # the example scopes sync to the seeded demo app; remove it to read every customer
 cd server && cargo run -p pricelab -- serve     # or: docker compose up --build, see Self-host
 ```
 
