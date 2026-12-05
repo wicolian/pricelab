@@ -509,6 +509,45 @@ impl CostStore for Db {
     }
 }
 
+/// the levers read per operation records (AUDR, one record per ai operation) added up per
+/// customer, feature, model and utc day: the unbilled usage and cheaper model levers
+impl pricelab_core::levers::RunStore for Db {
+    fn runs_between(&self, from: i64, to: i64) -> Result<Vec<pricelab_core::levers::RunRow>> {
+        let conn = self.0.lock().map_err(|_| anyhow::anyhow!("the database lock is poisoned"))?;
+        let mut stmt = conn.prepare(
+            "select customer, feature, model, ts / 86400 * 86400 as day, count(*), sum(cost_micros)
+             from audr_cost_events where ts >= ?1 and ts < ?2
+             group by customer, feature, model, day order by customer, feature, model, day",
+        )?;
+        let rows = stmt
+            .query_map(params![from, to], |r| {
+                Ok(pricelab_core::levers::RunRow {
+                    customer: r.get(0)?,
+                    feature: r.get(1)?,
+                    model: r.get(2)?,
+                    day: r.get(3)?,
+                    runs: r.get(4)?,
+                    cost_micros: r.get(5)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+}
+
+impl Db {
+    /// cost rows in [from, to) that a provider total was split onto customers by usage
+    /// (ids `src:...` in cost_events): margin built on them is an estimate
+    pub fn split_cost_count(&self, from: i64, to: i64) -> Result<i64> {
+        let conn = self.0.lock().map_err(|_| anyhow::anyhow!("the database lock is poisoned"))?;
+        Ok(conn.query_row(
+            "select count(*) from cost_events where substr(id, 1, 4) = 'src:' and ts >= ?1 and ts < ?2",
+            params![from, to],
+            |r| r.get(0),
+        )?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,6 +8,7 @@ mod db;
 mod demopay;
 mod emails;
 mod init;
+mod levers;
 mod invoice;
 mod llm;
 mod margin;
