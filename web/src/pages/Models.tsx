@@ -58,7 +58,7 @@ function ModelCard({ m, text, rec, meters, i, sources, status, writing }: { m?: 
               <b className="num">{v}</b>
             </div>
           ))}
-          <span className="sub">Credits per action, 1 credit = {m.credit_cents}c</span>
+          <span className="sub">Credits per action, 1 credit = {unitPrice(m.credit_cents)}</span>
         </div>
       )}
       {text.risks[0] && (

@@ -12,7 +12,12 @@ export const usdK = (cents: number) => {
   if (Math.abs(v) >= 10000) return (v < 0 ? '-$' : '$') + (Math.abs(v) / 1000).toFixed(1) + 'k'
   return usd(cents, 0)
 }
-export const unitPrice = (cents: number) => (cents >= 100 ? usd(cents) : `${+cents.toFixed(2)}c`)
+// under a dollar still reads in dollars: $0.58, $0.095, $0.0015 (people read prices in dollars, not cents)
+export const unitPrice = (cents: number) => {
+  if (cents >= 100 || cents === 0) return usd(cents)
+  const t = (cents / 100).toFixed(4).replace(/0+$/, '')
+  return '$' + (t.split('.')[1].length < 2 ? (cents / 100).toFixed(2) : t)
+}
 export const pct = (p: number, signed = false) => `${signed && p > 0 ? '+' : ''}${p.toFixed(1)}%`
 export const n = (v: number) => Math.round(v).toLocaleString('en-US')
 export const day = (t: number) => new Date(t * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
