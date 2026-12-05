@@ -3,8 +3,8 @@
 //! - `mcp_tools_v2` adds read tools: `customer_margin` and `switch_status`.
 //! - `mcp_write` adds write tools, only for an api key sent as `Authorization: Bearer pl_test_...`
 //!   (never for a read-only MCP token, never in the path), and only those the key's scopes allow:
-//!   `draft_prices` and `run_replay` need `write`, `propose_switch` needs `switch:write` (and the
-//!   `approvals` flag), `confirm_switch` needs `switch:approve`.
+//!   `draft_prices` needs `write`, `run_replay` needs `switch:write`, `propose_switch` needs
+//!   `switch:write` (and the `approvals` flag), `confirm_switch` needs `switch:approve`.
 //!
 //! a switch from MCP is two calls, like over http: `propose_switch` returns the diff and a
 //! confirmation id that works once for 15 minutes; `confirm_switch` with that id runs it, and
@@ -84,7 +84,7 @@ const EXTRA: [Extra; 6] = [
         title: "Replay the last 90 days",
         description: "Price the last 90 days under each draft with Stripe invoice previews, in the background. Read the answer with replay_results. Changes nothing a customer pays.",
         input: no_input,
-        scope: Some(Scope::Write),
+        scope: Some(Scope::SwitchWrite),
         destructive: false,
     },
     Extra {
@@ -115,7 +115,8 @@ async fn visible(app: &App, ws: &Ws, key: Option<&crate::keys::KeyRecord>) -> Ve
         .filter(|t| match t.scope {
             None => v2,
             Some(s) => {
-                let switch = matches!(s, Scope::SwitchWrite | Scope::SwitchApprove);
+                // propose and confirm need the approvals flag; a replay only needs the scope
+                let switch = matches!(s, Scope::SwitchWrite | Scope::SwitchApprove) && t.name != "run_replay";
                 write && key.is_some_and(|k| k.scopes.contains(&s)) && (!switch || approvals)
             }
         })

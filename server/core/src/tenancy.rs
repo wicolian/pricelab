@@ -93,19 +93,20 @@ pub enum Scope {
     /// read margin and data source coverage, for scripts
     #[serde(rename = "read")]
     Read,
-    /// drafts, replays, ontology drafts and other workspace writes that move no money
+    /// drafts, sync, ontology drafts and other workspace writes that move no money
     #[serde(rename = "write")]
     Write,
-    /// propose a price switch (it does not run until someone confirms it)
+    /// money actions: run a replay (it makes shadow prices in Stripe) and propose a price switch
+    /// (it does not run until someone confirms it). only an owner, admin or finance member makes one
     #[serde(rename = "switch:write")]
     SwitchWrite,
     /// confirm a proposed price switch. only an owner or admin can make a key with it
     #[serde(rename = "switch:approve")]
     SwitchApprove,
-    /// add, remove and test outgoing webhook endpoints
+    /// add, remove and test outgoing webhook endpoints. only an owner or admin makes a key with it
     #[serde(rename = "webhooks:write")]
     WebhooksWrite,
-    /// ask for HTTP 402 price quotes and record paid requests
+    /// ask for HTTP 402 price quotes and record paid requests. only an owner, admin or finance member makes one
     #[serde(rename = "quote:write")]
     QuoteWrite,
 }
