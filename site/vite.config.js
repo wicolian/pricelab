@@ -2,7 +2,7 @@
 // one small plugin at build time:
 // - <!-- include:name --> pastes partials/name.html (header, footer)
 // - the header link for the current page gets aria-current="page"
-// - <x-shot name="margin" alt="..."> becomes a light and dark <picture> of a real demo screenshot
+// - <x-shot name="margin" alt="..."> becomes a <picture> of a real demo screenshot: light and dark, desktop and phone crops
 // - {{demo.key}} and {{{raw.key}}} are filled from content/demo.json, which scripts/capture.mjs
 //   captured from the live demo's MCP endpoint. a missing key fails the build: no number is typed by hand.
 import { readFileSync } from 'node:fs'
@@ -105,14 +105,28 @@ function heroJson(obj) {
     .join('\n')
 }
 
+// sizes of the cropped demo shots, written by scripts/shots.py next to the images
+const shotSizes = JSON.parse(readFileSync(resolve(root, 'content/shots.json'), 'utf8'))
+
+// one picture, four files: light and dark, a desktop crop and a phone crop of the same part of the screen
 function shot(attrs) {
   const name = attrs.match(/name="([^"]+)"/)?.[1]
   const alt = attrs.match(/alt="([^"]+)"/)?.[1]
-  const size = attrs.match(/size="(\d+)x(\d+)"/)
   if (!name || !alt) throw new Error(`x-shot needs name and alt: ${attrs}`)
-  const [w, h] = size ? [size[1], size[2]] : ['1520', '1025']
+  const wide = shotSizes[name]
+  const phone = shotSizes[`${name}-phone`]
+  if (!wide || !phone) throw new Error(`x-shot ${name}: no size in content/shots.json, run scripts/shots.py`)
   const lazy = attrs.includes('eager') ? 'eager" fetchpriority="high' : 'lazy'
-  return `<picture class="shot"><source srcset="/shots/${name}-dark.webp" media="(prefers-color-scheme: dark)"><img src="/shots/${name}-light.webp" alt="${alt}" width="${w}" height="${h}" loading="${lazy}" decoding="async"></picture>`
+  const narrow = '(max-width: 560px)'
+  const dark = '(prefers-color-scheme: dark)'
+  const src = (theme, sfx, [w, h], media) => `<source srcset="/shots/${name}-${theme}${sfx}.webp" media="${media}" width="${w}" height="${h}">`
+  return (
+    `<picture class="shot">` +
+    src('dark', '-phone', phone, `${dark} and ${narrow}`) +
+    src('light', '-phone', phone, narrow) +
+    src('dark', '', wide, dark) +
+    `<img src="/shots/${name}-light.webp" alt="${alt}" width="${wide[0]}" height="${wide[1]}" loading="${lazy}" decoding="async"></picture>`
+  )
 }
 
 function site() {
