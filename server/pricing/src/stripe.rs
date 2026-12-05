@@ -94,10 +94,10 @@ pub fn map_charge(plan: &Plan, ch: &Charge) -> Vec<Mapping> {
         )),
         Some(Source::Meter { .. }) => {
             let over = unit.map_or(OverTime::Sum, |u| u.over_time);
-            if over == OverTime::Sum {
-                out.push(m(id, tiered_ok(&ch.price), "a billing meter (sum) and a metered price", "per unit, package (transform_quantity), graduated and volume tiers are Stripe shapes"));
-            } else {
-                out.push(m(id, false, "a licensed price whose quantity pricelab sets each period", "Stripe meters do not take the highest or last value of a period the way this unit does"));
+            match over {
+                OverTime::Sum => out.push(m(id, tiered_ok(&ch.price), "a billing meter (sum) and a metered price", "per unit, package (transform_quantity), graduated and volume tiers are Stripe shapes")),
+                OverTime::Last => out.push(m(id, false, "a licensed price whose quantity pricelab sets each period", "Stripe's last meter bills each price segment's last value, with no carry-forward; pricelab bills the same when the contract sets billing.proration")),
+                OverTime::Max => out.push(m(id, false, "a licensed price whose quantity pricelab sets each period", "Stripe Billing Meters have no max (legacy usage records only)")),
             }
         }
         Some(Source::Derived {

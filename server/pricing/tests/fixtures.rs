@@ -575,3 +575,85 @@ fn fixture_6_a_gauge_bills_one_count_at_one_price_when_the_price_changes_mid_mon
     );
     assert_eq!(totals(&s), vec![3_900, 3_800]);
 }
+
+fn amounts(i: &Invoice) -> Vec<i64> {
+    i.lines.iter().map(|l| l.amount).collect()
+}
+
+#[test]
+fn a_last_gauge_with_create_prorations_bills_each_price_segment_its_own_last_value() {
+    let [(c, u, to), ..] = &fixtures::stripe_gauge_cases()[..] else {
+        panic!("three cases")
+    };
+    let s = statement(c, u, *to).unwrap();
+    // stripe sandbox, flexible billing, create_prorations: 10 and 7 before the swap on the
+    // 16th, 3 after. the segment before bills its last value 7 at $1.00 = $7.00, the segment
+    // after its last value 3 at $5.00 = $15.00: $22.00 (rule 9 without a proration: 3 x $5 = $15)
+    let jan = on(&s, 2026, 2, 1);
+    assert_eq!(amounts(jan), vec![700, 1_500]);
+    assert_eq!(totals(&s), vec![2_200]);
+}
+
+#[test]
+fn a_last_gauge_with_proration_none_bills_only_after_the_change_and_carries_nothing() {
+    let cases = fixtures::stripe_gauge_cases();
+    let (c, u, to) = &cases[1];
+    let s = statement(c, u, *to).unwrap();
+    // stripe sandbox, none: the 7 before the swap is not charged, 3 after at $5.00 = $15.00
+    assert_eq!(on(&s, 2026, 2, 1).total, 1_500);
+    // february: 4 on the 5th at $5.00, the price goes back to $1.00 on the 16th and nothing
+    // is reported after it: only the segment after the change bills, and it has no value, so
+    // $0.00 (rule 9 without a proration carries the 4 to the month end: 4 x $1 = $4.00)
+    assert_eq!(on(&s, 2026, 3, 1).total, 0);
+    assert_eq!(s.total, 1_500);
+}
+
+#[test]
+fn a_last_gauge_with_no_value_after_the_swap_bills_zero_for_the_new_segment() {
+    let cases = fixtures::stripe_gauge_cases();
+    let (c, u, to) = &cases[2];
+    let s = statement(c, u, *to).unwrap();
+    // stripe sandbox, create_prorations, nothing reported after the swap: 7 at $1.00 = $7.00
+    // and 0 at $5.00 (rule 9 without a proration bills the final 7 at $5.00 = $35.00)
+    assert_eq!(on(&s, 2026, 2, 1).total, 700);
+}
+
+#[test]
+fn proration_none_drops_counter_usage_before_the_price_change() {
+    let mut c = fixtures::volume_tiers();
+    c.list.charges[0].price = pricelab_pricing::Price::PerUnit {
+        rate: Rate::cents(1),
+    };
+    c.overrides = vec![Override::Rate {
+        charge: "api".into(),
+        rate: Rate::cents(2),
+        window: Window {
+            from: Some(day(2026, 1, 16)),
+            until: None,
+        },
+    }];
+    let u = [
+        usage(day(2026, 1, 10), "calls", "", 100),
+        usage(day(2026, 1, 20), "calls", "", 50),
+    ];
+    // the default bills each part at its own price: 100 x $0.01 + 50 x $0.02 = $2.00
+    assert_eq!(statement(&c, &u, day(2026, 2, 1)).unwrap().total, 200);
+    // stripe `none`: "the pre-swap amount isn't charged", so only 50 x $0.02 = $1.00
+    c.billing.proration = Some(pricelab_pricing::Proration::NewPriceOnly);
+    assert_eq!(statement(&c, &u, day(2026, 2, 1)).unwrap().total, 100);
+}
+
+#[test]
+fn a_stripe_price_change_maps_to_its_proration() {
+    use pricelab_pricing::Proration::{CreateProrations, NewPriceOnly};
+    let p = pricelab_pricing::Proration::from_stripe;
+    // stripe's default behaviour is create_prorations, and flexible is the default mode
+    assert_eq!(p(None, None), CreateProrations);
+    assert_eq!(
+        p(Some("always_invoice"), Some("flexible")),
+        CreateProrations
+    );
+    assert_eq!(p(Some("none"), Some("flexible")), NewPriceOnly);
+    // classic billing ignores pre-swap usage whatever the behaviour
+    assert_eq!(p(Some("create_prorations"), Some("classic")), NewPriceOnly);
+}

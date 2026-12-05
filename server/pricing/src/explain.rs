@@ -330,6 +330,15 @@ pub fn contract_words(c: &Contract) -> Vec<String> {
     } else {
         format!("Billed {every} {anchor}, in arrears, on actual usage at period end.")
     });
+    match c.billing.proration {
+        None => {}
+        Some(crate::contract::Proration::CreateProrations) => out.push(
+            "When a usage price changes mid-period, usage before the change is billed at the old price and usage after it at the new one; a last-value count bills the last value reported in each price segment, and 0 for a segment with none (Stripe proration_behavior create_prorations).".to_string(),
+        ),
+        Some(crate::contract::Proration::NewPriceOnly) => out.push(
+            "When a usage price changes mid-period, only usage after the change is billed, at the new price (Stripe proration_behavior none, or classic billing).".to_string(),
+        ),
+    }
     out.extend(block_words(c));
     out
 }
