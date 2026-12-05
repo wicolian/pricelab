@@ -3,7 +3,7 @@
 //! sheet. visitor keys live only in this process's memory, never on disk.
 
 use crate::{
-    alert, crash, emails, invoice, local, reset,
+    alert, crash, demopay, emails, invoice, local, reset,
     config::Config,
     context::{self, Context},
     db::{CostEvent, Db},
@@ -83,6 +83,8 @@ pub struct App {
     pub vault: Option<Arc<Vault>>,
     pub oauth: oauth::Setup,
     pub slack: finance::Setup,
+    /// the public demo's checkout limits (per address, open at once)
+    pub demo_limits: Arc<demopay::Limits>,
 }
 
 impl App {
@@ -245,6 +247,8 @@ pub fn router(app: App) -> Router {
         .route("/api/bill/report", post(bill_report))
         .route("/api/bill/close-month", post(bill_close_month))
         .route("/api/bill/portal", post(bill_portal))
+        .route("/api/bill/demo", post(demo_pay_start))
+        .route("/api/bill/demo/{visit}", get(demo_pay_status))
         .route("/api/auth", get(auth_status))
         .route("/auth/stripe/start", get(stripe_start))
         .route("/auth/stripe/callback", get(stripe_callback))
@@ -629,6 +633,16 @@ async fn get_replay(W(ws): W) -> R<Replay> {
             r = saved;
         }
     }
+    // a replay saved before rows carried the country: fill it from the last sync
+    if r.rows.iter().any(|x| x.country.is_empty()) {
+        if let Some(snap) = ws.db.get::<Snapshot>("snapshot")? {
+            for row in r.rows.iter_mut().filter(|x| x.country.is_empty()) {
+                if let Some(c) = snap.customers.iter().find(|c| c.id == row.customer) {
+                    row.country = c.country.to_uppercase();
+                }
+            }
+        }
+    }
     Ok(Json(r))
 }
 
@@ -909,7 +923,7 @@ async fn guardrails_try(W(ws): W, Json(req): Json<GuardTry>) -> R<Value> {
     };
     match b {
         Some(b) => {
-            guard::log(&ws.db, vec![guard::Entry { at: chrono::Utc::now().timestamp(), customer: c.id.clone(), name: c.name.clone(), rule: b.rule.clone(), detail: b.detail.clone(), model: req.model, source: "try".into() }])?;
+            guard::log(&ws.db, vec![guard::Entry { at: chrono::Utc::now().timestamp(), customer: c.id.clone(), name: c.name.clone(), rule: b.rule.clone(), detail: b.detail.clone(), model: req.model, source: "try".into(), fact: b.fact.clone() }])?;
             Err(bad(StatusCode::CONFLICT, format!("Blocked by a locked rule: {}", b.detail)))
         }
         None => {
@@ -1008,7 +1022,7 @@ async fn start_switch(State(app): State<App>, W(ws): W, Json(req): Json<SwitchRe
         let b = replay_now.as_ref().and_then(|r| price_block(r, &req.model, c)).and_then(|p| p.3).or_else(|| accounts.get(&c.id).cloned().flatten());
         if let Some(b) = b {
             guarded.push((c.id.clone(), format!("Blocked {}: {}", c.name, b.detail)));
-            entries.push(guard::Entry { at: chrono::Utc::now().timestamp(), customer: c.id.clone(), name: c.name.clone(), rule: b.rule, detail: b.detail, model: req.model.clone(), source: "switch".into() });
+            entries.push(guard::Entry { at: chrono::Utc::now().timestamp(), customer: c.id.clone(), name: c.name.clone(), rule: b.rule, detail: b.detail, model: req.model.clone(), source: "switch".into(), fact: b.fact });
         }
     }
     guard::log(&ws.db, entries)?;
@@ -1191,6 +1205,42 @@ async fn bill_portal(State(app): State<App>, W(ws): W) -> R<Value> {
     writable(&app, &ws, "open the billing portal")?;
     let (st, db) = app.billing_for(&ws);
     Ok(Json(json!({"url": outcome::portal(&st, &ws.cfg, &db, &ws.id).await?})))
+}
+
+// ---------- the public demo's checkout: the one step a visitor may write ----------
+
+fn client_ip(headers: &HeaderMap) -> String {
+    let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string());
+    h("cf-connecting-ip").or_else(|| h("x-forwarded-for")).or_else(|| h("x-real-ip")).filter(|v| !v.is_empty()).unwrap_or_else(|| "unknown".into())
+}
+
+/// start the pricelab plan on the demo: a stripe checkout in test mode for this visit only
+async fn demo_pay_start(State(app): State<App>, W(ws): W, headers: HeaderMap) -> R<Value> {
+    if !is_demo(&app, &ws) {
+        return Err(bad(StatusCode::BAD_REQUEST, "This is only for the public demo. Start the plan from Your bill"));
+    }
+    let (visit, url) = demopay::start(&ws.st, &ws.db, &app.demo_limits, &app.base.public_url, &client_ip(&headers))
+        .await
+        .map_err(|e| bad(StatusCode::TOO_MANY_REQUESTS, format!("{e:#}")))?;
+    Ok(Json(json!({"visit": visit, "url": url})))
+}
+
+#[derive(Deserialize)]
+struct DemoPayQ {
+    session: Option<String>,
+}
+async fn demo_pay_status(State(app): State<App>, W(ws): W, Path(visit): Path<String>, Query(q): Query<DemoPayQ>) -> R<Value> {
+    if !is_demo(&app, &ws) {
+        return Err(bad(StatusCode::NOT_FOUND, "No such visit"));
+    }
+    let session = q.session.as_deref().filter(|s| s.starts_with("cs_"));
+    let v = demopay::status(&ws.st, &ws.db, &visit, session, 8).await?.ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such visit"))?;
+    Ok(Json(json!({
+        "status": v.status, "paid_at": v.paid_at, "invoice": v.invoice, "amount": v.amount, "currency": v.currency,
+        "via": v.via, "events": v.events,
+        "invoice_url": v.invoice.as_ref().map(|x| ws.st.dashboard_url(&format!("invoices/{x}"))),
+        "has_webhook": app.base.webhook_secret.is_some(),
+    })))
 }
 
 fn share_terms() -> Value {
@@ -1931,6 +1981,26 @@ async fn on_event(app: App, body: &[u8], only: Option<String>) -> Result<StatusC
         Some((st, db)) => Some((st.clone(), db.clone())),
         None => app.get(ws_id).map(|ws| app.billing_for(&ws)),
     };
+    // the public demo's own checkout: one visit's record, read back from stripe before it flips
+    let demo_ws = || app.get(DEFAULT_WS).filter(|ws| is_demo(&app, ws) && only.is_none());
+    let demo_visit = obj["metadata"]["pricelab_visit"].as_str().is_some()
+        || obj["parent"]["subscription_details"]["metadata"]["pricelab_visit"].as_str().is_some()
+        || obj["subscription_details"]["metadata"]["pricelab_visit"].as_str().is_some();
+    if demo_visit {
+        if let Some(ws) = demo_ws() {
+            let r = match ev["type"].as_str() {
+                Some("checkout.session.completed") => demopay::on_session(&ws.st, &ws.db, obj).await,
+                Some("invoice.paid") => demopay::on_invoice(&ws.st, &ws.db, obj).await,
+                _ => Ok(false),
+            };
+            match r {
+                Ok(true) => tracing::info!("demo visit paid: {}", ev["type"].as_str().unwrap_or("")),
+                Ok(false) => {}
+                Err(e) => tracing::warn!("demo payment event not recorded: {e:#}"),
+            }
+        }
+        return Ok(StatusCode::OK);
+    }
     match ev["type"].as_str() {
         Some("checkout.session.completed") if matches!(obj["metadata"]["pricelab_role"].as_str(), Some("outcome_setup" | "share_checkout")) => {
             if let (Some(id), Some(ws_id)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str()) {

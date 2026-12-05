@@ -180,6 +180,8 @@ export type ReplayRow = {
   cost_cents: number[]
   /** the customer's billing currency; paid and replayed amounts are in it */
   currency?: string
+  /** the customer's country, two letters, from their Stripe address */
+  country?: string
   /** an amount in that currency's smallest unit times this is us cents */
   to_usd?: number
   models: Record<string, number[]>

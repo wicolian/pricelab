@@ -13,7 +13,8 @@ type Guard = { rule: string; detail: string }
 type Rule = { id: string; title: string; detail: string }
 type PlanRow = { id: string; name: string; plan_name: string; old: number; next: number; capped: number | null; margin_after: number; movable: boolean; scheduled: boolean; hold: Hold | null; guard: Guard | null; switch_at: number }
 type Plan = { rows: PlanRow[]; stale: boolean; rules: Rule[] }
-type GuardLog = { at: number; customer: string; name: string; rule: string; detail: string; model: string; source: string }
+type GuardLog = { at: number; customer: string; name: string; rule: string; detail: string; model: string; source: string; fact?: string | null }
+type GuardRule = { id: string; title: string; detail: string }
 const RULE_NAME: Record<string, string> = { max_increase: 'Max 50% increase', price_cap: '$2,000 cap', notice: '30 days notice', dispute: 'Open dispute', unpaid: 'Unpaid invoice', unchecked: 'Not checked' }
 
 export default function Switch() {
@@ -70,14 +71,18 @@ export default function Switch() {
     [plan.data, losing],
   )
   // every switch the locked rules refused, newest first, from the server's log
-  const glog = useLoad(() => api<{ log: GuardLog[] }>('/api/guardrails'), [state?.account?.id])
+  const glog = useLoad(() => api<{ log: GuardLog[]; rules: GuardRule[] }>('/api/guardrails'), [state?.account?.id])
+  // the refusal the server just gave, shown in the why card
+  const [refused, setRefused] = useState<string | null>(null)
   const [trying, setTrying] = useState<string | null>(null)
   const tryOne = async (id: string, name: string) => {
     setTrying(id)
     try {
       await api('/api/guardrails/try', { method: 'POST', body: { model: m, customer: id } })
+      setRefused(null)
       toast(`${name} passes every rule.`)
     } catch (e) {
+      setRefused((e as Error).message)
       toast((e as Error).message)
     } finally {
       setTrying(null)
@@ -383,6 +388,48 @@ export default function Switch() {
             </p>
           </Fold>
         )}
+
+        {(() => {
+          const last = glog.data?.log.find((g) => g.source === 'try')
+          const blocked = rows.find((x) => x.guard && ['unpaid', 'dispute'].includes(x.guard.rule)) ?? rows.find((x) => x.guard)
+          const rule = last && glog.data?.rules.find((r) => r.id === last.rule)
+          if (!last && !blocked) return null
+          return (
+            <div className="card pad why-card" aria-live="polite">
+              <div className="why-h">
+                <Lock size={16} strokeWidth={1.8} aria-hidden />
+                <h3>{last ? `Why the server refused ${last.name}` : 'Watch the server refuse a switch'}</h3>
+              </div>
+              {last ? (
+                <dl className="why-dl">
+                  <dt>The rule</dt>
+                  <dd>
+                    <span className="tag loss">{RULE_NAME[last.rule] ?? last.rule}</span> {rule?.detail ?? ''}
+                  </dd>
+                  <dt>The Stripe fact</dt>
+                  <dd>
+                    {last.detail}.{last.fact && <> <code>{last.fact}</code></>}
+                  </dd>
+                  <dt>The answer</dt>
+                  <dd>{refused ?? 'Refused by the server and logged below.'}</dd>
+                </dl>
+              ) : (
+                <p className="muted" style={{ margin: '8px 0 0' }}>
+                  {blocked!.name} is locked: {blocked!.guard!.detail}. Press the button and the server checks Stripe again, then refuses.
+                </p>
+              )}
+              <p className="why-lock">
+                This rule runs on the server, against Stripe, before anything is written. It cannot be turned off from the screen.
+              </p>
+              {blocked && (
+                <button className="btn primary" disabled={trying === blocked.id} onClick={() => tryOne(blocked.id, blocked.name)}>
+                  {trying === blocked.id ? <Spin /> : null}
+                  Try to switch {blocked.name}
+                </button>
+              )}
+            </div>
+          )
+        })()}
 
         <div className="card table-wrap">
           <table className="ledger sw-table">

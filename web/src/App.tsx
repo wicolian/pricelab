@@ -7,7 +7,7 @@ import McpSheet from './Mcp'
 import Hood from './Hood'
 import Connect from './Connect'
 import Palette, { type Command } from './Palette'
-import GettingStarted from './Start'
+import GettingStarted, { NextStep } from './Start'
 import Workspace from './pages/Workspace'
 import Margin from './pages/Margin'
 import Models from './pages/Models'
@@ -146,14 +146,7 @@ export default function App() {
     return () => clearTimeout(t)
   }, [state, refresh])
 
-  // first visit to the public demo: open the one-pager once
-  useEffect(() => {
-    if (state?.demo && !aboutSeen()) {
-      setAboutOpen(true)
-      setAboutBar(false)
-    }
-  }, [state?.demo])
-
+  // the public demo opens on the Start here path; the one-pager stays one click away in the banner
   // cmd+k (ctrl+k) opens the command palette from anywhere
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -193,12 +186,13 @@ export default function App() {
   // the nav follows the journey: who loses money, a better price, replay it, switch, get paid.
   // setup and rare tools sit in one folded group, still one click away
   const groups: Group[] = [
-    { title: 'Your pricing', items: [step('/'), step('/models'), step('/replay'), step('/switch')] },
-    { title: 'Get paid', items: [{ path: '/invoices', label: 'Invoices', icon: FileText }, { path: '/bill', label: 'Your bill', icon: Receipt }] },
+    { title: 'The path', items: [step('/'), step('/replay'), step('/switch'), { path: '/bill', label: 'Your bill', icon: Receipt }] },
     {
-      title: 'Tools',
+      title: 'More tools',
       fold: true,
       items: [
+        step('/models'),
+        { path: '/invoices', label: 'Invoices', icon: FileText },
         step('/workspace'),
         step('/sources'),
         step('/crash'),
@@ -297,6 +291,12 @@ export default function App() {
             </div>
           </div>
         )}
+        {state?.connected && path === '/' && (
+          <div className="start-home-wrap">
+            <GettingStarted key={'home' + startKey} state={state} path={path} go={go} connect={() => setConnectOpen(true)} home />
+          </div>
+        )}
+        {state?.connected && <NextStep path={path} go={go} />}
         {page}
       </main>
       </div>

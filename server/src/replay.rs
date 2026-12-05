@@ -29,6 +29,9 @@ pub struct Row {
     /// the customer's billing currency: paid and replayed amounts are in it
     #[serde(default)]
     pub currency: String,
+    /// the customer's country (two letters, from their stripe address), empty when unknown
+    #[serde(default)]
+    pub country: String,
     /// multiply an amount in that currency's smallest unit by this to get us cents (1 for usd)
     #[serde(default)]
     pub to_usd: f64,
@@ -289,6 +292,7 @@ pub async fn run(st: Stripe, detached: bool, snap: Snapshot, p: Proposals, state
             actual_cents: c.months.iter().map(|m| m.billed_cents).collect(),
             cost_cents: c.months.iter().map(|m| m.cost_micros / 10_000).collect(),
             currency: c.currency.to_lowercase(),
+            country: c.country.to_uppercase(),
             to_usd: rates.get(&c.currency.to_lowercase()).map(|r| if crate::local::zero_decimal(&c.currency.to_lowercase()) { r * 100.0 } else { *r }).unwrap_or(1.0),
             ..Default::default()
         };

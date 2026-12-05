@@ -5,6 +5,7 @@ mod config;
 mod crash;
 mod context;
 mod db;
+mod demopay;
 mod emails;
 mod explain;
 mod fetch;
@@ -216,6 +217,7 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
         vault,
         oauth,
         slack: finance::Setup::from_env(),
+        demo_limits: std::sync::Arc::new(demopay::Limits::default()),
     };
     // keep signed-in Stripe connections fresh (access tokens last an hour)
     let refresher = app.clone();

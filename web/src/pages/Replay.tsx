@@ -6,6 +6,9 @@ import { Count, DemoLock, Empty, ErrorBox, Fold, Logo, MenuItem, More, pct, Skel
 
 const sum = (v: number[] = []) => v.reduce((a, b) => a + b, 0)
 const ZERO = new Set(['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'])
+/** a country's flag from its two letters (regional indicator symbols) */
+const flag = (cc: string) => (/^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65)) : '')
+
 /** an amount in the customer's own currency, from stripe's smallest unit */
 const money = (v: number, cur?: string) =>
   !cur || cur === 'usd'
@@ -209,7 +212,7 @@ export default function Replay() {
                 {r.stripe_previews} invoice previews in {(r.took_ms / 1000).toFixed(0)}s. Every number below is Stripe's math on real usage.
               </span>
             </div>
-            <div className="grid-3" style={{ gap: 40 }}>
+            <div className="replay-figs">
               <div>
                 <div className="sub">Gross margin, same 90 days</div>
                 <div className="big-delta" style={{ marginTop: 8 }}>
@@ -246,6 +249,11 @@ export default function Replay() {
               <h2>Customer by customer</h2>
               <p>
                 Biggest change first, priced by Stripe invoice previews.
+                {(() => {
+                  const cs = new Set(rows.map((x) => x.country).filter(Boolean))
+                  const cur = new Set(rows.map((x) => (x.currency || 'usd').toLowerCase()))
+                  return cs.size > 1 ? ` ${rows.length} customers in ${cs.size} countries, billed in ${cur.size} ${cur.size === 1 ? 'currency' : 'currencies'}.` : ''
+                })()}
                 {rows.some((x) => x.currency && x.currency !== 'usd') && ' Customers who pay in another currency are replayed in it, at the local price pricelab suggests; totals above count them in dollars at Stripe\'s rate.'}
               </p>
             </div>
@@ -267,7 +275,16 @@ export default function Replay() {
                   <tr key={row.customer} title={(row.previews[model] ?? []).filter(Boolean).join('\n')}>
                     <td className="name">
                       {row.name}
-                      <span className="meta">{row.plan}</span>
+                      <span className="meta">
+                        {row.plan}
+                        {(row.country || row.currency) && (
+                          <span className="where">
+                            {row.country ? `${flag(row.country)} ${row.country}` : ''}
+                            {row.country && row.currency ? ', ' : ''}
+                            {(row.currency || 'usd').toUpperCase()}
+                          </span>
+                        )}
+                      </span>
                     </td>
                     <td className="r num">{money(row.actual, row.currency)}</td>
                     <td className="r num">{money(row.next, row.currency)}</td>
