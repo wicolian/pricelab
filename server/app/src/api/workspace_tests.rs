@@ -123,3 +123,34 @@ async fn health_and_metrics_answer_without_a_session_and_name_no_workspace() {
     assert!(text.contains("pricelab_http_responses_total{class=\"2xx\"}"), "{text}");
     assert!(!text.contains(&fx.b.id), "no workspace ids in metrics");
 }
+
+/// on postgres a pasted-key workspace is sealed so another server can rebuild it. closing it
+/// (disconnect, or a browser that connects another one) retires the id and removes the sealed
+/// keys even when this server does not hold the workspace in memory, and no sealed restore brings
+/// a closed id back
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_postgres_a_closed_workspace_loses_its_sealed_keys_even_when_not_in_memory() {
+    use base64::Engine as _;
+    let Some(pg) = crate::platform::pg_tests::app_pool().await else { return };
+    let mut fx = Fx::start(Opts::default()).await;
+    let kek = crate::platform::envelope::LocalKek::from_b64(&base64::engine::general_purpose::STANDARD.encode([9u8; 32])).unwrap();
+    fx.app.gov = crate::platform::Gov::postgres(pg).with_envelope(Some(crate::platform::envelope::Envelope { kek: Arc::new(kek) }));
+    let id = uuid::Uuid::new_v4().to_string();
+    fx.app.gov.put_secret(&id, CONNECT_SECRET, "{}").await.unwrap();
+    assert!(fx.app.get(&id).is_none(), "made on another server: not in this one's memory");
+
+    drop_ws(&fx.app, &id);
+    let mut gone = false;
+    for _ in 0..100 {
+        if fx.app.gov.get_secret(&id, CONNECT_SECRET).await.unwrap().is_none() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(gone, "the sealed keys are removed");
+    // even with the sealed keys put back, a closed id is never rebuilt
+    fx.app.gov.put_secret(&id, CONNECT_SECRET, "{}").await.unwrap();
+    assert!(restore_sealed(&fx.app, &id).await.is_none());
+    assert!(fx.app.get(&id).is_none());
+}
