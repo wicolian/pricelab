@@ -570,7 +570,7 @@ pub fn apply(
             let start = view.and_then(|v| v.covers_from).unwrap_or(from);
             db.replace_source_costs(p.id(), start, to, by_provider.get(&p).map(|v| v.as_slice()).unwrap_or(&[]))?;
             if view.is_some_and(|v| v.one_time && v.state == "connected") {
-                policy_changed |= policy.imported_collectors.insert(p.id().into());
+                policy_changed |= policy.record_import(p.id(), start, to);
             }
         }
         crate::sync::attach_costs_with_policy(&mut snap.customers, &snap.windows, db, &policy)?;

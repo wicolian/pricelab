@@ -2021,7 +2021,7 @@ async fn set_spend_sources(State(app): State<App>, W(ws): W, Json(input): Json<S
     let _guard = ws.syncing.lock().await;
     let mut policy = ws.db.spend_policy()?;
     policy.audr = input.audr;
-    policy.imported_collectors.retain(|id| !input.remove_imports.contains(id));
+    policy.remove_imports(&input.remove_imports);
     let cost_sources = ws.db.cost_sources(&policy)?;
     crate::sources::update_spend_policy(&ws.db, &policy)?;
     tracing::info!(workspace = %ws.id, audr_sources = policy.audr.len(), "updated margin cost sources");
@@ -3058,5 +3058,56 @@ mod spend_tests {
         assert_eq!(saved_cost(), 0);
         assert_eq!(db.costs_raw(now - DAY).unwrap()[0].cost_micros, 15_000);
         server.abort();
+    }
+
+    #[test]
+    fn audr_round_six_one_time_import_replaces_audr_spend_only_on_its_own_days() {
+        let db = Db::open(":memory:").unwrap();
+        let now = 20_000 * DAY;
+        let customer = "cus_fixture";
+        let mut snap = to_snapshot(&Tables {
+            customers: vec![CustomerRow { id: customer.into(), name: "Test account".into(), plan: "Test plan".into(), seats: 1 }],
+            ..Default::default()
+        }, now).unwrap();
+        let audr = |span: &str, ts: i64, cost_micros: i64| crate::audr::AudrRec {
+            record_id: format!("record-{span}"),
+            corrects: None,
+            component: "provider".into(),
+            merge_key: format!("run-fixture:{span}"),
+            run_id: "run-fixture".into(),
+            outcome: None,
+            customer: customer.into(),
+            feature: "chat".into(),
+            model: "model-a".into(),
+            billing_source: "anthropic".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            token_counts_reported: false,
+            cost_micros: Some(cost_micros),
+            ts,
+        };
+        // live AUDR before, inside and after the 30 days the import covers
+        db.ingest_audr(&[
+            audr("before", now - 40 * DAY + 3_600, 4_000),
+            audr("inside", now - 10 * DAY + 3_600, 6_000),
+            audr("after", now + 3_600, 2_000),
+        ]).unwrap().unwrap();
+        let bill = CostLine {
+            provider: Provider::Anthropic,
+            day: now - 10 * DAY,
+            cost_micros: 15_000,
+            model: "model-a".into(),
+            tokens: 0,
+            requests: 1,
+            dims: vec![Dim { kind: DimKind::User, id: customer.into(), name: String::new() }],
+        };
+        let view = SourceView { id: "anthropic".into(), state: "connected".into(), one_time: true, ..Default::default() };
+        sources::apply(&db, &mut snap, &[bill], &[view], &Default::default(), now - 30 * DAY, now, true).unwrap();
+
+        let spend = |from: i64, to: i64| db.costs_between(from, to).unwrap().iter().map(|r| r.cost_micros).sum::<i64>();
+        assert_eq!(spend(now - 30 * DAY, now), 15_000, "inside the import the bill replaces AUDR, counted once");
+        assert_eq!(spend(now - 60 * DAY, now - 30 * DAY), 4_000, "AUDR before the import still counts");
+        assert_eq!(spend(now, now + DAY), 2_000, "AUDR after the import still counts");
+        assert_eq!(db.cost_sources(&db.spend_policy().unwrap()).unwrap()["anthropic"], crate::db::SpendFeed::Collector);
     }
 }

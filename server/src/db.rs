@@ -55,12 +55,55 @@ pub enum SpendFeed {
 pub struct SpendPolicy {
     pub collectors: BTreeSet<String>,
     pub imported_collectors: BTreeSet<String>,
+    /// the [from, to) spans each one-time import covered. outside them AUDR stays the feed
+    pub imported_windows: BTreeMap<String, Vec<(i64, i64)>>,
     pub audr: BTreeSet<String>,
 }
 
 impl SpendPolicy {
     fn collector_feeds(&self) -> impl Iterator<Item = &String> {
         self.collectors.union(&self.imported_collectors).filter(|source| !self.audr.contains(*source))
+    }
+
+    /// (source, from, to) where the collector is the feed; no bounds means every day.
+    /// an import saved before spans were kept has no span and keeps every day
+    fn collector_spans(&self) -> Vec<(&String, Option<i64>, Option<i64>)> {
+        let mut out = vec![];
+        for source in self.collector_feeds() {
+            match self.imported_windows.get(source) {
+                Some(spans) if !self.collectors.contains(source) && !spans.is_empty() => {
+                    out.extend(spans.iter().map(|&(from, to)| (source, Some(from), Some(to))));
+                }
+                _ => out.push((source, None, None)),
+            }
+        }
+        out
+    }
+
+    /// a connected one-time import becomes the feed for the days it covered. returns true on a change
+    pub fn record_import(&mut self, source: &str, from: i64, to: i64) -> bool {
+        let fresh = self.imported_collectors.insert(source.to_string());
+        let spans = self.imported_windows.entry(source.to_string()).or_default();
+        if fresh {
+            spans.clear();
+        }
+        let before = spans.clone();
+        spans.push((from, to));
+        spans.sort_unstable();
+        let mut merged: Vec<(i64, i64)> = vec![];
+        for (from, to) in spans.drain(..) {
+            match merged.last_mut() {
+                Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                _ => merged.push((from, to)),
+            }
+        }
+        *spans = merged;
+        fresh || *spans != before
+    }
+
+    pub fn remove_imports(&mut self, sources: &BTreeSet<String>) {
+        self.imported_collectors.retain(|id| !sources.contains(id));
+        self.imported_windows.retain(|id, _| !sources.contains(id));
     }
 }
 
@@ -165,15 +208,16 @@ impl Db {
 
     pub fn spend_policy(&self) -> Result<SpendPolicy> {
         let conn = self.0.lock().unwrap();
-        let mut stmt = conn.prepare("select key, value from kv where key in ('active_cost_collectors', 'imported_cost_collectors', 'audr_spend_sources')")?;
+        let mut stmt = conn.prepare("select key, value from kv where key in ('active_cost_collectors', 'imported_cost_collectors', 'imported_cost_windows', 'audr_spend_sources')")?;
         let mut rows = stmt.query([])?;
         let mut policy = SpendPolicy::default();
         while let Some(row) = rows.next()? {
-            let value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            let value = row.get::<_, String>(1)?;
             match row.get::<_, String>(0)?.as_str() {
-                "active_cost_collectors" => policy.collectors = value,
-                "imported_cost_collectors" => policy.imported_collectors = value,
-                _ => policy.audr = value,
+                "active_cost_collectors" => policy.collectors = serde_json::from_str(&value)?,
+                "imported_cost_collectors" => policy.imported_collectors = serde_json::from_str(&value)?,
+                "imported_cost_windows" => policy.imported_windows = serde_json::from_str(&value)?,
+                _ => policy.audr = serde_json::from_str(&value)?,
             }
         }
         Ok(policy)
@@ -210,9 +254,13 @@ impl Db {
 
     pub fn costs_with_policy(&self, from: i64, to: i64, policy: &SpendPolicy) -> Result<Vec<CostRow>> {
         let conn = self.0.lock().unwrap();
-        let collectors = serde_json::to_string(&policy.collector_feeds().collect::<Vec<_>>())?;
+        let collectors = serde_json::to_string(&policy.collector_spans())?;
         let mut stmt = conn.prepare(
-            "with collectors as (select value as id from json_each(?3)),
+            "with collectors as (
+               select json_extract(value, '$[0]') as id, json_extract(value, '$[1]') as from_ts,
+                      json_extract(value, '$[2]') as to_ts
+               from json_each(?3)
+             ),
              audr as (
                select * from audr_operations where ts >= ?1 and ts < ?2
              ), existing as (
@@ -224,8 +272,10 @@ impl Db {
                      and a.ts >= ?1 and a.ts < ?2 and a.ts / 86400 = e.ts / 86400))
              ), costs as (
                select e.customer, e.feature, e.model,
-                      case when not e.source or e.billing_source in (select id from collectors)
-                           then e.cost_micros else 0 end as cost_micros,
+                      case when not e.source or exists (
+                        select 1 from collectors c where c.id = e.billing_source
+                          and (c.from_ts is null or e.ts >= c.from_ts) and (c.to_ts is null or e.ts < c.to_ts))
+                      then e.cost_micros else 0 end as cost_micros,
                       case when not e.source or not exists (
                         select 1 from audr a where a.customer = e.customer and a.billing_source = e.billing_source
                           and a.ts / 86400 = e.ts / 86400 and a.model = e.model and a.tokens is not null)
@@ -237,8 +287,10 @@ impl Db {
                  from existing e
                union all
                select customer, feature, model,
-                      case when billing_source in (select id from collectors)
-                           then 0 else coalesce(cost_micros, 0) end,
+                      case when exists (
+                        select 1 from collectors c where c.id = audr.billing_source
+                          and (c.from_ts is null or audr.ts >= c.from_ts) and (c.to_ts is null or audr.ts < c.to_ts))
+                      then 0 else coalesce(cost_micros, 0) end,
                       coalesce(tokens, 0), 1
                  from audr
              )
@@ -474,14 +526,16 @@ impl Db {
     pub fn put_spend_policy(&self, policy: &SpendPolicy, margin: Option<(&crate::sync::Snapshot, &crate::margin::Analysis)>) -> Result<()> {
         let collectors = serde_json::to_string(&policy.collectors)?;
         let imported_collectors = serde_json::to_string(&policy.imported_collectors)?;
+        let imported_windows = serde_json::to_string(&policy.imported_windows)?;
         let audr = serde_json::to_string(&policy.audr)?;
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
             "insert into kv(key, value, updated) values ('active_cost_collectors', ?1, unixepoch()),
-               ('imported_cost_collectors', ?2, unixepoch()), ('audr_spend_sources', ?3, unixepoch())
+               ('imported_cost_collectors', ?2, unixepoch()), ('audr_spend_sources', ?3, unixepoch()),
+               ('imported_cost_windows', ?4, unixepoch())
              on conflict(key) do update set value=excluded.value, updated=excluded.updated",
-            params![collectors, imported_collectors, audr],
+            params![collectors, imported_collectors, audr, imported_windows],
         )?;
         if let Some((snapshot, analysis)) = margin {
             Self::write_margin(&tx, snapshot, analysis)?;
