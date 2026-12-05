@@ -1,5 +1,17 @@
-# behavior changes
+# behaviour changes
 
-one line per change a user or an operator can notice, newest first.
+What a self-hoster or an app calling pricelab sees change, newest first.
 
-- 2026-12-05, money levers (server): new read route `GET /api/levers`, off unless the server runs with `PRICELAB_MONEY_LEVERS=on`. with the switch off the route answers 404 and nothing else changes. with it on, the route reads Stripe (GETs on a read only client, plus invoice previews, which change nothing), runs five detectors (L1 margin, L4+L7 usage not billed, L5+L11 discounts and trials past term, L10 unpaid customers burning AI cost, L12 cheaper model) and returns one money found number, a line per lever, and every finding. it stores the run in the workspace database under `levers` and person marks under `lever_marks`. L1 counts only the loss below zero; short of target is shown, not counted. nothing writes to Stripe. the seed now writes one fictional customer per lever (a coupon with `pricelab_term_end`, a 120 day trial, an earlier failed card, an agent runs add-on whose meter gets 90% of runs, agent runs as AUDR records); the seed was not run in this change.
+## money levers (levers layer)
+
+New, off by default:
+
+- `GET /api/levers`: money found for the workspace, a line per lever, and every finding with its state. On only when the server runs with `PRICELAB_MONEY_LEVERS=on`. With the switch off the route answers `404` and nothing else changes. Before a margin check it answers `409 Check margin first`. `?refresh=1` runs the levers again; otherwise the last run is reused while it read the current snapshot at the same target.
+- It reads Stripe with GETs on a read only client (subscriptions with discounts, coupons, trials, open invoices of past due customers, meters, invoice lines of usage prices, daily meter totals) plus invoice previews with and without a discount, which change nothing. Nothing writes to Stripe.
+- Five levers: L1 below target margin, L4+L7 usage recorded but not billed, L5+L11 discounts, coupons and trials past their term, L10 unpaid customers still burning AI cost, L12 a cheaper model for losing customers. A lever with no data says `no_data` and what fixes it; it never shows $0 as if it had looked.
+- L1 counts only the loss below zero (cost minus billed over the window); short of target is shown under L1, never added. A month is each lever and customer's window total divided by the months, rounded down to the cent.
+- It stores the last run under the `levers` key and the marks people set (open, actioned, recovered, dismissed) under `lever_marks` in the workspace database.
+
+Changed:
+
+- **The seed** writes one fictional customer per lever: a coupon with `pricelab_term_end` 30 days after the start, a 120 day trial, a card declined a month early, an agent runs add-on whose meter gets 90% of the runs, and agent runs as one AUDR record per run on two models (no longer as cost events for those customers). The catalog gets one usage price, the agent runs add-on. The seed was not run against Stripe in this change.
