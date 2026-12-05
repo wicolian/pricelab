@@ -5,6 +5,10 @@ mod config;
 mod crash;
 mod context;
 mod db;
+mod db_pg;
+#[cfg(test)]
+mod db_pg_tests;
+mod keys_pg;
 mod demopay;
 mod emails;
 mod init;
@@ -26,6 +30,7 @@ mod ontology;
 mod guard;
 mod harness;
 mod outcome;
+mod platform;
 mod vault;
 mod webhook;
 mod sources;
@@ -49,11 +54,13 @@ async fn main() -> Result<()> {
         let _ = dotenvy::from_filename("../.env");
     }
     let _ = dotenvy::dotenv();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "pricelab=info,tower_http=warn".into()),
-        )
-        .init();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "pricelab=info,tower_http=warn".into());
+    // PRICELAB_LOG_FORMAT=json: one json object per line, for a log service. unset: the same text as before
+    if std::env::var("PRICELAB_LOG_FORMAT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("json")) {
+        tracing_subscriber::fmt().json().with_current_span(false).with_env_filter(filter).init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
     let cfg = config::Config::from_env()?;
     if cmd == "init" {
         let args: Vec<String> = std::env::args().skip(2).collect();
@@ -95,7 +102,31 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let db = db::Db::open(&cfg.db_path)?;
+    if cmd == "migrate" {
+        // pricelab migrate: the postgres tables, as the owner role. the server itself never runs ddl
+        let url = std::env::var(platform::pg::MIGRATE_URL_ENV)
+            .ok()
+            .filter(|u| !u.trim().is_empty())
+            .or_else(platform::pg::database_url)
+            .ok_or_else(|| anyhow::anyhow!("set {} (the owner's url) to run the migrations", platform::pg::MIGRATE_URL_ENV))?;
+        platform::pg::Pg::migrate(&url).await?;
+        println!("migrations: done ({} known)", platform::pg::MIGRATOR.iter().count());
+        return Ok(());
+    }
+    // PRICELAB_DATABASE_URL set: every store is postgres, the server keeps nothing on disk
+    let pg = match platform::pg::database_url() {
+        Some(url) => {
+            let pg = platform::pg::Pg::connect(&url, platform::pg::pool_size()).await?;
+            pg.check_schema().await?;
+            tracing::info!("store: postgres (as the app role, row level security on)");
+            Some(pg)
+        }
+        None => None,
+    };
+    let db = match &pg {
+        Some(p) => db::Db::pg(p.clone(), api::DEFAULT_WS)?,
+        None => db::Db::open(&cfg.db_path)?,
+    };
     let mut spend_policy = db.spend_policy()?;
     spend_policy.collectors = if cfg.default_readonly {
         Default::default()
@@ -106,7 +137,7 @@ async fn main() -> Result<()> {
     sources::update_spend_policy(&db, &spend_policy)?;
     let metronome = cfg.metronome_key.clone().map(metronome::Metronome::new);
     if cmd == "serve" {
-        return serve(cfg, db).await;
+        return serve(cfg, db, pg).await;
     }
     let key = cfg
         .stripe_key
@@ -176,16 +207,17 @@ async fn main() -> Result<()> {
             println!("mirrored {n} cost events into the metronome cost ledger");
             Ok(())
         }
-        other => anyhow::bail!("unknown command {other}. use: serve | init | licence | setup | seed | sync | mirror | enterprise"),
+        other => anyhow::bail!("unknown command {other}. use: serve | init | licence | migrate | setup | seed | sync | mirror | enterprise"),
     }
 }
 
-async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
+async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) -> Result<()> {
     let mut workspaces = std::collections::HashMap::new();
     let mut billing = None;
-    // visitor workspaces do not survive a restart: their keys were only in memory
+    // visitor workspaces do not survive a restart: their keys were only in memory.
+    // on postgres other servers may be serving them, so nothing is removed here
     let ws_dir = std::path::Path::new(&cfg.db_path).parent().map(|p| p.join("ws"));
-    if let Some(dir) = ws_dir {
+    if let (Some(dir), None) = (ws_dir, &pg) {
         let _ = std::fs::remove_dir_all(dir);
     }
     // on a public demo the server's own workspace is view only and bills nobody:
@@ -218,11 +250,25 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
     if !oauth.ready(vault.is_some()) {
         tracing::info!("Continue with Stripe is off: set PRICELAB_TOKEN_KEY and PRICELAB_STRIPE_READER_APP_URL to turn it on");
     }
-    let accounts = db::Db::open(&format!("{data}/accounts.db"))?;
+    let accounts = match &pg {
+        Some(p) => db::Db::pg(p.clone(), platform::SERVER_TENANT)?,
+        None => db::Db::open(&format!("{data}/accounts.db"))?,
+    };
     let keys = keys::Keyring::open(accounts.clone(), std::env::var(keys::PEPPER_ENV).ok())?;
     if !keys.enabled() {
         tracing::info!("workspace api keys are off: set {} (32 or more random characters) to turn them on", keys::PEPPER_ENV);
     }
+    let master = platform::envelope::LocalKek::from_env()?;
+    let gov = match pg {
+        Some(p) => {
+            if master.is_none() {
+                tracing::info!("no {}: pasted keys stay in this server's memory only, so a visitor workspace lives on one server", platform::envelope::MASTER_KEY_ENV);
+            }
+            platform::Gov::postgres(p).with_envelope(master.map(|k| platform::envelope::Envelope { kek: std::sync::Arc::new(k) }))
+        }
+        None => platform::Gov::sqlite(accounts.clone())?,
+    }
+    .with_limits(platform::limits::LimitConfig::from_env());
     // read as before: any value, even empty, is the token
     let ingest_token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
     if ingest_token.is_some() {
@@ -243,6 +289,7 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
         demo_limits: std::sync::Arc::new(demopay::Limits::default()),
         keys: std::sync::Arc::new(keys),
         ingest_token,
+        gov,
     };
     // keep signed-in Stripe connections fresh (access tokens last an hour)
     let refresher = app.clone();
@@ -266,6 +313,20 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
             api::drop_idle(&reaper);
         }
     });
+    // hard delete workspaces whose delete grace period is over. each runs as a job with its tenant id
+    let purger = app.clone();
+    tokio::spawn(async move {
+        loop {
+            match api::workspace_routes::purge_due(&purger).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("purged {n} deleted workspaces"),
+                Err(e) => tracing::warn!("delete queue read failed: {e:#}"),
+            }
+            // a workspace that another server closed or purged leaves this server's memory too
+            api::drop_closed(&purger);
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    });
     // weekly margin check
     let weekly = app.clone();
     tokio::spawn(async move {
@@ -281,8 +342,8 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
                     .unwrap_or(false);
                 if stale {
                     match api::do_sync(&weekly, &ws).await {
-                        Ok(a) => tracing::info!("weekly margin check for {}: {}", ws.id, a.alarm.headline),
-                        Err(e) => tracing::warn!("weekly margin check failed for {}: {e:#}", ws.id),
+                        Ok(a) => tracing::info!("weekly margin check for {}: {}", crate::platform::handle(&ws.id), a.alarm.headline),
+                        Err(e) => tracing::warn!("weekly margin check failed for {}: {e:#}", crate::platform::handle(&ws.id)),
                     }
                 }
                 api::weekly_alert(&weekly, &ws).await;

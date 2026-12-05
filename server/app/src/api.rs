@@ -26,7 +26,6 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{get, post},
     Json, Router,
 };
 use pricelab_core::connector::{BillingSource, CostSources, UsageBilling};
@@ -96,12 +95,23 @@ pub struct App {
     pub keys: Arc<crate::keys::Keyring>,
     /// the legacy PRICELAB_INGEST_TOKEN, read once at start. it reaches the server's own workspace only
     pub ingest_token: Option<String>,
+    /// audit log and feature flags
+    pub gov: crate::platform::Gov,
 }
 
 impl App {
     fn get(&self, id: &str) -> Option<Arc<Ws>> {
         self.workspaces.read().unwrap().get(id).cloned()
     }
+    /// a workspace named by its id (links and Stripe objects made before handles) or its handle.
+    /// a workspace another server closed is not found (a failed check too: Stripe sends again)
+    pub fn ws_by_ref(&self, r: &str) -> Option<Arc<Ws>> {
+        let found = self.get(r).or_else(|| {
+            r.starts_with("wsh_").then(|| self.workspaces.read().unwrap().values().find(|w| crate::platform::handle(&w.id) == r).cloned()).flatten()
+        });
+        found.and_then(|w| served(self, &w.id).ok().flatten())
+    }
+
     fn billing_for(&self, ws: &Ws) -> (Stripe, Db) {
         match &self.billing {
             Some((st, db)) => (st.clone().owned_by(&ws.id), db.clone()),
@@ -206,6 +216,54 @@ fn is_ws_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id)
 }
 
+/// a workspace from this server's memory, unless it was closed (a disconnect or a purge), maybe
+/// by another server. on postgres every server shares the closed record, so it is read before
+/// each use: a workspace closed on one server is never served by another. a read that fails
+/// answers 503 and removes nothing
+fn served(app: &App, id: &str) -> Result<Option<Arc<Ws>>, ApiError> {
+    let Some(ws) = app.get(id) else { return Ok(None) };
+    if id == DEFAULT_WS || app.accounts.postgres().is_none() {
+        // one server: the closing server removed it from this same memory
+        return Ok(Some(ws));
+    }
+    match is_closed(app, id) {
+        Ok(false) => Ok(Some(ws)),
+        Ok(true) => {
+            forget_closed(app, id);
+            Ok(None)
+        }
+        Err(e) => {
+            tracing::error!(workspace = %crate::platform::handle(id), "closed record read failed: {e:#}");
+            Err(bad(StatusCode::SERVICE_UNAVAILABLE, "Could not check this workspace. Try again"))
+        }
+    }
+}
+
+/// drop a workspace that another server closed from this server's memory, and remove the rows
+/// this server may have written for it since
+fn forget_closed(app: &App, id: &str) {
+    if app.workspaces.write().unwrap().remove(id).is_some() {
+        tracing::info!(workspace = %crate::platform::handle(id), "workspace closed on another server: dropped here");
+        remove_ws_store(app, id);
+    }
+}
+
+/// every server, on postgres: drop the loaded workspaces another server closed, so no job of
+/// this server writes for them again (the purge loop runs it)
+pub fn drop_closed(app: &App) {
+    if app.accounts.postgres().is_none() {
+        return;
+    }
+    let ids: Vec<String> = app.workspaces.read().unwrap().keys().filter(|id| id.as_str() != DEFAULT_WS).cloned().collect();
+    for id in ids {
+        match is_closed(app, &id) {
+            Ok(true) => forget_closed(app, &id),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(workspace = %crate::platform::handle(&id), "closed record read failed: {e:#}"),
+        }
+    }
+}
+
 /// the workspace for this request
 pub struct W(pub Arc<Ws>);
 
@@ -213,8 +271,17 @@ impl FromRequestParts<App> for W {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
         no_api_key(app, &parts.headers)?;
+        // an invited member acts in the workspace of its member record, never one the request names
+        if let Some(id) = parts.extensions.get::<gate::Caller>().filter(|c| c.member).and_then(|c| c.workspace.clone()) {
+            let ws = match served(app, &id)? {
+                Some(ws) => Some(ws),
+                None if id != DEFAULT_WS => restore_session(app, &id).await,
+                None => None,
+            };
+            return ws.map(W).ok_or_else(|| bad(StatusCode::PRECONDITION_REQUIRED, "This workspace is not connected right now. Ask its owner to sign in again"));
+        }
         if let Some(id) = cookie_ws(&parts.headers) {
-            let ws = match app.get(&id) {
+            let ws = match served(app, &id)? {
                 Some(ws) => Some(ws),
                 None => restore_session(app, &id).await,
             };
@@ -409,6 +476,9 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
         }
         if let Cred::Key(key) = cred {
             let ws = key_access(app, &parts.headers, key, S::SCOPE).await?;
+            if let Some(slot) = parts.extensions.get::<gate::KeyWs>() {
+                let _ = slot.0.set(ws.id.clone());
+            }
             return Ok(wrap(ws, Via::Key));
         }
         let W(ws) = W::from_request_parts(parts, app).await.map_err(IntoResponse::into_response)?;
@@ -441,7 +511,7 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
     let named = named_ws(headers);
     let found = lookup()?;
     let id = identify(found.as_ref(), named.as_deref()).map_err(refuse)?.workspace.clone();
-    let ws = match app.get(id.as_str()) {
+    let ws = match served(app, id.as_str()).map_err(IntoResponse::into_response)? {
         Some(ws) => Some(ws),
         None if id.as_str() != DEFAULT_WS => restore_session(app, id.as_str()).await,
         None => None,
@@ -459,90 +529,137 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
     }
     bound(rec, ws_account(&ws), app.ingest_token.is_some()).map_err(refuse)?;
     permit(rec, scope, ws_env(&ws)).map_err(refuse)?;
+    let class = if scope == crate::keys::Scope::IngestWrite { crate::platform::limits::Class::Ingest } else { crate::platform::limits::Class::Reads };
+    if let Err(wait) = app.gov.limits.take(&rec.id, class, std::time::Instant::now()) {
+        tracing::info!(target: "pricelab::keys", key = %prefix, wait, "api key rate limited");
+        let mut res = refusal(StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("Too many requests for this key. Try again in {wait} s"));
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        return Err(res);
+    }
     let now = chrono::Utc::now().timestamp();
     ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
     app.keys.touch(rec, now);
-    tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %id, scope = scope.as_str(), "api key accepted");
+    tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %crate::platform::handle(id.as_str()), scope = scope.as_str(), "api key accepted");
     Ok(ws)
 }
 
 pub fn router(app: App) -> Router {
-    Router::new()
-        .route("/api/state", get(state))
-        .route("/api/local-prices", get(local_prices))
-        .route("/api/owner/demo", get(owner_demo))
-        .route("/api/owner/demo/reset", post(owner_reset))
-        .route("/api/alert", get(alert_status).post(alert_save).delete(alert_remove))
-        .route("/api/alert/test", post(alert_test))
-        .route("/api/mcp", get(mcp_status))
-        .route("/api/mcp/token", post(mcp_new_token))
-        .route("/mcp", post(mcp_post).get(mcp_no_stream).delete(mcp_no_stream))
-        .route("/mcp/{token}", post(mcp_post_path).get(mcp_no_stream).delete(mcp_no_stream))
-        .route("/api/connect", post(connect))
-        .route("/api/disconnect", post(disconnect))
-        .route("/api/workspace", get(workspace))
-        .route("/api/unit-costs", post(set_unit_costs))
-        .route("/api/target-margin", get(get_target_margin).post(set_target_margin))
-        .route("/api/seed", get(seed_status).post(start_seed))
-        .route("/api/sync", post(sync_now))
-        .route("/api/analysis", get(analysis))
-        .route("/api/levers", get(levers_get))
-        .route("/api/proposals", get(get_proposals).post(make_proposals))
-        .route("/api/proposals/stream", post(stream_proposals))
-        .route("/api/emails/stream", post(stream_emails))
-        .route("/api/context", get(get_context).put(save_context))
-        .route("/api/context/read", post(read_context))
-        .route("/demo/{slug}/pricing", get(demo_page))
-        .route("/api/replay", get(get_replay).post(start_replay))
-        .route("/api/switch", get(get_switch).post(start_switch))
-        .route("/api/switch/plan", get(switch_plan))
-        .route("/api/crash", get(get_crash).post(start_crash))
-        .route("/api/invoices", get(invoice_list))
-        .route("/api/invoices/{customer}", get(invoice_get))
-        .route("/api/invoices/{customer}/link", post(invoice_link))
-        .route("/api/invoices/{customer}/credit", post(invoice_credit))
-        .route("/api/i/{token}", get(public_invoice))
-        .route("/api/i/{token}/ask", post(public_ask))
-        .route("/api/guardrails", get(guardrails))
-        .route("/api/guardrails/try", post(guardrails_try))
-        .route("/api/bill", get(bill))
-        .route("/api/bill/setup", post(bill_setup))
-        .route("/api/bill/confirm", post(bill_confirm))
-        .route("/api/bill/report", post(bill_report))
-        .route("/api/bill/close-month", post(bill_close_month))
-        .route("/api/bill/portal", post(bill_portal))
-        .route("/api/bill/demo", post(demo_pay_start))
-        .route("/api/bill/demo/{visit}", get(demo_pay_status))
-        .route("/api/auth", get(auth_status))
-        .route("/auth/stripe/start", get(stripe_start))
-        .route("/auth/stripe/callback", get(stripe_callback))
-        .route("/api/pricing", get(public_pricing))
-        .route("/api/finance", get(finance_get).delete(finance_disconnect))
-        .route("/api/finance/channels", get(finance_channels).post(finance_pick))
-        .route("/api/finance/read", post(finance_read))
-        .route("/api/finance/example", post(finance_example))
-        .route("/api/finance/notes", axum::routing::put(finance_save))
-        .route("/auth/slack/start", get(slack_start))
-        .route("/auth/slack/callback", get(slack_callback))
-        .route("/api/metronome", get(metronome_ledger))
-        .route("/api/activity", get(activity))
-        .route("/api/cost-events", post(cost_events))
-        .route("/api/audr", post(audr_records))
-        .route("/api/harness/check", get(harness_check_get).post(harness_check_post))
-        .route("/api/harness/rule", get(harness_rule_get).post(harness_rule_set))
-        .route("/api/ontology", get(ontology_get))
-        .route("/api/keys", get(keys_list).post(keys_create))
-        .route("/api/keys/{id}", axum::routing::delete(keys_revoke))
-        .route("/api/ontology/draft", post(ontology_draft))
-        .route("/api/ontology/approve", post(ontology_approve))
-        .route("/api/sources", get(get_sources))
-        .route("/api/sources/run", post(run_sources))
-        .route("/api/sources/spend", axum::routing::put(set_spend_sources))
-        .route("/api/playground/data", get(playground_data))
-        .route("/api/playground/check", post(playground_check))
-        .route("/api/stripe/webhook", post(webhook))
-        .route("/api/stripe/webhook/{ws}", post(workspace_webhook))
+    table()
+        .router
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), gate::gate))
+        .layer(axum::middleware::from_fn(workspace_routes::count))
         .with_state(app)
+}
+
+/// every route with the rule that guards it (PRD 06 roles). `Routes` will not add a
+/// route without a rule, and `gate` refuses any request whose route has none
+pub fn table() -> gate::Routes {
+    use crate::platform::roles::{ADMINS, EDITORS, EVERYONE, KEY_ADMINS, MONEY, OWNER, Rule::*};
+    gate::Routes::new()
+        .get("/api/state", state, Public("what the app shows before a workspace exists"))
+        .get("/healthz", workspace_routes::healthz, Public("health check for the load balancer"))
+        .get("/metrics", workspace_routes::metrics_text, Public("process counters, no workspace data"))
+        .get("/api/workspace/export", workspace_routes::export, Roles(MONEY))
+        .get("/api/workspace/delete", workspace_routes::delete_status, Roles(ADMINS))
+        .post("/api/workspace/delete", workspace_routes::delete_request, Roles(OWNER))
+        .delete("/api/workspace/delete", workspace_routes::delete_cancel, Roles(OWNER))
+        .get("/api/local-prices", local_prices, Roles(EVERYONE))
+        .get("/api/owner/demo", owner_demo, Public("server owner token"))
+        .post("/api/owner/demo/reset", owner_reset, Public("server owner token"))
+        .get("/api/alert", alert_status, Roles(EVERYONE))
+        .post("/api/alert", alert_save, Roles(EDITORS))
+        .delete("/api/alert", alert_remove, Roles(EDITORS))
+        .post("/api/alert/test", alert_test, Roles(EDITORS))
+        .get("/api/mcp", mcp_status, Roles(EVERYONE))
+        .post("/api/mcp/token", mcp_new_token, Roles(KEY_ADMINS))
+        .post("/mcp", mcp_post, Public("mcp token or the public demo"))
+        .get("/mcp", mcp_no_stream, Public("no stream"))
+        .delete("/mcp", mcp_no_stream, Public("no stream"))
+        .post("/mcp/{token}", mcp_post_path, Public("mcp token in the path"))
+        .get("/mcp/{token}", mcp_no_stream, Public("no stream"))
+        .delete("/mcp/{token}", mcp_no_stream, Public("no stream"))
+        .post("/api/connect", connect, Public("makes a new workspace from pasted sandbox keys"))
+        .post("/api/disconnect", disconnect, Public("forgets the browser's own workspace"))
+        .get("/api/workspace", workspace, Roles(EVERYONE))
+        .post("/api/unit-costs", set_unit_costs, Roles(EDITORS))
+        .get("/api/target-margin", get_target_margin, Roles(EVERYONE))
+        .post("/api/target-margin", set_target_margin, Roles(EDITORS))
+        .get("/api/seed", seed_status, Roles(EVERYONE))
+        .post("/api/seed", start_seed, Roles(EDITORS))
+        .post("/api/sync", sync_now, Roles(EDITORS))
+        .get("/api/analysis", analysis, Scoped(EVERYONE))
+        .get("/api/levers", levers_get, Roles(EVERYONE))
+        .get("/api/proposals", get_proposals, Roles(EVERYONE))
+        .post("/api/proposals", make_proposals, Roles(EDITORS))
+        .post("/api/proposals/stream", stream_proposals, Roles(EDITORS))
+        .post("/api/emails/stream", stream_emails, RolesAndDemo(EDITORS))
+        .get("/api/context", get_context, Roles(EVERYONE))
+        .put("/api/context", save_context, Roles(EDITORS))
+        .post("/api/context/read", read_context, Roles(EDITORS))
+        .get("/demo/{slug}/pricing", demo_page, Public("a public demo page"))
+        .get("/api/replay", get_replay, Roles(EVERYONE))
+        .post("/api/replay", start_replay, Roles(MONEY))
+        .get("/api/switch", get_switch, Roles(EVERYONE))
+        .post("/api/switch", start_switch, Roles(MONEY))
+        .get("/api/switch/plan", switch_plan, Roles(EVERYONE))
+        .get("/api/crash", get_crash, Roles(EVERYONE))
+        .post("/api/crash", start_crash, RolesAndDemo(EDITORS))
+        .get("/api/invoices", invoice_list, Roles(EVERYONE))
+        .get("/api/invoices/{customer}", invoice_get, Roles(EVERYONE))
+        .post("/api/invoices/{customer}/link", invoice_link, RolesAndDemo(MONEY))
+        .post("/api/invoices/{customer}/credit", invoice_credit, Roles(MONEY))
+        .get("/api/i/{token}", public_invoice, Public("invoice link token in the path"))
+        .post("/api/i/{token}/ask", public_ask, Public("invoice link token in the path"))
+        .get("/api/guardrails", guardrails, Roles(EVERYONE))
+        .post("/api/guardrails/try", guardrails_try, Roles(EVERYONE))
+        .get("/api/bill", bill, Roles(EVERYONE))
+        .post("/api/bill/setup", bill_setup, Roles(OWNER))
+        .post("/api/bill/confirm", bill_confirm, RolesAndDemo(OWNER))
+        .post("/api/bill/report", bill_report, Roles(OWNER))
+        .post("/api/bill/close-month", bill_close_month, Roles(OWNER))
+        .post("/api/bill/portal", bill_portal, Roles(OWNER))
+        .post("/api/bill/demo", demo_pay_start, RolesAndDemo(OWNER))
+        .get("/api/bill/demo/{visit}", demo_pay_status, Roles(EVERYONE))
+        .get("/api/auth", auth_status, Public("sign-in state"))
+        .get("/auth/stripe/start", stripe_start, Public("sign-in flow"))
+        .get("/auth/stripe/callback", stripe_callback, Public("sign-in flow, state checked"))
+        .get("/api/pricing", public_pricing, Public("pricelab's own public prices"))
+        .get("/api/finance", finance_get, Roles(EVERYONE))
+        .delete("/api/finance", finance_disconnect, Roles(ADMINS))
+        .get("/api/finance/channels", finance_channels, Roles(EVERYONE))
+        .post("/api/finance/channels", finance_pick, RolesAndDemo(EDITORS))
+        .post("/api/finance/read", finance_read, Roles(EDITORS))
+        .post("/api/finance/example", finance_example, Roles(EVERYONE))
+        .put("/api/finance/notes", finance_save, Roles(EDITORS))
+        .get("/auth/slack/start", slack_start, RolesAndDemo(ADMINS))
+        .get("/auth/slack/callback", slack_callback, Public("sign-in flow, state checked"))
+        .get("/api/metronome", metronome_ledger, Roles(EVERYONE))
+        .get("/api/activity", activity, Roles(EVERYONE))
+        .post("/api/cost-events", cost_events, Scoped(EDITORS))
+        .post("/api/audr", audr_records, Scoped(EDITORS))
+        .get("/api/harness/check", harness_check_get, Scoped(EVERYONE))
+        .post("/api/harness/check", harness_check_post, Scoped(EVERYONE))
+        .get("/api/harness/rule", harness_rule_get, Scoped(EVERYONE))
+        .post("/api/harness/rule", harness_rule_set, Roles(EDITORS))
+        .get("/api/ontology", ontology_get, Scoped(EVERYONE))
+        .get("/api/keys", keys_list, RolesAndDemo(KEY_ADMINS))
+        .post("/api/keys", keys_create, Roles(KEY_ADMINS))
+        .delete("/api/keys/{id}", keys_revoke, Roles(KEY_ADMINS))
+        .post("/api/ontology/draft", ontology_draft, Roles(EDITORS))
+        .post("/api/ontology/approve", ontology_approve, Roles(ADMINS))
+        .get("/api/sources", get_sources, Scoped(EVERYONE))
+        .post("/api/sources/run", run_sources, Roles(EDITORS))
+        .put("/api/sources/spend", set_spend_sources, Roles(EDITORS))
+        .get("/api/playground/data", playground_data, Roles(EVERYONE))
+        .post("/api/playground/check", playground_check, Public("a sandbox playground with no workspace data"))
+        .post("/api/stripe/webhook", webhook, Public("stripe signature"))
+        .post("/api/stripe/webhook/{ws}", workspace_webhook, Public("stripe signature per workspace"))
+        .get("/api/flags", platform_routes::flags_get, Roles(EVERYONE))
+        .put("/api/flags/{flag}", platform_routes::flags_put, Roles(ADMINS))
+        .get("/api/members", platform_routes::members_list, Roles(ADMINS))
+        .post("/api/members", platform_routes::members_add, Roles(ADMINS))
+        .delete("/api/members/{id}", platform_routes::members_revoke, Roles(ADMINS))
+        .get("/api/audit", platform_routes::audit_get, Roles(MONEY))
 }
 
 fn account_name(a: &Value) -> String {
@@ -640,16 +757,8 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
     if !(key.starts_with("sk_test_") || key.starts_with("rk_test_") || key.starts_with("rkcs_test_")) {
         return Err(bad(StatusCode::BAD_REQUEST, "Paste a Stripe sandbox secret key. It starts with sk_test_ or rk_test_"));
     }
-    let mut cfg = app.base.clone();
-    cfg.stripe_key = Some(key);
-    cfg.stripe_account = None;
-    cfg.metronome_key = nonempty(&req.metronome_key);
-    let own_llm = nonempty(&req.llm_key);
-    cfg.llm_key = own_llm.clone().or_else(|| if app.base.shared_llm { app.base.llm_key.clone() } else { None });
-    if let Some(m) = nonempty(&req.llm_model) {
-        cfg.llm_model = m;
-    }
-    cfg.scope = if req.demo_scope.unwrap_or(false) { Some(("app".into(), seed::APP.into())) } else { None };
+    let _ = key;
+    let cfg = connect_cfg(&app, &req);
     drop_idle(&app);
     // this browser's old workspace is replaced below, so it does not count
     let old = cookie_ws(&headers);
@@ -659,14 +768,11 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
     }
     // check the key with stripe before touching this browser's current workspace
     let id = uuid::Uuid::new_v4().to_string();
-    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
-    let db = Db::open(&path)?;
+    let db = ws_db(&app, &id)?;
     let ws = match make_ws(&id, cfg, db, true).await {
         Ok(ws) => ws,
         Err(e) => {
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{path}{suffix}"));
-            }
+            remove_ws_store(&app, &id);
             return Err(bad(StatusCode::BAD_REQUEST, format!("Stripe did not accept that key: {e:#}")));
         }
     };
@@ -674,10 +780,21 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
         && let Err(e) = drop_ws(&app, &old)
     {
         tracing::error!("connect could not close the browser's earlier workspace: {e:#}");
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{path}{suffix}"));
-        }
+        remove_ws_store(&app, &id);
         return Err(bad(StatusCode::INTERNAL_SERVER_ERROR, "pricelab could not close your earlier workspace. Nothing was changed. Try again"));
+    }
+    // on postgres with a master key, another server can rebuild this workspace: the keys are
+    // sealed under the workspace's own data key, never stored in the clear
+    if app.gov.pg().is_some() && app.gov.envelope.is_some() {
+        let sealed = SealedConnect { stripe_key: req.stripe_key.trim().to_string(), metronome_key: req.metronome_key.clone(), llm_key: req.llm_key.clone(), llm_model: req.llm_model.clone(), demo_scope: req.demo_scope };
+        match serde_json::to_string(&sealed) {
+            Ok(json) => {
+                if let Err(e) = app.gov.put_secret(&id, CONNECT_SECRET, &json).await {
+                    tracing::warn!("could not seal the workspace keys, it lives on this server only: {e:#}");
+                }
+            }
+            Err(e) => tracing::warn!("could not seal the workspace keys: {e:#}"),
+        }
     }
     let name = account_name(&ws.account);
     app.workspaces.write().unwrap().insert(id.clone(), Arc::new(ws));
@@ -686,6 +803,58 @@ async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<Con
     let cookie = format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400{secure}");
     res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
     Ok(res)
+}
+
+/// a workspace's own store: its rows on postgres (one tenant), or its SQLite file
+pub fn ws_db(app: &App, id: &str) -> anyhow::Result<Db> {
+    if let Some(pg) = app.gov.pg() {
+        return Db::pg(pg.clone(), id);
+    }
+    // the id becomes a file path: only a workspace id as the server makes them
+    if !is_ws_id(id) {
+        anyhow::bail!("not a workspace id");
+    }
+    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    Db::open(&path)
+}
+
+/// remove a workspace's own store: its rows on postgres, or its SQLite file
+fn remove_ws_store(app: &App, id: &str) {
+    if app.gov.pg().is_some() {
+        if let Err(e) = ws_db(app, id).and_then(|db| db.purge()) {
+            tracing::warn!("could not remove the rows of a closed workspace: {e:#}");
+        }
+        return;
+    }
+    remove_ws_files(app, id);
+}
+
+/// what a pasted-key workspace is rebuilt from on another server (sealed under the workspace's data key)
+#[derive(Serialize, Deserialize)]
+struct SealedConnect {
+    stripe_key: String,
+    metronome_key: Option<String>,
+    llm_key: Option<String>,
+    llm_model: Option<String>,
+    demo_scope: Option<bool>,
+}
+const CONNECT_SECRET: &str = "connect";
+
+fn connect_cfg(app: &App, req: &ConnectReq) -> Config {
+    let mut cfg = app.base.clone();
+    cfg.stripe_key = Some(req.stripe_key.trim().to_string());
+    cfg.stripe_account = None;
+    cfg.metronome_key = nonempty(&req.metronome_key);
+    let own_llm = nonempty(&req.llm_key);
+    cfg.llm_key = own_llm.or_else(|| if app.base.shared_llm { app.base.llm_key.clone() } else { None });
+    if let Some(m) = nonempty(&req.llm_model) {
+        cfg.llm_model = m;
+    }
+    cfg.scope = if req.demo_scope.unwrap_or(false) { Some(("app".into(), seed::APP.into())) } else { None };
+    cfg
 }
 
 fn data_dir(cfg: &Config) -> String {
@@ -743,11 +912,20 @@ fn drop_ws(app: &App, id: &str) -> anyhow::Result<()> {
     if id == DEFAULT_WS || !is_ws_id(id) {
         return Ok(());
     }
-    let known = app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id))?.is_some();
+    let known = app.get(id).is_some() || app.accounts.get::<String>(&oauth::session_key(id))?.is_some() || sealed_here(app, id)?;
     if known {
         close_ws(app, id)?;
     }
     Ok(())
+}
+
+/// on postgres with a master key, a pasted-key workspace made on another server is known by its
+/// sealed keys. a read that fails is an error, so nothing is closed half way
+fn sealed_here(app: &App, id: &str) -> anyhow::Result<bool> {
+    if app.gov.pg().is_none() || app.gov.envelope.is_none() {
+        return Ok(false);
+    }
+    Ok(crate::db_pg::block(app.gov.get_secret(id, CONNECT_SECRET))?.is_some())
 }
 
 /// the closing itself, for a workspace the caller knows is real. the id is retired and its session
@@ -765,7 +943,18 @@ fn close_ws(app: &App, id: &str) -> anyhow::Result<()> {
     if let Err(e) = app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id)) {
         tracing::warn!("could not remove the api keys of a closed workspace: {e:#}");
     }
-    remove_ws_files(app, id);
+    // on postgres a pasted-key workspace's keys are sealed so another server can restore it: they
+    // go too (a signed-in workspace has none, and forgetting nothing is fine)
+    if app.gov.pg().is_some() {
+        let gov = app.gov.clone();
+        let id = id.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = gov.forget_secret(&id, CONNECT_SECRET).await {
+                tracing::warn!("could not remove the sealed keys of a closed workspace: {e:#}");
+            }
+        });
+    }
+    remove_ws_store(app, id);
     Ok(())
 }
 
@@ -1608,7 +1797,7 @@ async fn bill_setup(State(app): State<App>, W(ws): W) -> R<Value> {
     if app.billing.is_none() {
         // billed in the visitor's own sandbox: point its payment events at this server
         if let Err(e) = outcome::workspace_webhook(&st, &db, &app.base.public_url, &ws.id).await {
-            tracing::warn!("no webhook in {}'s sandbox: {e:#}", ws.id);
+            tracing::warn!("no webhook in {}'s sandbox: {e:#}", crate::platform::handle(&ws.id));
         }
     }
     let url = outcome::checkout(&st, &ws.cfg, &db, &ws.id).await?;
@@ -2103,13 +2292,9 @@ async fn connect_oauth(
     // is never closed, so the second pass commits
     for _ in 0..2 {
         let cfg = oauth_cfg(app, tok.access_token.clone(), kind, live.clone());
-        let path = format!("{}/ws/{id}.db", data_dir(&app.base));
-        if let Some(dir) = std::path::Path::new(&path).parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let db = match app.get(&id) {
             Some(w) => w.db.clone(),
-            None => Db::open(&path)?,
+            None => ws_db(app, &id)?,
         };
         if app.get(&id).is_none() {
             // a connected workspace collects only from its own adapters, never the server's env keys
@@ -2123,8 +2308,8 @@ async fn connect_oauth(
             Some(closed) => {
                 drop(closed);
                 tracing::info!("the workspace a sign-in chose was closed while Stripe answered; it gets a new one");
-                // the sign-in opened (and so made) the database file again after disconnect removed it
-                remove_ws_files(app, &id);
+                // the sign-in opened (and so made) the database again after disconnect removed it
+                remove_ws_store(app, &id);
                 id = uuid::Uuid::new_v4().to_string();
             }
         }
@@ -2150,16 +2335,18 @@ fn commit_sign_in(app: &App, vault: &Vault, tok: &oauth::TokenResponse, kind: oa
 
 /// after a restart a signed-in browser gets its workspace back from the sealed refresh token
 async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
+    if app.gov.deletion(id).await.ok().flatten().is_some_and(|d| d.purged_at.is_some()) {
+        return None;
+    }
+    if let Some(ws) = restore_sealed(app, id).await {
+        return Some(ws);
+    }
     let vault = app.vault.clone()?;
     let acct = restorable_account(app, id)?;
     let (a, access) = oauth::refresh(&app.accounts, &vault, &app.oauth, &acct, id, None).await.map_err(|e| tracing::warn!("session restore failed: {e:#}")).ok()?;
     let live = if a.livemode { Some((a.account.clone(), crate::licence::allow_live(&a.account).ok()?)) } else { None };
     let cfg = oauth_cfg(app, access, a.app, live);
-    let path = format!("{}/ws/{id}.db", data_dir(&app.base));
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        std::fs::create_dir_all(dir).ok()?;
-    }
-    let db = Db::open(&path).ok()?;
+    let db = ws_db(app, id).ok()?;
     let mut policy = db.spend_policy().ok()?;
     policy.collectors = crate::sources::workspace_sources(id, &cfg).ids();
     crate::sources::update_spend_policy(&db, &policy).map_err(|err| tracing::warn!(workspace = id, "could not update saved spend policy: {err:#}")).ok()?;
@@ -2178,8 +2365,34 @@ fn install_restored(app: &App, id: &str, acct: &str, ws: Arc<Ws>) -> Option<Arc<
         tracing::info!("session restore dropped: the workspace was closed or moved while it was restored");
         if app.accounts.get::<i64>(&closed_key(id)).ok().flatten().is_some() {
             // the restore opened (and so made) the database file again after disconnect removed it
-            remove_ws_files(app, id);
+            remove_ws_store(app, id);
         }
+        return None;
+    }
+    map.insert(id.to_string(), ws.clone());
+    Some(ws)
+}
+
+/// a pasted-key workspace made on another server (postgres with a master key only)
+async fn restore_sealed(app: &App, id: &str) -> Option<Arc<Ws>> {
+    app.gov.pg()?;
+    app.gov.envelope.as_ref()?;
+    // a closed id never comes back, from any server (a failed read counts as closed)
+    if is_closed(app, id).unwrap_or(true) {
+        return None;
+    }
+    let json = app.gov.get_secret(id, CONNECT_SECRET).await.map_err(|e| tracing::warn!("sealed workspace keys did not open: {e:#}")).ok()??;
+    let req: SealedConnect = serde_json::from_str(&json).ok()?;
+    let req = ConnectReq { stripe_key: req.stripe_key, metronome_key: req.metronome_key, llm_key: req.llm_key, llm_model: req.llm_model, demo_scope: req.demo_scope };
+    let cfg = connect_cfg(app, &req);
+    let ws = Arc::new(make_ws(id, cfg, ws_db(app, id).ok()?, true).await.map_err(|e| tracing::warn!("sealed workspace did not restore: {e:#}")).ok()?);
+    let mut map = app.workspaces.write().unwrap();
+    // a disconnect that landed while it was rebuilt wins
+    if is_closed(app, id).unwrap_or(true) {
+        drop(map);
+        tracing::info!("sealed restore dropped: the workspace was closed while it was restored");
+        // the rebuild may have written rows after disconnect removed them
+        remove_ws_store(app, id);
         return None;
     }
     map.insert(id.to_string(), ws.clone());
@@ -2519,7 +2732,7 @@ async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
         .keys
         .create(&crate::keys::WorkspaceId::new(&ws.id), env, ws_account(&ws), open, &scopes, name, chrono::Utc::now().timestamp())
         .map_err(|e| refusal(StatusCode::CONFLICT, "error", format!("{e:#}")))?;
-    tracing::info!(target: "pricelab::keys", key = %rec.prefix, workspace = %ws.id, "api key created");
+    tracing::info!(target: "pricelab::keys", key = %rec.prefix, workspace = %crate::platform::handle(&ws.id), "api key created");
     let mut view = key_view(&rec);
     view["key"] = json!(key);
     view["shown_once"] = json!(true);
@@ -2536,7 +2749,7 @@ async fn keys_revoke(State(app): State<App>, W(ws): W, headers: HeaderMap, Path(
     if !done {
         return Err(refusal(StatusCode::NOT_FOUND, "not_found", "No such key"));
     }
-    tracing::info!(target: "pricelab::keys", key_id = %id, workspace = %ws.id, "api key revoked");
+    tracing::info!(target: "pricelab::keys", key_id = %id, workspace = %crate::platform::handle(&ws.id), "api key revoked");
     Ok(Json(json!({"ok": true, "id": id})))
 }
 
@@ -2798,8 +3011,10 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
 
 /// events from a visitor's own sandbox, signed with the secret of the endpoint made in that sandbox.
 /// they only ever touch that one workspace
-async fn workspace_webhook(State(app): State<App>, Path(ws_id): Path<String>, headers: HeaderMap, body: Bytes) -> Result<StatusCode, ApiError> {
-    let ws = app.get(&ws_id).ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such workspace"))?;
+async fn workspace_webhook(State(app): State<App>, Path(ws_ref): Path<String>, headers: HeaderMap, body: Bytes) -> Result<StatusCode, ApiError> {
+    // new endpoints carry the workspace handle, endpoints made before handles the id
+    let ws = app.ws_by_ref(&ws_ref).ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such workspace"))?;
+    let ws_id = ws.id.clone();
     let (_, db) = app.billing_for(&ws);
     let secret = db.get::<String>("share_webhook_secret").ok().flatten().ok_or_else(|| bad(StatusCode::NOT_FOUND, "No webhook for this workspace"))?;
     let sig = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -2815,6 +3030,14 @@ async fn on_event(app: App, body: &[u8], only: Option<String>) -> Result<StatusC
     // pricelab bills in the server's account, or (on a public demo) in the workspace's own sandbox.
     // every handler reads the object back from stripe or matches it to stored ids, so an event
     // from another account changes nothing
+    // Stripe objects carry the workspace handle; objects made before handles carry the id
+    let resolve = |v: &str| -> Option<String> {
+        if let Some(ws) = app.ws_by_ref(v) {
+            return Some(ws.id.clone());
+        }
+        let mapped = app.billing.as_ref().and_then(|(_, db)| db.get::<String>(&outcome::handle_key(v)).ok().flatten());
+        mapped.or_else(|| (!v.starts_with("wsh_")).then(|| v.to_string()))
+    };
     let target = |ws_id: &str| match &app.billing {
         _ if only.as_deref().is_some_and(|o| o != ws_id) => None,
         Some((st, db)) => Some((st.clone(), db.clone())),
@@ -2842,18 +3065,18 @@ async fn on_event(app: App, body: &[u8], only: Option<String>) -> Result<StatusC
     }
     match ev["type"].as_str() {
         Some("checkout.session.completed") if matches!(obj["metadata"]["pricelab_role"].as_str(), Some("outcome_setup" | "share_checkout")) => {
-            if let (Some(id), Some(ws_id)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str()) {
-                if let Some((st, db)) = target(ws_id) {
-                    if let Err(e) = outcome::confirm(&st, &db, ws_id, id).await {
-                        tracing::warn!("webhook card setup for {ws_id} not confirmed: {e:#}");
+            if let (Some(id), Some(ws_id)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str().and_then(resolve)) {
+                if let Some((st, db)) = target(&ws_id) {
+                    if let Err(e) = outcome::confirm(&st, &db, &ws_id, id).await {
+                        tracing::warn!("webhook card setup for {} not confirmed: {e:#}", crate::platform::handle(&ws_id));
                     }
                 }
             }
         }
         Some(t) if t.starts_with("customer.subscription.") && obj["metadata"]["pricelab_role"].as_str() == Some("outcome") => {
-            if let Some(ws_id) = obj["metadata"]["pricelab_workspace"].as_str() {
-                if let Some((_, db)) = target(ws_id) {
-                    let _ = outcome::on_subscription(&db, obj);
+            if let Some(ws_id) = obj["metadata"]["pricelab_workspace"].as_str().and_then(resolve) {
+                if let Some((_, db)) = target(&ws_id) {
+                    let _ = outcome::on_subscription(&db, &ws_id, obj);
                 }
             }
         }
@@ -2863,11 +3086,11 @@ async fn on_event(app: App, body: &[u8], only: Option<String>) -> Result<StatusC
             let ws_id = obj["parent"]["subscription_details"]["metadata"]["pricelab_workspace"]
                 .as_str()
                 .or(obj["subscription_details"]["metadata"]["pricelab_workspace"].as_str())
-                .map(String::from);
+                .and_then(resolve);
             if let (Some(ws_id), Some(id)) = (ws_id, obj["id"].as_str()) {
                 if let Some((st, db)) = target(&ws_id) {
                     match outcome::on_invoice_paid(&st, &db, &ws_id, id).await {
-                        Ok(true) => tracing::info!("pricelab invoice {id} paid for {ws_id}"),
+                        Ok(true) => tracing::info!("pricelab invoice {id} paid for {}", crate::platform::handle(&ws_id)),
                         Ok(false) => {}
                         Err(e) => tracing::warn!("paid invoice {id} not recorded: {e:#}"),
                     }
@@ -3287,7 +3510,7 @@ pub async fn weekly_alert(app: &App, ws: &Ws) {
     let due = s.on && s.webhook_sealed.is_some() && chrono::Utc::now().timestamp() - s.last_sent_at.unwrap_or(s.saved_at) >= alert::EVERY;
     if due && !is_demo(app, ws) {
         if let Err(e) = send_alert(app, ws).await {
-            tracing::warn!("weekly alert for {} did not send: {}", ws.id, e.1);
+            tracing::warn!("weekly alert for {} did not send: {}", crate::platform::handle(&ws.id), e.1);
         }
     }
 }
@@ -3520,8 +3743,19 @@ async fn demo_page(Path(slug): Path<String>) -> Response {
     }
 }
 
+mod gate;
+mod platform_routes;
+pub mod workspace_routes;
+mod roles;
+
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod flag_tests;
+#[cfg(test)]
+mod role_tests;
+#[cfg(test)]
+mod workspace_tests;
 
 #[cfg(test)]
 mod ingest_tests {
@@ -3622,6 +3856,7 @@ mod spend_tests {
             workspaces: Arc::new(RwLock::new(HashMap::from([(id.clone(), Arc::new(ws))]))),
             billing: None,
             keys: Arc::new(crate::keys::Keyring::open(accounts.clone(), None).unwrap()),
+            gov: crate::platform::Gov::sqlite(accounts.clone()).unwrap(),
             accounts,
             vault: None,
             oauth: oauth::Setup::from_env(),

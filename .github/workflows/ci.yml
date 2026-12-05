@@ -54,3 +54,43 @@ jobs:
       - run: pnpm build
         if: hashFiles('web/package.json') != ''
         working-directory: web
+  server-postgres:
+    # the postgres boundary tests (row level security, app role, audit log, roles on postgres).
+    # the owner role is not a superuser, like Neon's, so forced row level security applies to it too
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_PASSWORD: ci-only-superuser
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - name: an owner role that is not a superuser
+        env:
+          PGPASSWORD: ci-only-superuser
+        run: |
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "create role pl_owner login createrole password 'ci-only-owner'"
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "create database pricelab owner pl_owner"
+      - name: postgres tests
+        working-directory: server
+        env:
+          PRICELAB_TEST_PG_URL: postgres://pl_owner:ci-only-owner@127.0.0.1:5432/pricelab
+        run: cargo test --locked -p pricelab -- pg_tests on_postgres pg_store
+      - name: the api key tests again, with the keys on postgres
+        working-directory: server
+        env:
+          PRICELAB_TEST_PG_URL: postgres://pl_owner:ci-only-owner@127.0.0.1:5432/pricelab
+          PRICELAB_TEST_KEYS_ON_PG: "1"
+          RUST_TEST_THREADS: "1"
+        run: cargo test --locked -p pricelab -- key_tests

@@ -201,15 +201,16 @@ fn refresh_commit(db: &Db, vault: &Vault, read: Account, tok: &TokenResponse) ->
         bail!("Stripe returned a token in the other mode");
     }
     let _records = records_lock();
-    let now: Option<Account> = db.get(&key(&read.account))?;
-    if !now.is_some_and(|n| n.refresh == read.refresh && n.ws == read.ws && n.livemode == read.livemode) {
-        bail!("The Stripe sign-in of {} changed while its token was refreshed; this refresh is dropped", read.account);
-    }
+    let (refresh, ws, livemode) = (read.refresh.clone(), read.ws.clone(), read.livemode);
     let mut a = read;
     a.access = vault.seal(&tok.access_token)?;
     a.refresh = vault.seal(&tok.refresh_token)?;
     a.expires_at = chrono::Utc::now().timestamp() + tok.expires_in.unwrap_or(3600);
-    db.put(&key(&a.account), &a)?;
+    // a compare-and-set in the store, so it also holds between servers sharing postgres
+    let still = |now: Option<Account>| now.is_some_and(|n| n.refresh == refresh && n.ws == ws && n.livemode == livemode);
+    if !db.put_if(&key(&a.account), still, &a)? {
+        bail!("The Stripe sign-in of {} changed while its token was refreshed; this refresh is dropped", a.account);
+    }
     Ok((a, tok.access_token.clone()))
 }
 

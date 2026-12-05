@@ -7,8 +7,11 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+/// the SQLite connection (the default), and the postgres store when the server runs on one.
+/// with postgres set, every method below goes to postgres and the SQLite handle is an
+/// unused in-memory database
 #[derive(Clone)]
-pub struct Db(Arc<Mutex<Connection>>);
+pub struct Db(Arc<Mutex<Connection>>, Option<crate::db_pg::PgDb>);
 
 pub use pricelab_core::cost::{AudrStored, CostEvent, CostRow};
 use pricelab_core::cost::CostStore;
@@ -148,10 +151,24 @@ impl Db {
                ) where choice = 1;",
         )?;
         tx.commit()?;
-        Ok(Self(Arc::new(Mutex::new(conn))))
+        Ok(Self(Arc::new(Mutex::new(conn)), None))
+    }
+
+    /// one workspace's (tenant's) data on postgres
+    pub fn pg(pg: crate::platform::pg::Pg, tenant: &str) -> Result<Self> {
+        let tenant = crate::platform::pg::TenantId::new(tenant)?;
+        Ok(Self(Arc::new(Mutex::new(Connection::open_in_memory()?)), Some(crate::db_pg::PgDb { pg, tenant })))
+    }
+
+    /// the postgres store behind this handle, if any
+    pub fn postgres(&self) -> Option<&crate::db_pg::PgDb> {
+        self.1.as_ref()
     }
 
     pub fn insert_costs(&self, events: &[CostEvent]) -> Result<usize> {
+        if let Some(p) = &self.1 {
+            return p.insert_costs(events);
+        }
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         let mut n = 0;
@@ -171,35 +188,48 @@ impl Db {
     }
 
     pub fn spend_policy(&self) -> Result<SpendPolicy> {
+        let mut policy = SpendPolicy::default();
+        let mut take = |key: &str, value: &str| -> Result<()> {
+            match key {
+                "active_cost_collectors" => policy.collectors = serde_json::from_str(value)?,
+                "imported_cost_collectors" => policy.imported_collectors = serde_json::from_str(value)?,
+                "imported_cost_windows" => policy.imported_windows = serde_json::from_str(value)?,
+                _ => policy.audr = serde_json::from_str(value)?,
+            }
+            Ok(())
+        };
+        if let Some(p) = &self.1 {
+            for (key, value) in p.get_many_raw(&["active_cost_collectors", "imported_cost_collectors", "imported_cost_windows", "audr_spend_sources"])? {
+                take(&key, &value)?;
+            }
+            return Ok(policy);
+        }
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare("select key, value from kv where key in ('active_cost_collectors', 'imported_cost_collectors', 'imported_cost_windows', 'audr_spend_sources')")?;
         let mut rows = stmt.query([])?;
-        let mut policy = SpendPolicy::default();
         while let Some(row) = rows.next()? {
-            let value = row.get::<_, String>(1)?;
-            match row.get::<_, String>(0)?.as_str() {
-                "active_cost_collectors" => policy.collectors = serde_json::from_str(&value)?,
-                "imported_cost_collectors" => policy.imported_collectors = serde_json::from_str(&value)?,
-                "imported_cost_windows" => policy.imported_windows = serde_json::from_str(&value)?,
-                _ => policy.audr = serde_json::from_str(&value)?,
-            }
+            take(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?)?;
         }
         Ok(policy)
     }
 
     /// Include stored and configured sources even when they have no current AUDR rows.
     pub fn cost_sources(&self, policy: &SpendPolicy) -> Result<BTreeMap<String, SpendFeed>> {
-        let conn = self.0.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "select distinct billing_source from audr_operations
-             union
-             select substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1)
-               from cost_events where id glob 'src:*'",
-        )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let names = if let Some(p) = &self.1 {
+            p.cost_source_names()?
+        } else {
+            let conn = self.0.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "select distinct billing_source from audr_operations
+                 union
+                 select substr(substr(id, 5), 1, instr(substr(id, 5), ':') - 1)
+                   from cost_events where id glob 'src:*'",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
         let mut sources = BTreeMap::new();
-        for source in rows {
-            let source = source?;
+        for source in names {
             if !source.is_empty() {
                 sources.insert(source, SpendFeed::Audr);
             }
@@ -217,8 +247,11 @@ impl Db {
     }
 
     pub fn costs_with_policy(&self, from: i64, to: i64, policy: &SpendPolicy) -> Result<Vec<CostRow>> {
-        let conn = self.0.lock().unwrap();
         let collectors = serde_json::to_string(&policy.collector_spans())?;
+        if let Some(p) = &self.1 {
+            return p.costs_with_policy(from, to, &collectors);
+        }
+        let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare(
             "with collectors as (
                select json_extract(value, '$[0]') as id, json_extract(value, '$[1]') as from_ts,
@@ -278,6 +311,9 @@ impl Db {
     }
 
     pub fn costs_raw(&self, from: i64) -> Result<Vec<CostEvent>> {
+        if let Some(p) = &self.1 {
+            return p.costs_raw(from);
+        }
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare(
             "select id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts from cost_events where ts >= ?1
@@ -308,6 +344,9 @@ impl Db {
         if let Some(bad) = events.iter().find(|e| !e.id.starts_with(&prefix)) {
             anyhow::bail!("source event {} does not belong to {provider}", bad.id);
         }
+        if let Some(p) = &self.1 {
+            return p.replace_source_costs(provider, from, to, events);
+        }
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
@@ -332,12 +371,18 @@ impl Db {
 
     /// cost events the app reported itself (not collected from a provider)
     pub fn app_cost_count(&self) -> Result<i64> {
+        if let Some(p) = &self.1 {
+            return p.app_cost_count();
+        }
         let conn = self.0.lock().unwrap();
         Ok(conn.query_row("select (select count(*) from cost_events where substr(id, 1, 4) != 'src:') +
                                    (select count(*) from audr_cost_events)", [], |r| r.get(0))?)
     }
 
     pub fn cost_count(&self) -> Result<i64> {
+        if let Some(p) = &self.1 {
+            return p.cost_count();
+        }
         let conn = self.0.lock().unwrap();
         Ok(conn.query_row("select (select count(*) from cost_events) + (select count(*) from audr_cost_events)", [], |r| r.get(0))?)
     }
@@ -345,6 +390,9 @@ impl Db {
     /// (customer, run_id, outcome, resource name) of live AUDR records.
     /// Use the requested customer/date window or the explicit customer/run pairs.
     pub fn audr_task_rows(&self, customer: Option<&str>, runs: &[(&str, &str)], from: i64, to: i64) -> Result<Vec<crate::ontology::TaskRow>> {
+        if let Some(p) = &self.1 {
+            return p.audr_task_rows(customer, runs, from, to);
+        }
         let conn = self.0.lock().unwrap();
         let mut out = vec![];
         let mut push = |r: &rusqlite::Row| -> rusqlite::Result<()> {
@@ -375,6 +423,9 @@ impl Db {
 
     /// (runs, runs with a harness outcome) among live account-scoped runs.
     pub fn audr_run_outcomes(&self) -> Result<(i64, i64)> {
+        if let Some(p) = &self.1 {
+            return p.audr_run_outcomes();
+        }
         let conn = self.0.lock().unwrap();
         Ok(conn.query_row(
             "select count(*), coalesce(sum(has_outcome), 0) from (
@@ -386,6 +437,9 @@ impl Db {
     }
 
     pub fn clear_costs(&self) -> Result<()> {
+        if let Some(p) = &self.1 {
+            return p.clear_costs();
+        }
         self.0.lock().unwrap().execute_batch("delete from cost_events; delete from audr_records;")?;
         Ok(())
     }
@@ -393,6 +447,9 @@ impl Db {
     /// Store each record once. An out-of-order correction becomes visible
     /// only when its whole chain reaches an original in the same account and emitter component.
     pub fn ingest_audr(&self, recs: &[crate::audr::AudrRec]) -> Result<std::result::Result<AudrStored, String>> {
+        if let Some(p) = &self.1 {
+            return p.ingest_audr(recs);
+        }
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         let mut out = AudrStored::default();
@@ -451,6 +508,24 @@ impl Db {
         draft: &str,
         update: impl FnOnce(Option<T>, Option<T>) -> std::result::Result<T, E>,
     ) -> Result<std::result::Result<T, E>> {
+        if let Some(p) = &self.1 {
+            let mut kept = None;
+            let out = p.promote_raw(published, draft, |a, b| {
+                let parse = |v: Option<String>| -> Result<Option<T>> { Ok(v.map(|v| serde_json::from_str(&v)).transpose()?) };
+                match update(parse(a)?, parse(b)?) {
+                    Ok(value) => {
+                        let json = serde_json::to_string(&value)?;
+                        kept = Some(value);
+                        Ok(Ok(json))
+                    }
+                    Err(e) => Ok(Err(e)),
+                }
+            })?;
+            return Ok(match out {
+                Ok(_) => Ok(kept.ok_or_else(|| anyhow::anyhow!("promote wrote no value"))?),
+                Err(e) => Err(e),
+            });
+        }
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let read = |key| -> Result<Option<T>> {
@@ -472,6 +547,9 @@ impl Db {
     }
 
     pub fn put_margin(&self, snap: &crate::sync::Snapshot, analysis: &crate::margin::Analysis) -> Result<()> {
+        if let Some(p) = &self.1 {
+            return p.write_many_raw(&[("snapshot", serde_json::to_string(snap)?), ("analysis", serde_json::to_string(analysis)?)], &[]);
+        }
         Self::write_margin(&self.0.lock().unwrap(), snap, analysis)
     }
 
@@ -492,6 +570,22 @@ impl Db {
         let imported_collectors = serde_json::to_string(&policy.imported_collectors)?;
         let imported_windows = serde_json::to_string(&policy.imported_windows)?;
         let audr = serde_json::to_string(&policy.audr)?;
+        if let Some(p) = &self.1 {
+            let mut puts = vec![
+                ("active_cost_collectors", collectors),
+                ("imported_cost_collectors", imported_collectors),
+                ("imported_cost_windows", imported_windows),
+                ("audr_spend_sources", audr),
+            ];
+            let dels: &[&str] = if let Some((snapshot, analysis)) = margin {
+                puts.push(("snapshot", serde_json::to_string(snapshot)?));
+                puts.push(("analysis", serde_json::to_string(analysis)?));
+                &[]
+            } else {
+                &["snapshot", "analysis"]
+            };
+            return p.write_many_raw(&puts, dels);
+        }
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
@@ -512,6 +606,9 @@ impl Db {
 
     pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
         let json = serde_json::to_string(value)?;
+        if let Some(p) = &self.1 {
+            return p.put_raw(key, &json);
+        }
         let now = chrono::Utc::now().timestamp();
         self.0.lock().unwrap().execute(
             "insert into kv(key,value,updated) values(?1,?2,?3)
@@ -522,9 +619,11 @@ impl Db {
     }
 
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let conn = self.0.lock().unwrap();
-        // no row is "absent"; a read that fails is an error, never "absent"
-        let v: Option<String> = conn.query_row("select value from kv where key=?1", params![key], |r| r.get(0)).optional()?;
+        // no row is "absent"; a read that fails is an error, never "absent" (on postgres too)
+        let v: Option<String> = match &self.1 {
+            Some(p) => p.get_raw(key)?,
+            None => self.0.lock().unwrap().query_row("select value from kv where key=?1", params![key], |r| r.get(0)).optional()?,
+        };
         Ok(match v {
             Some(s) => match serde_json::from_str(&s) {
                 Ok(v) => Some(v),
@@ -540,6 +639,9 @@ impl Db {
     /// write `put_key` and delete `del_key` in one transaction: both land or neither does
     pub fn put_and_del<T: Serialize>(&self, put_key: &str, value: &T, del_key: &str) -> Result<()> {
         let json = serde_json::to_string(value)?;
+        if let Some(p) = &self.1 {
+            return p.put_and_del_raw(put_key, &json, del_key);
+        }
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
@@ -552,12 +654,74 @@ impl Db {
         Ok(())
     }
 
+    /// write `value` only when `still` accepts what is stored now, in one transaction: a
+    /// compare-and-set (on postgres the row is locked, so it holds across servers). true when written
+    pub fn put_if<T: Serialize + DeserializeOwned>(&self, key: &str, still: impl FnOnce(Option<T>) -> bool, value: &T) -> Result<bool> {
+        let json = serde_json::to_string(value)?;
+        let check = |raw: Option<&str>| still(raw.and_then(|s| serde_json::from_str(s).ok()));
+        if let Some(p) = &self.1 {
+            return p.put_if_raw(key, check, &json);
+        }
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let now: Option<String> = tx.query_row("select value from kv where key=?1", params![key], |r| r.get(0)).optional()?;
+        if !check(now.as_deref()) {
+            return Ok(false);
+        }
+        tx.execute(
+            "insert into kv(key,value,updated) values(?1,?2,?3)
+             on conflict(key) do update set value=excluded.value, updated=excluded.updated",
+            params![key, json, chrono::Utc::now().timestamp()],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn del(&self, key: &str) -> Result<()> {
+        if let Some(p) = &self.1 {
+            return p.del(key);
+        }
         self.0.lock().unwrap().execute("delete from kv where key=?1", params![key])?;
         Ok(())
     }
 
     /// the connection, for stores that keep their own tables in this file (api keys)
+    /// every row this workspace holds, for an export: (kv, cost events, audr records)
+    pub fn export_rows(&self) -> Result<crate::db_pg::ExportRows> {
+        if let Some(p) = &self.1 {
+            return p.export_rows();
+        }
+        let conn = self.0.lock().unwrap();
+        let mut stmt = conn.prepare("select key, value from kv order by key")?;
+        let kv = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+        let mut stmt = conn.prepare("select id,customer,feature,model,input_tokens,output_tokens,cost_micros,ts from cost_events order by ts, id")?;
+        let costs = stmt
+            .query_map([], |r| {
+                Ok(CostEvent { id: r.get(0)?, customer: r.get(1)?, feature: r.get(2)?, model: r.get(3)?, input_tokens: r.get(4)?, output_tokens: r.get(5)?, cost_micros: r.get(6)?, ts: r.get(7)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = conn.prepare(
+            "select json_object('record_id', record_id, 'corrects', corrects, 'component', component, 'run_id', run_id, 'outcome', outcome,
+               'customer', customer, 'feature', feature, 'model', model, 'provider', provider, 'input_tokens', input_tokens,
+               'output_tokens', output_tokens, 'cost_micros', cost_micros, 'ts', ts, 'confirmed', json(case when confirmed then 'true' else 'false' end))
+             from audr_records order by ts, record_id",
+        )?;
+        let audr = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .map(|j| -> Result<serde_json::Value> { Ok(serde_json::from_str(&j?)?) })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((kv, costs, audr))
+    }
+
+    /// delete every row of this workspace's data
+    pub fn purge(&self) -> Result<()> {
+        if let Some(p) = &self.1 {
+            return p.purge();
+        }
+        self.0.lock().unwrap().execute_batch("delete from kv; delete from cost_events; delete from audr_records;")?;
+        Ok(())
+    }
+
     pub fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.0.lock().unwrap()
     }
@@ -586,6 +750,9 @@ impl CostStore for Db {
 /// customer, feature, model and utc day: the unbilled usage and cheaper model levers
 impl pricelab_core::levers::RunStore for Db {
     fn runs_between(&self, from: i64, to: i64) -> Result<Vec<pricelab_core::levers::RunRow>> {
+        if let Some(p) = &self.1 {
+            return p.runs_between(from, to);
+        }
         let conn = self.0.lock().map_err(|_| anyhow::anyhow!("the database lock is poisoned"))?;
         let mut stmt = conn.prepare(
             "select customer, feature, model, ts / 86400 * 86400 as day, count(*), sum(cost_micros)
@@ -612,6 +779,9 @@ impl Db {
     /// cost rows in [from, to) that a provider total was split onto customers by usage
     /// (ids `src:...` in cost_events): margin built on them is an estimate
     pub fn split_cost_count(&self, from: i64, to: i64) -> Result<i64> {
+        if let Some(p) = &self.1 {
+            return p.split_cost_count(from, to);
+        }
         let conn = self.0.lock().map_err(|_| anyhow::anyhow!("the database lock is poisoned"))?;
         Ok(conn.query_row(
             "select count(*) from cost_events where substr(id, 1, 4) = 'src:' and ts >= ?1 and ts < ?2",
