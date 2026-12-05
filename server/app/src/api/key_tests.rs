@@ -574,6 +574,52 @@ async fn disconnect_closes_a_signed_in_workspace_that_is_not_in_memory() {
     assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, None), None);
 }
 
+/// T5: disconnect fails closed. when the accounts database cannot retire the id (a write that
+/// fails) or cannot read the session (a read that fails), disconnect answers 500, keeps the cookie,
+/// and removes nothing: the session, keys and database stay, the id is not retired, and a
+/// sign-in still finds the same open workspace. once the database works again, disconnect closes it
+#[tokio::test]
+async fn disconnect_that_cannot_retire_the_id_removes_nothing_and_says_so() {
+    let fx = Fx::start(Opts { linked: true, ..Default::default() }).await;
+    let b = fx.b.id.clone();
+    let key = fixture::mint(&fx, Some(fx.cookie()), None).await;
+    fx.app.accounts.put(&oauth::session_key(&b), &"acct_fixture").unwrap();
+    let record = fixture::signed(false, &b);
+    fx.app.accounts.put(&oauth::key("acct_fixture"), &record).unwrap();
+    fx.b.last_seen.store(0, std::sync::atomic::Ordering::Relaxed);
+    drop_idle(&fx.app);
+    assert!(fx.app.get(&b).is_none(), "left memory, as a restart would");
+    let disconnect = || send(fx.req(reqwest::Method::POST, "/api/disconnect", None).header("cookie", fx.cookie()));
+    let still_open = |what: &str| {
+        assert!(fx.app.accounts.get::<i64>(&closed_key(&b)).unwrap().is_none(), "{what}: the id is not retired");
+        assert_eq!(fx.app.accounts.get::<String>(&oauth::session_key(&b)).unwrap().as_deref(), Some("acct_fixture"), "{what}: its session stays");
+        assert!(fx.app.keys.find(&key).unwrap().is_some(), "{what}: its keys stay");
+        assert!(fx.dir.join(format!("ws/{b}.db")).exists(), "{what}: its database stays");
+        assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, None), Some(b.clone()), "{what}: still the open workspace");
+    };
+
+    // the write that retires the id fails
+    fx.app.accounts.conn().execute_batch("pragma query_only = on").unwrap();
+    let raw = fx.req(reqwest::Method::POST, "/api/disconnect", None).header("cookie", fx.cookie()).send().await.unwrap();
+    fx.app.accounts.conn().execute_batch("pragma query_only = off").unwrap();
+    assert!(raw.headers().get("set-cookie").is_none(), "the cookie is not cleared");
+    let res = (raw.status(), raw.json::<Value>().await.unwrap_or(Value::Null));
+    assert_eq!(res.0, Http::INTERNAL_SERVER_ERROR, "a failed retirement is not a success: {}", res.1);
+    still_open("failed write");
+
+    // the read of the session fails: an error, not "no session"
+    fx.app.accounts.conn().execute_batch("alter table kv rename to kv_away").unwrap();
+    let res = disconnect().await;
+    fx.app.accounts.conn().execute_batch("alter table kv_away rename to kv").unwrap();
+    assert_eq!(res.0, Http::INTERNAL_SERVER_ERROR, "a failed read is not a missing session: {}", res.1);
+    still_open("failed read");
+
+    let (status, _) = disconnect().await;
+    assert_eq!(status, Http::OK, "the retry closes it");
+    assert!(fx.app.accounts.get::<String>(&oauth::session_key(&b)).unwrap().is_none(), "its session is gone");
+    assert_eq!(signed_in_ws(&fx.app, Some(&record), "acct_fixture", false, None), None, "a new sign-in gets a new workspace");
+}
+
 /// T5: a restore that finishes after a disconnect does not put the workspace back in memory or
 /// leave its database behind
 #[tokio::test]
