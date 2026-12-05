@@ -99,7 +99,9 @@ An AUDR record says one AI call happened, for which customer, and what it cost. 
 
 ```sh run=local expect='"stored":1'
 CUSTOMER=$(curl -s "$PRICELAB_URL/v1/customers?limit=1" -H "authorization: Bearer $PRICELAB_API_KEY" \
-  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).data[0].id))')
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const c=JSON.parse(s).data||[]
+    if (!c.length) { console.error("pricelab has no customers yet: run step 3, and check that PRICELAB_SCOPE is not in .env"); process.exit(1) }
+    process.stdout.write(c[0].id)})')
 node -e '
 const r = {
   spec_version: "1.0.0",
@@ -130,7 +132,9 @@ Before an expensive call, ask whether this customer still pays more than they co
 
 ```sh run=local expect='"decision":'
 CUSTOMER=$(curl -s "$PRICELAB_URL/v1/customers?limit=1" -H "authorization: Bearer $PRICELAB_API_KEY" \
-  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).data[0].id))')
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const c=JSON.parse(s).data||[]
+    if (!c.length) { console.error("pricelab has no customers yet: run step 3, and check that PRICELAB_SCOPE is not in .env"); process.exit(1) }
+    process.stdout.write(c[0].id)})')
 curl -s "$PRICELAB_URL/api/harness/check?customer=$CUSTOMER&model=gpt-4.1-mini" \
   -H "authorization: Bearer $PRICELAB_API_KEY"; echo
 ```
