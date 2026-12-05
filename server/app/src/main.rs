@@ -1,4 +1,5 @@
 mod alert;
+mod audr;
 mod api;
 mod config;
 mod crash;
@@ -32,7 +33,7 @@ mod sync;
 // the pure parts live in pricelab-core, the outside systems in pricelab-connect.
 // the server keeps the same module names, so every crate:: path still reads the same.
 use pricelab_connect::{activity, fetch, licence, metronome, stripe};
-use pricelab_core::{audr, explain, local, rng};
+use pricelab_core::{explain, local, rng};
 
 use anyhow::Result;
 use std::time::Duration;

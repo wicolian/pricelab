@@ -10,38 +10,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CostEvent {
-    pub id: String,
-    pub customer: String,
-    pub feature: String,
-    pub model: String,
-    #[serde(default)]
-    pub input_tokens: i64,
-    #[serde(default)]
-    pub output_tokens: i64,
-    /// cost in millionths of a usd, so tiny calls stay exact
-    pub cost_micros: i64,
-    pub ts: i64,
-}
-
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct AudrStored {
-    pub stored: usize,
-    pub duplicates: usize,
-    /// stored, but with no usd cost to count
-    pub unpriced: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CostRow {
-    pub customer: String,
-    pub feature: String,
-    pub model: String,
-    pub cost_micros: i64,
-    pub tokens: i64,
-    pub events: i64,
-}
+pub use pricelab_core::cost::{AudrStored, CostEvent, CostRow};
+use pricelab_core::cost::CostStore;
 
 /// The workspace selects one spend feed for each billing source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -577,6 +547,21 @@ impl Db {
     pub fn del(&self, key: &str) -> Result<()> {
         self.0.lock().unwrap().execute("delete from kv where key=?1", params![key])?;
         Ok(())
+    }
+}
+
+/// the database is where cost events live, so pricelab-core's math can read them
+impl CostStore for Db {
+    fn insert_costs(&self, events: &[CostEvent]) -> Result<usize> {
+        Db::insert_costs(self, events)
+    }
+
+    fn costs_between(&self, from: i64, to: i64) -> Result<Vec<CostRow>> {
+        Db::costs_between(self, from, to)
+    }
+
+    fn replace_source_costs(&self, provider: &str, from: i64, to: i64, events: &[CostEvent]) -> Result<usize> {
+        Db::replace_source_costs(self, provider, from, to, events)
     }
 }
 
