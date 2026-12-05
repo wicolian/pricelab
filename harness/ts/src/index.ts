@@ -58,12 +58,12 @@ export interface HarnessOptions {
 }
 
 /** thrown when pricelab caps a customer and the workspace turned that rule on */
-export class PricelabCapError extends Error {
+export class CapError extends Error {
   readonly customer: string
   readonly model: string
   constructor(customer: string, model: string, reason: string) {
     super(reason)
-    this.name = 'PricelabCapError'
+    this.name = 'CapError'
     this.customer = customer
     this.model = model
   }
@@ -190,7 +190,7 @@ export class Run {
 
   /**
    * wrap one model call. `fn` gets the model to use: the one asked for, or a
-   * cheaper one when pricelab says so. A cap throws PricelabCapError.
+   * cheaper one when pricelab says so. A cap throws CapError.
    */
   async call<T>(info: CallInfo, fn: (model: string) => Promise<T>): Promise<T> {
     const model = await this.h.decide(this.customer, info.model)
@@ -286,12 +286,12 @@ export class Harness {
     }
   }
 
-  /** the model to call. Throws PricelabCapError only on a cap */
+  /** the model to call. Throws CapError only on a cap */
   async decide(customer: string, model: string): Promise<string> {
     if (!this.o.check) return model
     const d = await this.check(customer, model)
     if (d.failedOpen) this.warn(`check skipped, calling ${model}: ${d.reason}`)
-    if (d.decision === 'cap') throw new PricelabCapError(customer, model, d.reason)
+    if (d.decision === 'cap') throw new CapError(customer, model, d.reason)
     return d.decision === 'downgrade' ? d.model : model
   }
 
