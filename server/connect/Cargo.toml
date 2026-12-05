@@ -3,6 +3,8 @@ name = "pricelab-connect"
 description = "pricelab connectors: stripe, metronome and ai provider cost readers, each behind a pricelab-core trait"
 version.workspace = true
 edition.workspace = true
+license-file = "../../LICENSE"
+publish = false
 
 [dependencies]
 pricelab-core.workspace = true
