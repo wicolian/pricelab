@@ -814,6 +814,8 @@ mod fixture {
             oauth_app: None,
             live_account: None,
             licence: None,
+            money_levers: false,
+            count_meters: vec![],
         }
     }
 
@@ -832,12 +834,18 @@ mod fixture {
         } else {
             Stripe::new("sk_test_fixture".into(), None).unwrap()
         };
+        let st = st.owned_by(id);
+        let billing: Arc<dyn BillingSource> = Arc::new(sync::stripe_billing(&st.clone().read_only(), &cfg));
+        let cost_sources = crate::sources::workspace_sources(id, &cfg);
         Ws {
             id: id.into(),
             cfg,
-            st: st.owned_by(id),
+            st,
             db,
             metronome: None,
+            billing,
+            usage: None,
+            cost_sources,
             replay: Arc::new(Mutex::new(Replay::default())),
             switch: Arc::new(Mutex::new(switch::Run::default())),
             crash: Arc::new(Mutex::new(crash::Run::default())),

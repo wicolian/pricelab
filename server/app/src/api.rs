@@ -3613,15 +3613,18 @@ mod spend_tests {
             warm_error: Default::default(),
             link: None,
         };
+        let accounts = Db::open(":memory:").unwrap();
         let app = App {
             base: cfg,
             workspaces: Arc::new(RwLock::new(HashMap::from([(id.clone(), Arc::new(ws))]))),
             billing: None,
-            accounts: Db::open(":memory:").unwrap(),
+            keys: Arc::new(crate::keys::Keyring::open(accounts.clone(), None).unwrap()),
+            accounts,
             vault: None,
             oauth: oauth::Setup::from_env(),
             slack: finance::Setup::from_env(),
             demo_limits: Default::default(),
+            ingest_token: None,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/api/sources/spend", listener.local_addr().unwrap());
