@@ -1,6 +1,7 @@
 //! L12: a cheaper model for losing customers. the saving comes only from the workspace's own
 //! per operation records: what one run of a feature costs on each model the workspace already
-//! uses for it. no token price table. only customer months below the target margin count.
+//! uses for it. no token price table. only customers below the target margin (an L1 finding) count,
+//! month by month.
 
 use super::{finding_id, money, micros_to_cents, Action, Basis, Finding, Lever, LeverError, RunRow, Settings, Status};
 use crate::engine::{money::fmt_rate, Rate};
@@ -80,8 +81,7 @@ pub fn detect(snap: &Snapshot, runs: &[RunRow], margin: &[Finding], s: &Settings
         });
     }
     let mut findings = vec![];
-    for f in margin {
-        let Some(w) = snap.windows.get(f.month) else { continue };
+    for (f, (wi, w)) in margin.iter().flat_map(|f| snap.windows.iter().enumerate().map(move |x| (f, x))) {
         let mut mine: BTreeMap<(&str, &str), i64> = BTreeMap::new();
         for r in runs.iter().filter(|r| r.customer == f.customer && r.day >= w.start && r.day < w.end) {
             *mine.entry((r.feature.as_str(), r.model.as_str())).or_default() += r.runs;
@@ -121,11 +121,11 @@ pub fn detect(snap: &Snapshot, runs: &[RunRow], margin: &[Finding], s: &Settings
                 c.runs
             );
             findings.push(Finding {
-                id: finding_id(lever, &f.customer, &snap.windows, f.month, feature),
+                id: finding_id(lever, &f.customer, &snap.windows, wi, feature),
                 lever,
                 customer: f.customer.clone(),
                 customer_name: f.customer_name.clone(),
-                month: f.month,
+                month: wi,
                 month_label: w.label.clone(),
                 found_cents: cents,
                 basis: Basis::Estimate,
@@ -140,7 +140,7 @@ pub fn detect(snap: &Snapshot, runs: &[RunRow], margin: &[Finding], s: &Settings
             });
         }
     }
-    let clean = if margin.is_empty() { "No customer month is below target, so no model change is needed" } else { "Losing customers already run on the cheapest model you use for each feature" };
+    let clean = if margin.is_empty() { "No customer is below target, so no model change is needed" } else { "Losing customers already run on the cheapest model you use for each feature" };
     let status = Status::looked(lever, &findings, clean, vec![]);
     Ok(Out { findings, status })
 }

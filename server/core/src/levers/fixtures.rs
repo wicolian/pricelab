@@ -282,3 +282,46 @@ impl LeverSource for Leaky {
         Box::pin(async move { Ok(f) })
     }
 }
+
+/// the seven customers that lose money on the public pricelab demo (pipwick, made up), with
+/// their 90 day totals as the demo's `losing_customers` tool returned them on 5 Dec 2026:
+/// (name, plan, billed cents, ai cost in micro dollars). billed is spread evenly over the
+/// three months; the cost sits in the first month, since L1 judges the window total
+#[must_use]
+pub fn demo_losers() -> Snapshot {
+    const ROWS: [(&str, &str, i64, i64); 7] = [
+        ("Uplander Logistics", "business", 570_000, 11_203_490_000),
+        ("Yarrow Labs", "pro", 6_000, 349_450_000),
+        ("Bluefin Studio", "pro", 6_000, 343_670_000),
+        ("Pebble Labs", "pro", 6_000, 342_930_000),
+        ("Fernhill Software", "team", 60_000, 719_850_000),
+        ("Mosswood Cloud", "team", 60_000, 716_970_000),
+        ("Yewbridge Logistics", "business", 570_000, 5_755_120_000),
+    ];
+    let windows: Vec<Window> = (0..3)
+        .map(|i| Window { start: day(i * 30), end: day(i * 30 + 30), label: ["Sep", "Oct", "Nov"][usize::try_from(i).unwrap_or(0)].to_string() })
+        .collect();
+    let customers = ROWS
+        .iter()
+        .enumerate()
+        .map(|(n, (name, plan, billed, cost))| {
+            let mut c = customer(&format!("cus_demo{n}"), name, plan, "active", [billed / 3; 3], &[]);
+            if let Some(m) = c.months.first_mut() {
+                m.cost_micros = *cost;
+                m.cost_by_feature.insert("agent_run".into(), *cost);
+            }
+            c
+        })
+        .collect();
+    Snapshot {
+        account_id: "acct_pipwick".into(),
+        account_name: "pipwick (fictional demo)".into(),
+        as_of: AS_OF,
+        windows,
+        meters: vec![],
+        customers,
+        synced_at: AS_OF,
+        stripe_calls: 0,
+        took_ms: 0,
+    }
+}

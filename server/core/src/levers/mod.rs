@@ -208,23 +208,26 @@ pub struct Status {
     /// things it saw but could not price or judge, for example a discount with no term
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// L1 only: the dollars to the target margin, shown under the lever, never counted
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_of_target: Option<margin::ShortOfTarget>,
 }
 
 impl Status {
     fn off(lever: Lever) -> Status {
-        Status { lever, checked: Checked::Off, reason: format!("{} is switched off for this workspace", lever.name()), fix: Some(format!("turn on the {} flag", lever.flag())), notes: vec![] }
+        Status { lever, checked: Checked::Off, reason: format!("{} is switched off for this workspace", lever.name()), fix: Some(format!("turn on the {} flag", lever.flag())), notes: vec![], short_of_target: None }
     }
 
     fn no_data(lever: Lever, reason: impl Into<String>, fix: impl Into<String>) -> Status {
-        Status { lever, checked: Checked::NoData, reason: reason.into(), fix: Some(fix.into()), notes: vec![] }
+        Status { lever, checked: Checked::NoData, reason: reason.into(), fix: Some(fix.into()), notes: vec![], short_of_target: None }
     }
 
     fn looked(lever: Lever, findings: &[Finding], clean: impl Into<String>, notes: Vec<String>) -> Status {
         let n = findings.iter().filter(|f| f.lever == lever).count();
         if n == 0 {
-            Status { lever, checked: Checked::Clean, reason: clean.into(), fix: None, notes }
+            Status { lever, checked: Checked::Clean, reason: clean.into(), fix: None, notes, short_of_target: None }
         } else {
-            Status { lever, checked: Checked::Found, reason: if n == 1 { "1 customer month found".into() } else { format!("{n} customer months found") }, fix: None, notes }
+            Status { lever, checked: Checked::Found, reason: if n == 1 { "1 customer month found".into() } else { format!("{n} customer months found") }, fix: None, notes, short_of_target: None }
         }
     }
 }

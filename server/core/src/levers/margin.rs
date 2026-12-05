@@ -1,12 +1,14 @@
-//! L1: customer months below the target margin. the dollars are the dollars to target:
-//! `cost - (1 - target) x billed`, the margin a customer month is short of the target. a
-//! customer month that costs more than it was billed also shows its loss below zero, as a
-//! sub line inside the same finding (never added on top).
+//! L1: customers below the target margin, judged on the snapshot window (the last 90 days,
+//! billed basis). two lines per customer, and only the first counts in money found:
+//! - loss below zero: AI cost minus billed, when the cost is higher. money lost
+//! - short of target: `cost - (1 - target) x billed`, the dollars that bring the customer to
+//!   target. shown under the lever, never added, because part of it is margin the customer
+//!   already makes
+//!
+//! a month is each customer's window total divided by the number of months, rounded down to
+//! the cent (see [`super::found`]).
 
-use super::{
-    finding_id, label, micros_to_cents, money, Action, Basis, Finding, Lever, LeverError, Settings, Status,
-    MICROS_PER_CENT,
-};
+use super::{micros_to_cents, money, Action, Basis, Finding, Lever, LeverError, Settings, Status, MICROS_PER_CENT};
 use crate::engine::Cents;
 use crate::snapshot::Snapshot;
 use serde_json::json;
@@ -44,8 +46,23 @@ fn margin_pct(billed: Cents, cost_cents: Cents) -> f64 {
     ((billed - cost_cents) as f64 / billed as f64 * 1000.0).round() / 10.0
 }
 
+/// the loss below zero, to the cent: cost minus billed, `None` when the cost is not higher
+///
+/// # Errors
+/// [`LeverError::Overflow`] for amounts that do not fit
+pub fn loss_cents(billed_cents: Cents, cost_micros: i64) -> Result<Option<Cents>, LeverError> {
+    gap_cents(billed_cents, cost_micros, 0)
+}
+
+/// the finding id of a customer's window: the lever, the customer and the window's bounds
+pub(crate) fn window_id(customer: &str, snap: &Snapshot) -> String {
+    let (start, end) = (snap.windows.first().map_or(0, |w| w.start), snap.windows.last().map_or(0, |w| w.end));
+    format!("{}:{customer}:{start}-{end}", Lever::Margin.id())
+}
+
 /// # Errors
 /// a target of 100% or more, or amounts that overflow
+#[allow(clippy::too_many_lines)]
 pub fn detect(snap: &Snapshot, s: &Settings) -> Result<Out, LeverError> {
     let lever = Lever::Margin;
     let any_cost = snap.customers.iter().any(|c| c.months.iter().any(|m| m.cost_micros > 0));
@@ -59,67 +76,111 @@ pub fn detect(snap: &Snapshot, s: &Settings) -> Result<Out, LeverError> {
             ),
         });
     }
+    let months = i64::try_from(snap.windows.len().max(1)).map_err(|_| LeverError::Overflow)?;
     let target_pct = f64::from(s.target_bps) / 100.0;
+    let span = match (snap.windows.first(), snap.windows.last()) {
+        (Some(a), Some(b)) if snap.windows.len() > 1 => format!("{} to {}", a.label, b.label),
+        (Some(a), _) => a.label.clone(),
+        _ => String::new(),
+    };
+    let days = snap.windows.iter().map(|w| w.end - w.start).sum::<i64>() / crate::snapshot::DAY;
     let mut findings = vec![];
+    let (mut short_total, mut short_customers): (Cents, usize) = (0, 0);
     for c in &snap.customers {
-        for (wi, m) in c.months.iter().enumerate() {
-            if m.cost_micros <= 0 {
-                continue;
-            }
-            let Some(gap) = gap_cents(m.billed_cents, m.cost_micros, s.target_bps)? else { continue };
-            let cost = micros_to_cents(i128::from(m.cost_micros))?;
-            let loss = (cost - m.billed_cents).max(0);
-            let month = label(&snap.windows, wi);
-            let pct = margin_pct(m.billed_cents, cost);
-            let made = if m.billed_cents > 0 { format!(", a margin of {pct}%") } else { String::new() };
-            let mut words = format!(
-                "{} was billed {} in {month} and used {} of AI{made}. At your {target_pct}% target that is {} short.",
-                c.name,
-                money(m.billed_cents),
-                money(cost),
-                money(gap)
-            );
-            if loss > 0 {
-                let _ = write!(words, " It cost {} more than it was billed.", money(loss));
-            }
-            let top = m.cost_by_feature.iter().max_by_key(|(_, v)| **v).map(|(k, _)| k.clone()).unwrap_or_default();
-            findings.push(Finding {
-                id: finding_id(lever, &c.id, &snap.windows, wi, ""),
-                lever,
-                customer: c.id.clone(),
-                customer_name: c.name.clone(),
-                month: wi,
-                month_label: month,
-                found_cents: gap,
-                basis: if m.cost_estimated || !s.cost_exact { Basis::Estimate } else { Basis::Confirmed },
-                explanation: words,
-                action: Action {
-                    kind: "replay".into(),
-                    steps: "Draft a plan that covers this customer's cost, replay it on their real usage, then switch at renewal with the first bill capped. Or cap their AI at plan terms with a harness rule, in log mode first.".into(),
-                    route: "POST /api/replay, then POST /api/switch (or POST /api/harness/rule)".into(),
-                    needs_approval: true,
-                },
-                numbers: json!({
-                    "billed_cents": m.billed_cents,
-                    "cost_cents": cost,
-                    "cost_micros": m.cost_micros,
-                    "margin_pct": pct,
-                    "target_bps": s.target_bps,
-                    "dollars_to_target_cents": gap,
-                    "loss_below_zero_cents": loss,
-                    "top_feature": top,
-                    "plan": c.plan,
-                }),
-            });
+        let billed = c.months.iter().try_fold(0i64, |a, m| a.checked_add(m.billed_cents)).ok_or(LeverError::Overflow)?;
+        let cost_micros = c.months.iter().try_fold(0i64, |a, m| a.checked_add(m.cost_micros)).ok_or(LeverError::Overflow)?;
+        if cost_micros <= 0 {
+            continue;
         }
+        let Some(short) = gap_cents(billed, cost_micros, s.target_bps)? else { continue };
+        short_total = short_total.checked_add(short).ok_or(LeverError::Overflow)?;
+        short_customers += 1;
+        let loss = loss_cents(billed, cost_micros)?.unwrap_or(0);
+        let cost = micros_to_cents(i128::from(cost_micros))?;
+        let pct = margin_pct(billed, cost);
+        let mut top: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
+        for m in &c.months {
+            for (f, v) in &m.cost_by_feature {
+                *top.entry(f.as_str()).or_default() += *v;
+            }
+        }
+        let top = top.iter().max_by_key(|(_, v)| **v).map(|(k, _)| (*k).to_string()).unwrap_or_default();
+        let made = if billed > 0 { format!(", margin {pct}%") } else { String::new() };
+        let mostly = if top.is_empty() { String::new() } else { format!(", mostly {top}") };
+        let mut words = format!("{}: billed {}, AI cost {} in {days} days{made}{mostly}.", c.name, money(billed), money(cost));
+        if loss > 0 {
+            let _ = write!(words, " It cost {} more than it was billed: {} a month lost.", money(loss), money(loss / months));
+        } else {
+            let _ = write!(words, " It does not lose money, but it is below your {target_pct}% target.");
+        }
+        let _ = write!(words, " Reaching {target_pct}% takes {} ({} a month); that line is shown, not added to money found.", money(short), money(short / months));
+        let estimated = !s.cost_exact || c.months.iter().any(|m| m.cost_estimated);
+        findings.push(Finding {
+            id: window_id(&c.id, snap),
+            lever,
+            customer: c.id.clone(),
+            customer_name: c.name.clone(),
+            month: snap.windows.len().saturating_sub(1),
+            month_label: span.clone(),
+            found_cents: loss,
+            basis: if estimated { Basis::Estimate } else { Basis::Confirmed },
+            explanation: words,
+            action: Action {
+                kind: "replay".into(),
+                steps: "Draft a plan that covers this customer's cost, replay it on their real usage, then switch at renewal with the first bill capped. Or cap their AI at plan terms with a harness rule, in log mode first. Or keep it on purpose.".into(),
+                route: "POST /api/replay, then POST /api/switch (or POST /api/harness/rule)".into(),
+                needs_approval: true,
+            },
+            numbers: json!({
+                "window": "whole",
+                "billed_cents": billed,
+                "cost_cents": cost,
+                "cost_micros": cost_micros,
+                "margin_pct": pct,
+                "target_bps": s.target_bps,
+                "loss_below_zero_cents": loss,
+                "loss_per_month_cents": loss / months,
+                "short_of_target_cents": short,
+                "top_feature": top,
+                "plan": c.plan,
+            }),
+        });
     }
-    let status = Status::looked(lever, &findings, format!("Every customer month with AI cost is at or above the {target_pct}% target"), vec![]);
+    let losing = findings.iter().filter(|f| f.found_cents > 0).count();
+    let mut notes = vec![format!(
+        "{losing} customers lose money. {short_customers} customers are below your {target_pct}% target: {} a month to reach it, shown, not added to money found",
+        money(short_total / months)
+    )];
+    if findings.is_empty() {
+        notes.clear();
+    }
+    let mut status = Status::looked(lever, &findings, format!("Every customer with AI cost is at or above the {target_pct}% target"), notes);
+    if !findings.is_empty() {
+        status.reason = format!("{short_customers} customers below target, {losing} of them losing money");
+    }
+    status.short_of_target = (!findings.is_empty()).then_some(ShortOfTarget { trailing_cents: short_total, monthly_cents: short_total / months, customers: short_customers });
     Ok(Out { findings, status })
+}
+
+/// the short of target line: shown under L1, never added to money found
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ShortOfTarget {
+    pub trailing_cents: Cents,
+    /// the trailing total divided by the months, rounded down to the cent
+    pub monthly_cents: Cents,
+    pub customers: usize,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_loss_is_cost_minus_billed_to_the_cent() {
+        // the demo's worst customer: billed $5,700, AI cost $11,203.49
+        assert_eq!(loss_cents(570_000, 11_203_490_000).unwrap(), Some(550_349));
+        assert_eq!(loss_cents(570_000, 5_700_000_000).unwrap(), None);
+    }
 
     #[test]
     fn the_gap_is_the_margin_short_of_target_to_the_cent() {
