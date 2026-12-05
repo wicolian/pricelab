@@ -141,9 +141,10 @@ jobs:
         env:
           PRICELAB_DOCS_SANDBOX_KEY: ${{ secrets.PRICELAB_DOCS_SANDBOX_KEY }}
         run: bash docs/site/scripts/ci-samples.sh sandbox-gate
-      - uses: dtolnay/rust-toolchain@stable
+      # this job later reads the sandbox key, so its third-party actions are pinned to a commit
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         if: steps.sandbox.outputs.run == 'true'
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.sandbox.outputs.run == 'true'
         with:
           workspaces: server
