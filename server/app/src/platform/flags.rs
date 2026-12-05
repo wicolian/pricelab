@@ -24,6 +24,8 @@ pub enum Flag {
     OntologyApprove,
     /// what-if pricing: try a price on past customers before any switch
     WhatIf,
+    /// Price monetary prepayments and agreements with currency-specific terms.
+    ExtendedBilling,
     /// the harness rule blocks or caps calls instead of only logging them
     HarnessEnforce,
     /// signed outgoing webhooks: `customer.went_negative`, `price_switch.done` and the rest
@@ -43,11 +45,12 @@ pub enum Flag {
 }
 
 impl Flag {
-    pub const ALL: [Flag; 12] = [
+    pub const ALL: [Flag; 13] = [
         Flag::Embed,
         Flag::LedgerCheck,
         Flag::OntologyApprove,
         Flag::WhatIf,
+        Flag::ExtendedBilling,
         Flag::HarnessEnforce,
         Flag::WebhooksOut,
         Flag::McpToolsV2,
@@ -64,6 +67,7 @@ impl Flag {
             Flag::LedgerCheck => "ledger_check",
             Flag::OntologyApprove => "ontology_approve",
             Flag::WhatIf => "what_if",
+            Flag::ExtendedBilling => "extended_billing",
             Flag::HarnessEnforce => "harness_enforce",
             Flag::WebhooksOut => "webhooks_out",
             Flag::McpToolsV2 => "mcp_tools_v2",
@@ -98,6 +102,7 @@ impl Flag {
             Flag::LedgerCheck => "Check numbers against the Stripe ledger before they show",
             Flag::OntologyApprove => "Approve the pricing ontology from the app",
             Flag::WhatIf => "Try a price on past customers before a switch",
+            Flag::ExtendedBilling => "Price prepaid agreements and invoices with more than one currency",
             Flag::HarnessEnforce => "The harness rule blocks or caps calls, not only logs them",
             Flag::WebhooksOut => "Signed webhooks for margin and switch events",
             Flag::McpToolsV2 => "The new read-only MCP tools",

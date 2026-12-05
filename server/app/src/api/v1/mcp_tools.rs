@@ -179,9 +179,11 @@ fn contract_input() -> Value {
 }
 
 fn whatif_input() -> Value {
-    json!({"type":"object","required":["current","proposed","period","cost_cents"],"additionalProperties":false,
+    json!({"type":"object","required":["current","proposed","period"],"additionalProperties":false,
+        "oneOf":[{"required":["cost_cents"]},{"required":["cost_by_currency"]}],
         "properties":{"current":contract_ref(),"proposed":contract_ref(),"period":period(),
-            "cost_cents":{"type":"integer","minimum":0}}})
+            "cost_cents":{"type":"integer","minimum":0},
+            "cost_by_currency":{"type":"object","additionalProperties":{"type":"integer","minimum":0}}}})
 }
 
 fn replay_input() -> Value {
@@ -243,11 +245,20 @@ pub async fn call(app: &App, ws: &Arc<Ws>, key: Option<&crate::keys::KeyRecord>,
     if ENGINE_TOOLS.iter().any(|t| t.name == name) {
         let tool = engine_tools(app, ws, key).await.into_iter().find(|t| t.name == name)?;
         tracing::info!(target: "pricelab::mcp", workspace = %ws.id, tool = tool.name, "pricing read called");
+        if tool.flag == Flag::WhatIf {
+            let access = match engine::BillingAccess::for_mcp(app, ws, key).await {
+                Ok(access) => access,
+                Err(error) => return Some(Err(text(error))),
+            };
+            return Some(match tool.name {
+                "pricing_contracts" => tool_json(engine::list(ws, &access)),
+                "price_contract" => tool_json(args_as(args).and_then(|input| engine::contract(ws, &access, input))),
+                "pricing_whatif" => tool_json(args_as(args).and_then(|input| engine::compare(ws, &access, input))),
+                "replay_contracts" => tool_json(args_as(args).and_then(|input| engine::replay(ws, &access, input))),
+                _ => return None,
+            });
+        }
         return Some(match tool.name {
-            "pricing_contracts" => tool_json(engine::list(ws)),
-            "price_contract" => tool_json(args_as(args).and_then(|input| engine::contract(ws, input))),
-            "pricing_whatif" => tool_json(args_as(args).and_then(|input| engine::compare(ws, input))),
-            "replay_contracts" => tool_json(args_as(args).and_then(|input| engine::replay(ws, input))),
             "money_levers" => lever_routes::read(app, ws).await.map_err(text),
             "quote_request" => tool_json(args_as(args).and_then(|input| quotes::preview(ws, input))),
             "agent_request_margin" => tool_json(quotes::revenue(ws)),

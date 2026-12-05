@@ -2,6 +2,11 @@
 
 What a self-hoster or an app calling pricelab sees change, newest first.
 
+## prepaid commitments and currency-specific charges
+
+- With `what_if` and `extended_billing` enabled, developers, finance, admins, owners and their delegated `ontology:read` keys can price the new contract terms through `/v1/contracts`, `/v1/replay` and `/v1/whatif`. `commit.prepaid` is paid once at signing. Usage after caps and unit credits draws down that balance. The annual true-up counts gross eligible spend before the draw.
+- A charge can set its own lowercase currency code. A minimum and commit can set their own currency and otherwise use the price book's currency. A credit pack uses its covered charge's currency. On a mixed agreement the invoice and statement use `totals_by_currency` with no scalar total. Compare mixed contracts with `cost_by_currency`; the result reports the change in each currency.
+
 ## pricing engine, money levers and test quotes
 
 - `what_if` opens `GET /v1/contracts` for approved contract IDs and inline contract calculations at `POST /v1/contracts`, `/v1/whatif` and `/v1/replay`. API keys need `ontology:read`. Send recorded usage and a cutoff date. The API returns engine invoice lines and reports whether Stripe can represent the shape. Its label is `priced by pricelab, not by Stripe`.

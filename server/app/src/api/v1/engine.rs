@@ -2,12 +2,16 @@
 //! expected cost. Approved contract IDs resolve only against this workspace's ontology.
 #![forbid(unsafe_code)]
 
-use super::{App, Ctx, OntologyScope, Out, V1Error, Ws};
+mod schema;
+
+use super::{App, Ctx, KeyMaker, OntologyScope, Out, Principal, V1Error, Ws, error::Code};
 use crate::platform::flags::Flag;
-use axum::{Json, extract::State};
+use crate::platform::roles::EDITORS;
+use axum::{Json, extract::State, http::StatusCode};
 use chrono::NaiveDate;
 use pricelab_core::{contracts, engine};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
 const ENGINE_LABEL: &str = "priced by pricelab, not by Stripe";
@@ -25,11 +29,7 @@ impl utoipa::PartialSchema for ContractRef {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         use utoipa::openapi::schema::{ObjectBuilder, OneOfBuilder, Type};
         OneOfBuilder::new()
-            .item(
-                ObjectBuilder::new()
-                    .schema_type(Type::Object)
-                    .description(Some("Inline pricing engine contract")),
-            )
+            .item(<schema::InlineContract as utoipa::PartialSchema>::schema())
             .item(
                 ObjectBuilder::new()
                     .schema_type(Type::String)
@@ -39,7 +39,16 @@ impl utoipa::PartialSchema for ContractRef {
     }
 }
 
-impl ToSchema for ContractRef {}
+impl ToSchema for ContractRef {
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        schema::InlineContract::schemas(schemas);
+    }
+}
 
 impl ContractRef {
     fn resolve(self, ws: &Ws) -> Result<engine::Contract, V1Error> {
@@ -91,13 +100,16 @@ pub struct WhatIfIn {
     current: ContractRef,
     proposed: ContractRef,
     period: Period,
-    /// Cost in the same currency and smallest units as both contract price books.
-    cost_cents: i64,
+    /// Cost in minor units for contracts that use the same single currency.
+    #[schema(minimum = 0)]
+    cost_cents: Option<i64>,
+    /// One nonnegative cost in minor units per currency across the two contracts.
+    cost_by_currency: Option<BTreeMap<String, i64>>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct ContractList {
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Vec<schema::InlineContract>)]
     contracts: Vec<engine::Contract>,
 }
 
@@ -108,12 +120,22 @@ pub struct ContractOut {
     stripe_native: bool,
     #[schema(value_type = Vec<Object>)]
     stripe_mapping: Vec<engine::Mapping>,
-    #[schema(value_type = Object)]
+    #[schema(value_type = schema::Statement)]
     statement: engine::Statement,
+    /// Billing terms and invoice explanations for contracts using extended billing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    words: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
-pub struct WhatIfOut {
+#[serde(untagged)]
+pub enum WhatIfOut {
+    Single(ScalarWhatIf),
+    ByCurrency(CurrencyWhatIf),
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ScalarWhatIf {
     priced_by: &'static str,
     priced_by_words: &'static str,
     current_stripe_native: bool,
@@ -124,6 +146,18 @@ pub struct WhatIfOut {
     proposed: contracts::ContractMargin,
     change_cents: i64,
     change_pct: f64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CurrencyWhatIf {
+    priced_by: &'static str,
+    priced_by_words: &'static str,
+    current_stripe_native: bool,
+    proposed_stripe_native: bool,
+    current: ContractOut,
+    proposed: ContractOut,
+    #[schema(value_type = BTreeMap<String, schema::CurrencyChange>)]
+    change_by_currency: BTreeMap<String, contracts::CurrencyChange>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -152,67 +186,200 @@ fn native(contract: &engine::Contract) -> bool {
     engine::priced_by(&engine::map(contract)) == engine::PricedBy::Stripe
 }
 
-pub(super) fn list(ws: &Ws) -> Result<ContractList, V1Error> {
-    Ok(ContractList {
-        contracts: approved_contracts(ws)?,
-    })
+/// Access for the new shapes on the existing read routes. Legacy calculations use the
+/// route's ordinary ontology read permission.
+pub(super) struct BillingAccess {
+    enabled: bool,
+    can_calculate: bool,
 }
 
-pub(super) fn contract(ws: &Ws, input: ContractIn) -> Result<ContractOut, V1Error> {
-    let contract = input.contract.resolve(ws)?;
-    let statement =
-        engine::statement(&contract, &input.period.usage, input.period.to).map_err(price_error)?;
-    let stripe_mapping = engine::map(&contract);
-    Ok(ContractOut {
+impl BillingAccess {
+    pub(super) async fn for_caller(app: &App, ws: &Ws, who: &Principal) -> Result<Self, V1Error> {
+        let enabled = app.gov.flag_on(Flag::ExtendedBilling, &ws.id).await;
+        let role = if enabled && who.scopes.is_some() {
+            Self::maker_role(app, ws, &who.actor.id).await?
+        } else {
+            who.role
+        };
+        Ok(Self::new(enabled, role))
+    }
+
+    pub(super) async fn for_mcp(
+        app: &App,
+        ws: &Ws,
+        key: Option<&crate::keys::KeyRecord>,
+    ) -> Result<Self, V1Error> {
+        let enabled = app.gov.flag_on(Flag::ExtendedBilling, &ws.id).await;
+        let role = match key {
+            Some(key) if enabled => Self::maker_role(app, ws, &key.id).await?,
+            _ => None,
+        };
+        Ok(Self::new(enabled, role))
+    }
+
+    async fn maker_role(
+        app: &App,
+        ws: &Ws,
+        id: &str,
+    ) -> Result<Option<crate::platform::roles::Role>, V1Error> {
+        Ok(match super::key_maker(app, ws, id).await? {
+            KeyMaker::Active(role) => Some(role),
+            _ => None,
+        })
+    }
+
+    fn new(enabled: bool, role: Option<crate::platform::roles::Role>) -> Self {
+        Self {
+            enabled,
+            can_calculate: role.is_some_and(|role| EDITORS.has(role)),
+        }
+    }
+
+    fn require(&self, extended: bool) -> Result<(), V1Error> {
+        if !extended {
+            return Ok(());
+        }
+        if !self.enabled {
+            return Err(V1Error::new(
+                StatusCode::FORBIDDEN,
+                Code::FlagOff,
+                "Ask an owner or admin to enable extended_billing for this workspace",
+            ));
+        }
+        if !self.can_calculate {
+            return Err(V1Error::new(
+                StatusCode::FORBIDDEN,
+                Code::ForbiddenRole,
+                "Extended billing needs a developer, finance, admin or owner role, or an ontology key made by one",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn list(ws: &Ws, access: &BillingAccess) -> Result<ContractList, V1Error> {
+    let mut contracts = approved_contracts(ws)?;
+    if !(access.enabled && access.can_calculate) {
+        contracts.retain(|contract| !contract.uses_extended_billing());
+    }
+    Ok(ContractList { contracts })
+}
+
+fn contract_result(contract: &engine::Contract, statement: engine::Statement) -> ContractOut {
+    let stripe_mapping = engine::map(contract);
+    let mut words = vec![];
+    if contract.uses_extended_billing() {
+        words = engine::contract_words(contract);
+        words.extend(engine::statement_words(&statement));
+    }
+    ContractOut {
         priced_by: "pricelab",
         priced_by_words: ENGINE_LABEL,
         stripe_native: engine::priced_by(&stripe_mapping) == engine::PricedBy::Stripe,
         stripe_mapping,
         statement,
-    })
+        words,
+    }
 }
 
-pub(super) fn compare(ws: &Ws, input: WhatIfIn) -> Result<WhatIfOut, V1Error> {
+pub(super) fn contract(
+    ws: &Ws,
+    access: &BillingAccess,
+    input: ContractIn,
+) -> Result<ContractOut, V1Error> {
+    let contract = input.contract.resolve(ws)?;
+    access.require(contract.uses_extended_billing())?;
+    let statement =
+        engine::statement(&contract, &input.period.usage, input.period.to).map_err(price_error)?;
+    Ok(contract_result(&contract, statement))
+}
+
+pub(super) fn compare(
+    ws: &Ws,
+    access: &BillingAccess,
+    input: WhatIfIn,
+) -> Result<WhatIfOut, V1Error> {
     let current = input.current.resolve(ws)?;
     let proposed = input.proposed.resolve(ws)?;
-    if current.list.currency != proposed.list.currency || input.cost_cents < 0 {
+    access.require(
+        current.uses_extended_billing()
+            || proposed.uses_extended_billing()
+            || input.cost_by_currency.is_some(),
+    )?;
+    match (input.cost_cents, input.cost_by_currency) {
+        (Some(cost), None) => compare_single(&current, &proposed, &input.period, cost),
+        (None, Some(costs)) => {
+            let out = contracts::compare_currencies(
+                &current,
+                &proposed,
+                &input.period.usage,
+                &costs,
+                input.period.to,
+            )
+            .map_err(price_error)?;
+            let current = contract_result(&current, out.current);
+            let proposed = contract_result(&proposed, out.proposed);
+            Ok(WhatIfOut::ByCurrency(CurrencyWhatIf {
+                priced_by: "pricelab",
+                priced_by_words: ENGINE_LABEL,
+                current_stripe_native: current.stripe_native,
+                proposed_stripe_native: proposed.stripe_native,
+                current,
+                proposed,
+                change_by_currency: out.by_currency,
+            }))
+        }
+        _ => Err(V1Error::bad(
+            "Send a nonnegative cost_cents or one nonnegative cost per currency in cost_by_currency",
+        )),
+    }
+}
+
+fn compare_single(
+    current: &engine::Contract,
+    proposed: &engine::Contract,
+    period: &Period,
+    cost: i64,
+) -> Result<WhatIfOut, V1Error> {
+    if current.currencies().len() > 1 || proposed.currencies().len() > 1 {
+        return Err(V1Error::bad("Send cost_by_currency for a mixed agreement"));
+    }
+    if current.currencies() != proposed.currencies() || cost < 0 {
         return Err(V1Error::bad(
             "Use the same currency for both contracts, with a nonnegative cost in that currency",
         ));
     }
-    let mut out = contracts::what_if(
-        &current,
-        &proposed,
-        &input.period.usage,
-        input.cost_cents,
-        input.period.to,
-    )
-    .map_err(price_error)?;
+    let mut out = contracts::what_if(current, proposed, &period.usage, cost, period.to)
+        .map_err(price_error)?;
     // The compatibility words from core describe mappability. These amounts came from the engine.
     for row in [&mut out.current, &mut out.proposed] {
         row.priced_by = engine::PricedBy::Engine;
         row.priced_by_words = ENGINE_LABEL.into();
     }
-    Ok(WhatIfOut {
+    Ok(WhatIfOut::Single(ScalarWhatIf {
         priced_by: "pricelab",
         priced_by_words: ENGINE_LABEL,
-        current_stripe_native: native(&current),
-        proposed_stripe_native: native(&proposed),
+        current_stripe_native: native(current),
+        proposed_stripe_native: native(proposed),
         current: out.current,
         proposed: out.proposed,
         change_cents: out.change_cents,
         change_pct: out.change_pct,
-    })
+    }))
 }
 
-pub(super) fn replay(ws: &Ws, input: ReplayIn) -> Result<ReplayOut, V1Error> {
+pub(super) fn replay(
+    ws: &Ws,
+    access: &BillingAccess,
+    input: ReplayIn,
+) -> Result<ReplayOut, V1Error> {
     if !(1..=100).contains(&input.rows.len()) {
         return Err(V1Error::bad("Send 1 to 100 contract replay rows"));
     }
     let rows = input
         .rows
         .into_iter()
-        .map(|row| contract(ws, row))
+        .map(|row| contract(ws, access, row))
         .collect::<Result<_, _>>()?;
     Ok(ReplayOut { rows })
 }
@@ -223,10 +390,16 @@ pub(super) fn replay(ws: &Ws, input: ReplayIn) -> Result<ReplayOut, V1Error> {
     security(("api_key" = ["ontology:read"])))]
 pub async fn contracts(State(app): State<App>, c: Ctx<OntologyScope>) -> Out<ContractList> {
     super::need_flag(&app, &c.ws, Flag::WhatIf).await?;
-    Ok(Json(list(&c.ws)?))
+    Ok(Json(list(
+        &c.ws,
+        &BillingAccess::for_caller(&app, &c.ws, &c.who).await?,
+    )?))
 }
 
-/// Validate a contract and return its engine-priced invoice lines through a cutoff date.
+/// Validate a contract and return its engine-priced invoices through a cutoff date.
+///
+/// Monetary prepayments and currency-specific charges require `extended_billing`
+/// and a developer, finance, admin or owner role (or a delegated ontology key).
 #[utoipa::path(post, path = "/v1/contracts", tag = "decide",
     request_body = ContractIn,
     responses((status = 200, body = ContractOut), (status = 400, body = super::error::ErrorBody),
@@ -238,10 +411,17 @@ pub async fn calculate(
     Json(input): Json<ContractIn>,
 ) -> Out<ContractOut> {
     super::need_flag(&app, &c.ws, Flag::WhatIf).await?;
-    Ok(Json(contract(&c.ws, input)?))
+    Ok(Json(contract(
+        &c.ws,
+        &BillingAccess::for_caller(&app, &c.ws, &c.who).await?,
+        input,
+    )?))
 }
 
 /// Compare two contracts on the same recorded usage and cost.
+///
+/// Supply `cost_by_currency` for mixed agreements. Extended shapes and currency-based
+/// comparisons require `extended_billing` and its calculation permission.
 #[utoipa::path(post, path = "/v1/whatif", tag = "decide",
     request_body = WhatIfIn,
     responses((status = 200, body = WhatIfOut), (status = 400, body = super::error::ErrorBody),
@@ -253,10 +433,16 @@ pub async fn what_if(
     Json(input): Json<WhatIfIn>,
 ) -> Out<WhatIfOut> {
     super::need_flag(&app, &c.ws, Flag::WhatIf).await?;
-    Ok(Json(compare(&c.ws, input)?))
+    Ok(Json(compare(
+        &c.ws,
+        &BillingAccess::for_caller(&app, &c.ws, &c.who).await?,
+        input,
+    )?))
 }
 
 /// Replay up to 100 contract periods through the pricing engine.
+///
+/// Each row follows the same extended billing permissions as POST /v1/contracts.
 #[utoipa::path(post, path = "/v1/replay", tag = "decide",
     request_body = ReplayIn,
     responses((status = 200, body = ReplayOut), (status = 400, body = super::error::ErrorBody),
@@ -268,5 +454,9 @@ pub async fn contract_replay(
     Json(input): Json<ReplayIn>,
 ) -> Out<ReplayOut> {
     super::need_flag(&app, &c.ws, Flag::WhatIf).await?;
-    Ok(Json(replay(&c.ws, input)?))
+    Ok(Json(replay(
+        &c.ws,
+        &BillingAccess::for_caller(&app, &c.ws, &c.who).await?,
+        input,
+    )?))
 }

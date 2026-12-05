@@ -705,3 +705,5 @@ async fn engine_quote_store_and_flag_refuse_postgres_at_the_http_boundary() {
         );
     }
 }
+
+mod extended;

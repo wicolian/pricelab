@@ -48,7 +48,8 @@
         "tags": [
           "decide"
         ],
-        "summary": "Validate a contract and return its engine-priced invoice lines through a cutoff date.",
+        "summary": "Validate a contract and return its engine-priced invoices through a cutoff date.",
+        "description": "Monetary prepayments and currency-specific charges require `extended_billing`\nand a developer, finance, admin or owner role (or a delegated ontology key).",
         "operationId": "calculate",
         "requestBody": {
           "content": {
@@ -1386,6 +1387,7 @@
           "decide"
         ],
         "summary": "Replay up to 100 contract periods through the pricing engine.",
+        "description": "Each row follows the same extended billing permissions as POST /v1/contracts.",
         "operationId": "contract_replay",
         "requestBody": {
           "content": {
@@ -2198,6 +2200,7 @@
           "decide"
         ],
         "summary": "Compare two contracts on the same recorded usage and cost.",
+        "description": "Supply `cost_by_currency` for mixed agreements. Extended shapes and currency-based\ncomparisons require `extended_billing` and its calculation permission.",
         "operationId": "what_if",
         "requestBody": {
           "content": {
@@ -2300,6 +2303,32 @@
         },
         "additionalProperties": false
       },
+      "Charge": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "price"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lowercase currency code for the price and any cap on this charge."
+          },
+          "price": {
+            "type": "object"
+          }
+        }
+      },
       "Code": {
         "type": "string",
         "description": "every error code a /v1 route can answer with. new codes are added here, never invented in a handler",
@@ -2339,6 +2368,38 @@
           "internal"
         ]
       },
+      "Commit": {
+        "type": "object",
+        "required": [
+          "years"
+        ],
+        "properties": {
+          "years": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Annual targets in minor units. Subsequent years repeat the last value."
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Currency of the signing payment and annual spend target."
+          },
+          "prepaid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Amount paid once at signing, in minor units. Usage in this currency draws it down.",
+            "minimum": 0
+          }
+        }
+      },
       "ConfirmIn": {
         "type": "object",
         "required": [
@@ -2376,7 +2437,7 @@
           "contracts": {
             "type": "array",
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/InlineContract"
             }
           }
         }
@@ -2407,7 +2468,14 @@
             }
           },
           "statement": {
-            "type": "object"
+            "$ref": "#/components/schemas/Statement"
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Billing terms and invoice explanations for contracts using extended billing."
           }
         }
       },
@@ -2415,7 +2483,61 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "Inline pricing engine contract"
+            "required": [
+              "id",
+              "customer",
+              "start",
+              "billing",
+              "list"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "customer": {
+                "type": "string"
+              },
+              "start": {
+                "type": "string",
+                "format": "date"
+              },
+              "billing": {
+                "type": "object"
+              },
+              "list": {
+                "$ref": "#/components/schemas/PriceBook"
+              },
+              "commit": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Commit"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "minimum": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Minimum"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "credits": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Credits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
           },
           {
             "type": "string",
@@ -2507,6 +2629,127 @@
           "not_matched_pct": {
             "type": "number",
             "format": "double"
+          }
+        }
+      },
+      "Credits": {
+        "type": "object",
+        "required": [
+          "charge",
+          "grant",
+          "price"
+        ],
+        "properties": {
+          "charge": {
+            "type": "string"
+          },
+          "grant": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "price": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Currency of the pack. Must match the covered charge, which is also the default."
+          }
+        }
+      },
+      "CurrencyChange": {
+        "type": "object",
+        "required": [
+          "cost_cents",
+          "current",
+          "proposed",
+          "change_cents",
+          "change_pct"
+        ],
+        "properties": {
+          "cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "current": {
+            "$ref": "#/components/schemas/CurrencyMargin"
+          },
+          "proposed": {
+            "$ref": "#/components/schemas/CurrencyMargin"
+          },
+          "change_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "change_pct": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "CurrencyMargin": {
+        "type": "object",
+        "required": [
+          "revenue_cents",
+          "profit_cents",
+          "margin_pct"
+        ],
+        "properties": {
+          "revenue_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "profit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "margin_pct": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "CurrencyWhatIf": {
+        "type": "object",
+        "required": [
+          "priced_by",
+          "priced_by_words",
+          "current_stripe_native",
+          "proposed_stripe_native",
+          "current",
+          "proposed",
+          "change_by_currency"
+        ],
+        "properties": {
+          "priced_by": {
+            "type": "string"
+          },
+          "priced_by_words": {
+            "type": "string"
+          },
+          "current_stripe_native": {
+            "type": "boolean"
+          },
+          "proposed_stripe_native": {
+            "type": "boolean"
+          },
+          "current": {
+            "$ref": "#/components/schemas/ContractOut"
+          },
+          "proposed": {
+            "$ref": "#/components/schemas/ContractOut"
+          },
+          "change_by_currency": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CurrencyChange"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -3106,6 +3349,120 @@
           }
         }
       },
+      "InlineContract": {
+        "type": "object",
+        "required": [
+          "id",
+          "customer",
+          "start",
+          "billing",
+          "list"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string",
+            "format": "date"
+          },
+          "billing": {
+            "type": "object"
+          },
+          "list": {
+            "$ref": "#/components/schemas/PriceBook"
+          },
+          "commit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Commit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minimum": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Minimum"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Credits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Invoice": {
+        "type": "object",
+        "required": [
+          "issued_on",
+          "lines"
+        ],
+        "properties": {
+          "issued_on": {
+            "type": "string",
+            "format": "date"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Line"
+            }
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Present on single-currency agreements, in minor units."
+          },
+          "totals_by_currency": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Present on mixed-currency agreements, in each currency's minor units.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "credits": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
       "IssueIn": {
         "type": "object",
         "required": [
@@ -3250,6 +3607,63 @@
           }
         }
       },
+      "Line": {
+        "type": "object",
+        "required": [
+          "kind",
+          "charge",
+          "label",
+          "start",
+          "end",
+          "quantity",
+          "amount",
+          "how"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "fixed, usage, credits, cap, true_up, minimum, commit_funding or commit_drawdown."
+          },
+          "charge": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Currency of this line, present on extended-billing agreements."
+          },
+          "start": {
+            "type": "string",
+            "format": "date"
+          },
+          "end": {
+            "type": "string",
+            "format": "date"
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "amount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "how": {
+            "type": "string"
+          }
+        }
+      },
       "MarginOut": {
         "type": "object",
         "required": [
@@ -3376,6 +3790,25 @@
           "demo_data": {
             "type": "boolean",
             "description": "the public demo's made-up data"
+          }
+        }
+      },
+      "Minimum": {
+        "type": "object",
+        "required": [
+          "per_period"
+        ],
+        "properties": {
+          "per_period": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Currency of the minimum and the spend it counts."
           }
         }
       },
@@ -3696,6 +4129,35 @@
           }
         }
       },
+      "PriceBook": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "charges"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Default lowercase currency code for charges and monetary blocks."
+          },
+          "charges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Charge"
+            }
+          }
+        }
+      },
       "ProposeIn": {
         "type": "object",
         "required": [
@@ -3935,6 +4397,47 @@
           }
         }
       },
+      "ScalarWhatIf": {
+        "type": "object",
+        "required": [
+          "priced_by",
+          "priced_by_words",
+          "current_stripe_native",
+          "proposed_stripe_native",
+          "current",
+          "proposed",
+          "change_cents",
+          "change_pct"
+        ],
+        "properties": {
+          "priced_by": {
+            "type": "string"
+          },
+          "priced_by_words": {
+            "type": "string"
+          },
+          "current_stripe_native": {
+            "type": "boolean"
+          },
+          "proposed_stripe_native": {
+            "type": "boolean"
+          },
+          "current": {
+            "type": "object"
+          },
+          "proposed": {
+            "type": "object"
+          },
+          "change_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "change_pct": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "SendResult": {
         "type": "object",
         "required": [
@@ -4015,6 +4518,53 @@
             "format": "int32",
             "description": "days to read, 1 to 365 (90 when left out)",
             "minimum": 0
+          }
+        }
+      },
+      "Statement": {
+        "type": "object",
+        "required": [
+          "contract",
+          "invoices"
+        ],
+        "properties": {
+          "contract": {
+            "type": "string"
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present on single-currency agreements."
+          },
+          "invoices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Invoice"
+            }
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Present on single-currency agreements, in minor units."
+          },
+          "totals_by_currency": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Present on mixed-currency agreements. Amounts are never converted.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -4260,8 +4810,7 @@
         "required": [
           "current",
           "proposed",
-          "period",
-          "cost_cents"
+          "period"
         ],
         "properties": {
           "current": {
@@ -4274,53 +4823,40 @@
             "$ref": "#/components/schemas/Period"
           },
           "cost_cents": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "Cost in the same currency and smallest units as both contract price books."
+            "description": "Cost in minor units for contracts that use the same single currency.",
+            "minimum": 0
+          },
+          "cost_by_currency": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "One nonnegative cost in minor units per currency across the two contracts.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false
       },
       "WhatIfOut": {
-        "type": "object",
-        "required": [
-          "priced_by",
-          "priced_by_words",
-          "current_stripe_native",
-          "proposed_stripe_native",
-          "current",
-          "proposed",
-          "change_cents",
-          "change_pct"
-        ],
-        "properties": {
-          "priced_by": {
-            "type": "string"
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ScalarWhatIf"
           },
-          "priced_by_words": {
-            "type": "string"
-          },
-          "current_stripe_native": {
-            "type": "boolean"
-          },
-          "proposed_stripe_native": {
-            "type": "boolean"
-          },
-          "current": {
-            "type": "object"
-          },
-          "proposed": {
-            "type": "object"
-          },
-          "change_cents": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "change_pct": {
-            "type": "number",
-            "format": "double"
+          {
+            "$ref": "#/components/schemas/CurrencyWhatIf"
           }
-        }
+        ]
       },
       "WorstCustomer": {
         "type": "object",
