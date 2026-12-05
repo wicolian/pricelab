@@ -279,6 +279,11 @@ pub struct Terms {
     pub term_source: Option<String>,
     /// Stripe's own preview of the next invoice, with and without the discounts
     pub preview: Option<Preview>,
+    /// how often the plan bills when that is not every month, for example `every 12 months`.
+    /// none: every month. the next invoice preview of such a plan is a whole period, not a
+    /// month, so the discount rules leave it unpriced and say so
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_monthly: Option<String>,
 }
 
 /// two invoice previews from Stripe for the same subscription

@@ -139,6 +139,7 @@ impl Leaky {
                 discount_until: Some(day(45)),
                 term_source: Some("pricelab_term_end on the Stripe customer".into()),
                 preview: Some(Preview { with_discount_cents: 7_920, without_discount_cents: 9_900 }),
+                not_monthly: None,
             },
             Terms {
                 customer: "cus_delvane".into(),
@@ -151,6 +152,7 @@ impl Leaky {
                 discount_until: None,
                 term_source: None,
                 preview: None,
+                not_monthly: None,
             },
             Terms {
                 customer: "cus_quellan".into(),
@@ -163,6 +165,7 @@ impl Leaky {
                 discount_until: None,
                 term_source: None,
                 preview: None,
+                not_monthly: None,
             },
         ];
         let rate = Rate::cents(40);

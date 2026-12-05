@@ -149,3 +149,43 @@ fn v12_below_target_but_not_losing_is_not_called_clean() {
     assert_eq!(money.monthly_cents, Some(0));
     assert_eq!(money.headline, "No money lost found. 1 customer is below your 67% target: $50.48 a month to reach it, not counted.");
 }
+
+/// a term on a yearly plan, built from its json as the reader would send it
+fn yearly(t: &levers::Terms, discounts: Vec<Discount>, preview: Preview) -> levers::Terms {
+    let mut v = serde_json::to_value(t).unwrap();
+    v["discounts"] = serde_json::to_value(discounts).unwrap();
+    v["preview"] = serde_json::to_value(preview).unwrap();
+    // $2,400 a year: $200 a month at list price
+    v["list_month_cents"] = serde_json::json!(20_000);
+    v["not_monthly"] = serde_json::json!("every 12 months");
+    serde_json::from_value(v).unwrap()
+}
+
+#[test]
+fn v13_a_yearly_plan_preview_is_a_whole_year_and_never_counted_as_a_month() {
+    // both plans bill $2,400 once a year. Stripe's next invoice preview is the next yearly
+    // invoice, so `without - with` is a year of discount: $2,400 off on the free coupon and
+    // $480 off on LAUNCH20. counted as a month it would be 12x, and Confirmed. it is not
+    // counted at all: the customers are listed in the notes
+    let mut biz = Leaky::new();
+    for t in &mut biz.facts.terms {
+        *t = match t.customer.as_str() {
+            "cus_quellan" => yearly(t, vec![free("forever")], Preview { with_discount_cents: 0, without_discount_cents: 240_000 }),
+            "cus_ostrick" => {
+                let d = t.discounts.clone();
+                yearly(t, d, Preview { with_discount_cents: 192_000, without_discount_cents: 240_000 })
+            }
+            _ => t.clone(),
+        };
+    }
+    // no trial customer: so the lever has nothing else to show
+    biz.facts.terms.retain(|t| t.customer != "cus_delvane");
+    let snap = biz.costed().unwrap();
+    let out = discounts::detect(&snap, &biz.facts, &Settings::all_on(67.0, true));
+    let got: Vec<(&str, i64, Basis)> = out.findings.iter().map(|f| (f.customer.as_str(), f.found_cents, f.basis)).collect();
+    assert_eq!(got, vec![]);
+    assert_eq!(out.status.checked, Checked::NoData, "{:?}", out.status);
+    for who in ["(FREEBASE): billed every 12 months; not counted yet", "(LAUNCH20): billed every 12 months; not counted yet"] {
+        assert!(out.status.notes.iter().any(|n| n.contains(who)), "{who}: {:?}", out.status.notes);
+    }
+}

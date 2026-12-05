@@ -21,6 +21,8 @@ Review fixes (each dollar is right or not counted):
 - L5+L11: a discount past its term counts only from the later of the term end and the discount's start, and stops at the discount's end.
 - L5+L11: a 100% coupon counts what it takes off (Stripe's preview without it minus with it), not the whole bill, so a paid add-on is not counted. With no preview it is not priced and is listed in the notes. Only a `forever` coupon counts; a `once` coupon is used up on its first invoice.
 - L5+L11: the next invoice preview is used for past months only when the invoices since the term (or the coupon) took off the same amount (one more invoice list read per customer with such a discount). Otherwise the months fall back to an `estimate`.
+- L5+L11: the preview stands for a month only when every item of the subscription bills every month (`interval=month`, `interval_count=1`). On a quarterly, yearly or weekly plan the preview is a whole period, so no preview is asked for: a discount past its term or a 100% coupon there is not counted and is listed in the notes ("billed every 12 months; not counted yet"); with nothing else found the lever is `no_data`. Before, a yearly plan's whole year of discount was counted as one month and labelled `confirmed`.
+- L5+L11: the `no_data` reason and fix step say the real causes (a discount that changes with usage, tax on the invoice, a plan not billed every month) instead of "run the levers again". Wording only.
 - Money found headline: when customers are below target but none loses money, it says "No money lost found. N customers are below your X% target: $Y a month to reach it, not counted." instead of "Every checked lever is clean".
 
 Changed:
