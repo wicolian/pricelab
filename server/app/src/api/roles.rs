@@ -22,5 +22,5 @@ pub fn require(app: &App, ws: &Ws, headers: &HeaderMap, caller: Option<&gate::Ca
         }
         return Ok(Actor::new("legacy_token", &ws.id, "owner"));
     }
-    Ok(caller.map_or_else(|| Actor::new("session", &ws.id, "owner"), |c| c.actor.clone()))
+    Ok(caller.map_or_else(|| Actor::new("session", super::gate::SESSION_ACTOR, "owner"), |c| c.actor.clone()))
 }

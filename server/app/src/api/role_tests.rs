@@ -82,7 +82,8 @@ async fn the_owner_session_writes_and_an_invited_viewer_reads_only() {
     // the viewer reads its own workspace's flags (no cookie needed) and cannot change them
     let (status, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), None, json!({})).await;
     assert_eq!(status, Http::OK);
-    assert_eq!(flags["workspace"], json!(fx.b.id));
+    // the member's own workspace, its id hidden: "this-workspace" is written only where the body held that id
+    assert_eq!(flags["workspace"], json!("this-workspace"));
     assert_eq!(flags["flags"]["embed"], json!(true));
     let (status, body) = call(&fx, reqwest::Method::PUT, "/api/flags/embed", Some(&viewer), None, json!({"on": false})).await;
     assert_eq!((status, body["code"].clone()), (Http::FORBIDDEN, json!("forbidden_role")));
@@ -127,7 +128,8 @@ async fn a_member_or_a_session_never_reaches_another_workspace() {
     let (viewer, viewer_id) = invite(&fx, "viewer").await;
     // a member token with another workspace's cookie or header still lands in its own
     let (_, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), Some("pl_ws=00000000-0000-0000-0000-000000000000".into()), json!({})).await;
-    assert_eq!(flags["workspace"], json!(fx.b.id));
+    // its own workspace, id hidden: "this-workspace" is written only where the body held fx.b's id
+    assert_eq!(flags["workspace"], json!("this-workspace"));
     // the server's own workspace session cannot revoke the visitor's member
     let (status, _) = call(&fx, reqwest::Method::DELETE, &format!("/api/members/{viewer_id}"), None, None, json!({})).await;
     assert_eq!(status, Http::NOT_FOUND);
@@ -199,7 +201,7 @@ async fn on_postgres_the_owner_writes_a_viewer_cannot_and_members_stay_in_their_
     let (status, body) = call(&fx, reqwest::Method::PUT, "/api/flags/ledger_check", Some(&viewer), None, json!({"on": false})).await;
     assert_eq!((status, body["code"].clone()), (Http::FORBIDDEN, json!("forbidden_role")));
     let (_, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), Some("pl_ws=00000000-0000-0000-0000-000000000000".into()), json!({})).await;
-    assert_eq!((flags["workspace"].clone(), flags["flags"]["ledger_check"].clone()), (json!(fx.b.id), json!(true)));
+    assert_eq!((flags["workspace"].clone(), flags["flags"]["ledger_check"].clone()), (json!("this-workspace"), json!(true)));
     let (_, own) = call(&fx, reqwest::Method::GET, "/api/flags", None, None, json!({})).await;
     assert_eq!(own["flags"]["ledger_check"], json!(false), "the server's own workspace is untouched");
     let rows = fx.app.gov.audit(&fx.b.id).await.unwrap();
@@ -229,4 +231,40 @@ async fn a_wrong_method_on_a_known_path_is_405() {
     let fx = Fx::start(Opts::default()).await;
     assert_eq!(call(&fx, reqwest::Method::GET, "/api/audr", None, Some(fx.cookie()), json!({})).await.0, Http::METHOD_NOT_ALLOWED);
     assert_eq!(call(&fx, reqwest::Method::PATCH, "/api/flags", None, Some(fx.cookie()), json!({})).await.0, Http::METHOD_NOT_ALLOWED);
+}
+
+/// the workspace id is the browser session's credential (the `pl_ws` cookie), and that session is
+/// the workspace's owner. so an invited member never sees the id: not in flags, audit rows,
+/// `created_by`, export, delete status or any other answer, or a member could become the owner
+#[tokio::test]
+async fn an_invited_member_never_sees_the_workspace_id() {
+    let fx = Fx::start(Opts::default()).await;
+    // the visitor workspace the owner session (fx.cookie()) holds
+    let id = fx.b.id.clone();
+    assert_ne!(id, DEFAULT_WS);
+    // session writes put rows in the audit log and a created_by on each member
+    let (admin, _) = invite(&fx, "admin").await;
+    let (finance, _) = invite(&fx, "finance").await;
+    let (status, _) = call(&fx, reqwest::Method::PUT, "/api/flags/what_if", None, Some(fx.cookie()), json!({"on": true})).await;
+    assert_eq!(status, Http::OK);
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().unwrap();
+    let mut checked = 0;
+    for token in [&admin, &finance] {
+        for (m, p, _) in table().rules {
+            if m != axum::http::Method::GET {
+                continue;
+            }
+            let res = match http.get(format!("{}{}", fx.base, concrete(p))).bearer_auth(token).send().await {
+                Ok(r) => r,
+                Err(e) => panic!("GET {p}: {e}"),
+            };
+            for c in res.headers().get_all("set-cookie") {
+                assert!(!c.to_str().unwrap_or("").contains(&id), "GET {p} sets a cookie with the workspace id");
+            }
+            let body = res.text().await.unwrap_or_default();
+            assert!(!body.contains(&id), "GET {p} shows the workspace id to a member: {}", body.find(&id).map_or("", |i| &body[i.saturating_sub(200)..(i + 60).min(body.len())]));
+            checked += 1;
+        }
+    }
+    assert!(checked > 20, "the GET routes were called");
 }

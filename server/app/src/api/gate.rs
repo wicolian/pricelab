@@ -118,7 +118,22 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
         return refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "This route has no role rule");
     };
     if let Rule::Public(_) = rule {
-        return next.run(req).await;
+        // a public route still answers a member for the member's workspace: hide its id there too
+        let member_ws = match classify(&app, req.headers()) {
+            Credential::Member(token) => match app.gov.find_member(token).await {
+                Ok(m) => m.map(|m| m.workspace),
+                Err(e) => {
+                    tracing::error!(target: "pricelab::roles", "member lookup failed: {e:#}");
+                    return refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "Could not check the member token");
+                }
+            },
+            _ => None,
+        };
+        let res = next.run(req).await;
+        return match member_ws {
+            Some(ws) => hide_workspace_id(res, &ws).await,
+            None => res,
+        };
     }
     let headers = req.headers();
     let credential = classify(&app, headers);
@@ -147,7 +162,8 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
         let actor = Actor::new("member", &m.id, m.role.as_str());
         let caller = Caller { workspace: Some(m.workspace.clone()), role: Some(m.role), actor, member: true };
         req.extensions_mut().insert(caller.clone());
-        return audited(&app, &caller, &matched, req, next).await;
+        let res = audited(&app, &caller, &matched, req, next).await;
+        return hide_workspace_id(res, &m.workspace).await;
     }
     // an api key on a route that takes keys: its scopes decide, in Access
     if let Credential::ApiKey(key) = credential {
@@ -180,7 +196,8 @@ pub async fn gate(State(app): State<App>, matched: MatchedPath, mut req: Request
         tracing::info!(target: "pricelab::roles", role = granted.as_str(), path = matched.as_str(), demo, "role refused");
         return refuse_role(demo);
     }
-    let actor = Actor::new("session", &id, granted.as_str());
+    // never the workspace id: members read audit rows and created_by, and the id is the session's credential
+    let actor = Actor::new("session", SESSION_ACTOR, granted.as_str());
     let caller = Caller { workspace: Some(id), role: Some(granted), actor, member: false };
     req.extensions_mut().insert(caller.clone());
     audited(&app, &caller, &matched, req, next).await
@@ -231,4 +248,70 @@ async fn audited(app: &App, caller: &Caller, matched: &MatchedPath, req: Request
         tracing::error!(target: "pricelab::audit", workspace = %ws, path, "audit row not written: {e:#}");
     }
     res
+}
+
+/// the actor id of a browser session in audit rows and `created_by`. a workspace has one session
+pub const SESSION_ACTOR: &str = "browser";
+
+/// what a member reads in place of the workspace id
+const HIDDEN_WS: &[u8] = b"this-workspace";
+
+/// the largest answer checked for a member (an export is the largest). bigger is refused, not sent unchecked
+const MEMBER_BODY_LIMIT: usize = 256 * 1024 * 1024;
+
+/// the workspace id is the browser session's credential (the `pl_ws` cookie), and that session is
+/// the owner. so no answer to an invited member holds it: it is replaced in the body (whatever the
+/// route put there: flags, audit rows, export rows, delete status) and a cookie that holds it is
+/// dropped. the server's own workspace is named `default` for everyone and is not hidden
+async fn hide_workspace_id(res: Response, id: &str) -> Response {
+    if id == DEFAULT_WS || id.is_empty() {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let kept: Vec<_> = parts.headers.get_all(header::SET_COOKIE).iter().filter(|v| !contains(v.as_bytes(), id.as_bytes())).cloned().collect();
+    parts.headers.remove(header::SET_COOKIE);
+    for c in kept {
+        parts.headers.append(header::SET_COOKIE, c);
+    }
+    let streaming = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream"));
+    if streaming {
+        // each event is written whole, so each chunk is checked on its own
+        use futures::StreamExt as _;
+        let needle = id.as_bytes().to_vec();
+        let stream = body.into_data_stream().map(move |chunk| chunk.map(|b| axum::body::Bytes::from(replace_all(&b, &needle))));
+        return Response::from_parts(parts, axum::body::Body::from_stream(stream));
+    }
+    match axum::body::to_bytes(body, MEMBER_BODY_LIMIT).await {
+        Ok(b) => {
+            if contains(&b, id.as_bytes()) {
+                tracing::info!(target: "pricelab::roles", "workspace id hidden from a member's answer");
+                parts.headers.remove(header::CONTENT_LENGTH);
+                return Response::from_parts(parts, axum::body::Body::from(replace_all(&b, id.as_bytes())));
+            }
+            Response::from_parts(parts, axum::body::Body::from(b))
+        }
+        Err(e) => {
+            tracing::error!(target: "pricelab::roles", "a member's answer could not be checked: {e:#}");
+            refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "This answer is too large to send to a member")
+        }
+    }
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn replace_all(hay: &[u8], needle: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(hay.len());
+    let mut i = 0;
+    while i < hay.len() {
+        if !needle.is_empty() && hay[i..].starts_with(needle) {
+            out.extend_from_slice(HIDDEN_WS);
+            i += needle.len();
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    out
 }
