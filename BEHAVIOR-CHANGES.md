@@ -20,6 +20,8 @@ New, all optional. With none of the new variables set, a self-hoster or the demo
 Changed:
 
 - **An api key refused on a browser route (api keys section below) now carries the code `key_not_allowed`.** The role gate answers before the route, with the same `403` and message. The new routes of this layer (flags, members, audit, export, delete) refuse keys the same way.
+- **On Postgres, closing a workspace removes its sealed keys too**, whether or not this server holds it in memory, and a closed or purged id is never rebuilt from its sealed keys on any server. The purge job retires the id first, the same way disconnect does.
+- An `Authorization` header that cannot be read (two of them, or not text) gets the tenancy layer's `400` from the role gate, before any route or workspace.
 - A method a known path does not have answers `405`, as before; a route left out of the role table answers `500` and logs it (a guard for new code, no route is missing today).
 
 Unchanged: the demo, the default workspace rules, the SQLite file layout, every existing answer for a browser session, the ingest token and the MCP token.
