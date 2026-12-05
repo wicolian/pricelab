@@ -19,7 +19,7 @@
       <section class="hero" aria-labelledby="hero-title">
         <div class="wrap hero-grid">
           <div>
-            <h1 id="hero-title">Find every dollar you lose on pricing, and get it back safely.</h1>
+            <h1 id="hero-title">Find every dollar you lose on pricing. Fix it without surprising a customer.</h1>
             <p class="lede">
               pricelab reads the Stripe account you already have, adds what each customer costs you to serve, and names the
               customers who lose you money. Then it tests a fairer price on your real Stripe invoices before anyone is charged.
@@ -127,7 +127,7 @@
           </div>
           <div>
             <x-shot name="margin" alt="The pricelab Margin screen on the demo: 7 customers cost more in AI than they pay, $2,217 a month leaks out, billed $58.2k, AI cost $30.5k, gross margin 47.5%."></x-shot>
-            <p class="caption">The Margin screen on the live demo, {{demo.date}}.</p>
+            <p class="caption">The top of the Margin screen on the live demo, {{demo.date}}.</p>
           </div>
         </div>
       </section>
@@ -191,7 +191,7 @@
             </p>
           </div>
           <div>
-            <x-shot name="switch" alt="The pricelab Switch screen on the demo: 5 locked rules keep every switch safe; the server refused Birchwood Dev because an invoice of $120 is still unpaid."></x-shot>
+            <x-shot name="switch" alt="Why the server refused Birchwood Dev, on the demo Switch screen. The rule: a customer with an open invoice or a past due subscription is never moved. The Stripe fact: an unpaid invoice, $120 is still owed. The answer: refused by the server and logged."></x-shot>
             <p class="caption">On the demo the server refuses to move Birchwood Dev: an invoice of $120 is unpaid.</p>
           </div>
         </div>
@@ -209,14 +209,14 @@
             <p>The same view as a component inside your own app is <span class="soon">coming</span> <a href="/embed/">See embed</a></p>
           </div>
           <div>
-            <x-shot name="customer" size="1110x675" alt="The customer's view of their next invoice on the demo: $1,900 for pipwick Business, each line explained, with an Ask about this line link."></x-shot>
+            <x-shot name="customer" alt="The customer's view of their next invoice on the demo: $1,900 for pipwick Business, each line explained, with an Ask about this line link."></x-shot>
             <p class="caption">What a demo customer sees from their invoice link.</p>
           </div>
         </div>
       </section>
 
       <section class="wrap step" aria-labelledby="s6">
-        <p class="step-rule"><b>6</b> Exact when you want it</p>
+        <p class="step-rule"><b>6</b> Exact when you want it <span class="soon">coming</span></p>
         <div class="step-grid">
           <div class="copy">
             <h2 id="s6">Two lines in your app send the cost of every AI call.</h2>
@@ -233,7 +233,7 @@ import { wrap, withCustomer } from '@pricelab/sdk'
 const openai = wrap(new OpenAI())
 await withCustomer('cus_123', () =&gt;
   openai.chat.completions.create({ model, messages }))</pre>
-            <p class="caption">From the SDK in review. Packages on npm and PyPI are <span class="soon">coming</span></p>
+            <p class="caption">The TypeScript and Python SDK is <span class="soon">coming</span> The example is from its code in review. Today your server can send the same record to <code>POST /api/cost-events</code>.</p>
           </div>
         </div>
       </section>

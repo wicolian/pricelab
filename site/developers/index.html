@@ -14,8 +14,9 @@
       <header class="wrap page-head">
         <h1>The API first, then MCP, then the SDK. The screen comes last.</h1>
         <p class="lede">
-          Every answer pricelab gives in its app, it gives first to your agent and your terminal. You can get the first one
-          in under a minute: add one address, ask one question.
+          Margin, losing customers, pricing models, replay and coverage answer in your agent today: add one address, ask
+          one question. The same answers for invoices, the switch and the rest of the app, over the API, MCP and the CLI, are
+          <span class="soon">coming</span>
         </p>
       </header>
 
@@ -68,7 +69,7 @@ claude mcp add --transport http pricelab-demo \
       <section class="wrap section" aria-labelledby="sdk">
         <div class="section-grid">
           <div class="copy">
-            <h2 id="sdk">SDK: the exact cost of every AI call</h2>
+            <h2 id="sdk">SDK: the exact cost of every AI call <span class="soon">coming</span></h2>
             <p>
               Margin is only as good as the cost under it. Wrap your model client, name the Stripe customer, and every call
               sends one record: the customer, the model that answered, the token counts.
@@ -78,7 +79,7 @@ claude mcp add --transport http pricelab-demo \
               <li>Fail open. If pricelab is down, slow or not set up, your call goes ahead on the model you asked for.</li>
               <li>Optional guard: ask before a call whether it should go ahead, go to a cheaper model, or stop for this customer.</li>
             </ul>
-            <p class="small muted">TypeScript and Python are in review. Packages on npm and PyPI are <span class="soon">coming</span> Until then, build from the repo.</p>
+            <p class="small muted">The TypeScript and Python SDKs, and their packages on npm and PyPI, are <span class="soon">coming</span> The code is in review, not on main. Today your own server takes the same record at <code>POST /api/cost-events</code>.</p>
           </div>
           <div class="copy">
 <pre class="code" tabindex="0" aria-label="TypeScript SDK example"><span class="c">// TypeScript: wraps OpenAI, Anthropic and the Vercel AI SDK</span>
@@ -116,7 +117,7 @@ with pricelab.customer("cus_123"):
               <li><span><code>pricelab</code></span><span>the server: API, MCP, the app, storage</span></li>
               <li><span>SDKs</span><span>thin: they report cost and ask the server</span></li>
             </ul>
-            <p class="small muted">The split into these three crates is in review. Today's demo runs the same code as one crate.</p>
+            <p class="small muted">The split into these three crates is <span class="soon">coming</span> It is in review, not on main. Today's demo runs the same code as one crate.</p>
           </div>
         </div>
       </section>
