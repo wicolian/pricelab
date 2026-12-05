@@ -66,6 +66,9 @@ struct Stored {
     created_at: i64,
     expires_at: i64,
     proposed_by: String,
+    /// the person behind the proposer (for a key, who made it); None when not known
+    #[serde(default)]
+    proposed_person: Option<String>,
     confirmed_by: Option<String>,
     confirmed_at: Option<i64>,
     self_approved: bool,
@@ -172,10 +175,8 @@ fn receipt(ws: &super::Ws, run_id: &Option<String>) -> Option<Receipt> {
 fn out(ws: &super::Ws, s: &Stored, confirmation: Option<String>) -> SwitchOut {
     let receipt = receipt(ws, &s.run_id);
     let mut status = s.status.clone();
-    if let Some(r) = &receipt {
-        if status == "running" || status == "confirmed" {
-            status = r.status.clone();
-        }
+    if let Some(r) = receipt.as_ref().filter(|_| status == "running" || status == "confirmed") {
+        status = r.status.clone();
     }
     let now = chrono::Utc::now().timestamp();
     if status == "proposed" && now > s.expires_at {
@@ -265,6 +266,7 @@ pub async fn propose_core(app: &App, ws: &super::Ws, who: &Principal, demo: bool
         created_at: now,
         expires_at: now + CONFIRM_SECS,
         proposed_by: who.id(),
+        proposed_person: who.person.clone(),
         confirmed_by: None,
         confirmed_at: None,
         self_approved: false,
@@ -314,9 +316,19 @@ pub async fn confirm_core(app: &App, ws: &std::sync::Arc<super::Ws>, who: &Princ
         save(ws, &all)?;
         return Err(V1Error::new(StatusCode::GONE, Code::ConfirmationExpired, "The 15 minutes to confirm have passed. Propose again"));
     }
-    let same_person = who.id() == s.proposed_by;
+    // four eyes compares people, not credentials: a key counts as whoever made it, and a key
+    // whose maker is not known never counts as a second person
+    let same_person = match (&who.person, &s.proposed_person) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    };
     if same_person && approvers(app, ws).await > 1 {
-        return Err(V1Error::new(StatusCode::FORBIDDEN, Code::SecondApproverNeeded, "Four eyes: another owner or admin must confirm what you proposed"));
+        let why = if who.person.is_none() || s.proposed_person.is_none() {
+            "Four eyes: pricelab cannot tell who is behind one of these keys, so another owner or admin must confirm, signed in or with a key they made"
+        } else {
+            "Four eyes: another owner or admin must confirm what you proposed, signed in or with a key they made"
+        };
+        return Err(V1Error::new(StatusCode::FORBIDDEN, Code::SecondApproverNeeded, why));
     }
     // the diff must still be the world as it is: same replay, same drafts, same customers' rows
     let fresh = current_diff(ws, &s.diff.model, &s.diff.customers);
@@ -401,4 +413,17 @@ pub async fn list(c: Ctx<ReadScope>, Query(q): Query<PageQuery>) -> Out<SwitchLi
 /// the proposal a finished run belongs to, if any, for the price_switch.done event
 pub fn proposal_of_run(ws: &super::Ws, run_id: &str) -> Option<String> {
     load(ws).ok()?.into_iter().find(|s| s.run_id.as_deref() == Some(run_id)).map(|s| s.id)
+}
+
+/// one switch, or the newest five, as json, for the MCP switch_status tool
+pub fn status_json(ws: &super::Ws, id: Option<&str>) -> Result<serde_json::Value, V1Error> {
+    let all = load(ws)?;
+    let v = match id {
+        Some(id) => {
+            let s = all.iter().find(|s| s.id == id).ok_or_else(|| V1Error::not_found("No such switch in this workspace"))?;
+            json!({"switch": out(ws, s, None)})
+        }
+        None => json!({"switches": all.iter().rev().take(5).map(|s| out(ws, s, None)).collect::<Vec<_>>()}),
+    };
+    Ok(v)
 }

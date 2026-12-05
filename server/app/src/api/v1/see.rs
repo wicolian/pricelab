@@ -194,6 +194,11 @@ fn row(ws: &super::Ws, a: &Analysis, c: &crate::margin::CustomerMargin, complete
     }
 }
 
+/// one customer's row as json, for the MCP customer_margin tool
+pub(super) fn row_json(ws: &super::Ws, a: &Analysis, c: &crate::margin::CustomerMargin, complete: bool) -> serde_json::Value {
+    serde_json::to_value(row(ws, a, c, complete)).unwrap_or_default()
+}
+
 /// customers, worst margin first. `losing=true` keeps only those who lose money
 #[utoipa::path(get, path = "/v1/customers", tag = "see", params(CustomersQuery),
     responses((status = 200, body = CustomerList), (status = 409, description = "No margin check yet (not_ready)", body = super::error::ErrorBody)),

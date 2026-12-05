@@ -19,6 +19,7 @@ pub mod decide;
 pub mod digest;
 pub mod error;
 pub mod idem;
+pub mod mcp_tools;
 pub mod openapi;
 pub mod page;
 pub mod see;
@@ -47,7 +48,6 @@ pub struct WriteScope;
 pub struct SwitchScope;
 pub struct ApproveScope;
 pub struct HooksScope;
-pub struct QuoteScope;
 pub struct OntologyScope;
 impl NeedScope for ReadScope {
     const SCOPE: crate::keys::Scope = crate::keys::Scope::Read;
@@ -64,9 +64,6 @@ impl NeedScope for ApproveScope {
 impl NeedScope for HooksScope {
     const SCOPE: crate::keys::Scope = crate::keys::Scope::WebhooksWrite;
 }
-impl NeedScope for QuoteScope {
-    const SCOPE: crate::keys::Scope = crate::keys::Scope::QuoteWrite;
-}
 impl NeedScope for OntologyScope {
     const SCOPE: crate::keys::Scope = crate::keys::Scope::OntologyRead;
 }
@@ -79,16 +76,19 @@ pub struct Principal {
     pub role: Option<Role>,
     /// the api key's scopes; None for members and sessions (their role was checked by the gate)
     pub scopes: Option<Vec<crate::keys::Scope>>,
+    /// the person behind the call, for four-eyes checks: a member or session is itself, a key is
+    /// whoever made it. None: a key made before pricelab kept that, so it never counts as a second person
+    pub person: Option<String>,
 }
 
 impl Principal {
-    pub fn key(rec: &crate::keys::KeyRecord) -> Self {
-        Principal { actor: Actor::new("key", &rec.id, "key"), role: None, scopes: Some(rec.scopes.clone()) }
+    pub fn key(app: &App, rec: &crate::keys::KeyRecord) -> Self {
+        Principal { actor: Actor::new("key", &rec.id, "key"), role: None, scopes: Some(rec.scopes.clone()), person: key_person(app, &rec.id) }
     }
 
-    /// may this caller do what `scope` allows? a role was already checked by the gate
-    pub fn has(&self, scope: crate::keys::Scope) -> bool {
-        self.scopes.as_ref().is_none_or(|s| s.contains(&scope))
+    pub fn caller(c: &gate::Caller) -> Self {
+        let person = Some(format!("{}:{}", c.actor.kind, c.actor.id));
+        Principal { actor: c.actor.clone(), role: c.role, scopes: None, person }
     }
 
     /// may this caller confirm a switch: an owner or admin, or a key made by one with switch:approve
@@ -121,8 +121,8 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Ctx<S> {
         let caller = parts.extensions.get::<gate::Caller>().cloned();
         let access = Access::<S>::from_request_parts(parts, app).await?;
         let who = match (&access.key, caller) {
-            (Some(rec), _) => Principal::key(rec),
-            (None, Some(c)) => Principal { actor: c.actor, role: c.role, scopes: None },
+            (Some(rec), _) => Principal::key(app, rec),
+            (None, Some(c)) => Principal::caller(&c),
             (None, None) => {
                 return Err(V1Error::new(StatusCode::UNAUTHORIZED, Code::InvalidKey, "Send an api key: Authorization: Bearer pl_test_...").into_response());
             }
@@ -263,4 +263,30 @@ pub async fn audit(app: &App, ws: &Ws, who: &Principal, action: &str, target_typ
     if let Err(e) = app.gov.record(ev).await {
         tracing::error!(target: "pricelab::audit", workspace = %ws.id, action, "audit row not written: {e:#}");
     }
+}
+
+fn key_people(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("create table if not exists v1_key_people(key_id text primary key, person text not null, created integer not null)")
+}
+
+/// remember who made a key, so the key counts as that person in four-eyes checks
+pub fn remember_key_person(app: &App, key_id: &str, person: &str) {
+    let conn = app.accounts.conn();
+    let done = key_people(&conn).and_then(|()| {
+        conn.execute(
+            "insert or replace into v1_key_people(key_id, person, created) values (?1, ?2, ?3)",
+            rusqlite::params![key_id, person, chrono::Utc::now().timestamp()],
+        )
+    });
+    if let Err(e) = done {
+        tracing::error!(target: "pricelab::keys", key_id, "key maker not kept: {e}");
+    }
+}
+
+/// who made this key, if pricelab kept it
+pub fn key_person(app: &App, key_id: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    let conn = app.accounts.conn();
+    key_people(&conn).ok()?;
+    conn.query_row("select person from v1_key_people where key_id = ?1", rusqlite::params![key_id], |r| r.get(0)).optional().ok().flatten()
 }

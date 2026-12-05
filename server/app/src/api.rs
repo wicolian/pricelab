@@ -2778,6 +2778,10 @@ async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Exte
         .keys
         .create(&crate::keys::WorkspaceId::new(&ws.id), env, ws_account(&ws), open, &scopes, name, chrono::Utc::now().timestamp())
         .map_err(|e| refusal(StatusCode::CONFLICT, "error", format!("{e:#}")))?;
+    if let Some(c) = caller.as_ref() {
+        // a key acts for the person who made it in four-eyes checks
+        v1::remember_key_person(&app, &rec.id, &format!("{}:{}", c.actor.kind, c.actor.id));
+    }
     tracing::info!(target: "pricelab::keys", key = %rec.prefix, workspace = %crate::platform::handle(&ws.id), "api key created");
     let mut view = key_view(&rec);
     view["key"] = json!(key);
@@ -3706,7 +3710,7 @@ async fn mcp_no_stream() -> Response {
 
 async fn mcp_post(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
     let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
-    mcp_answer(&app, &token, &body).await
+    mcp_answer_as(&app, &token, &body, true).await
 }
 
 async fn mcp_post_path(State(app): State<App>, Path(token): Path<String>, body: Bytes) -> Response {
@@ -3718,10 +3722,26 @@ fn rpc_err(id: &Value, code: i64, msg: &str) -> Value {
 }
 
 async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
+    mcp_answer_as(app, token, body, false).await
+}
+
+/// `from_header`: the token came in `Authorization`, so an api key is taken (never one in a url path)
+async fn mcp_answer_as(app: &App, token: &str, body: &[u8], from_header: bool) -> Response {
+    // an api key: its workspace, and it must at least read. write tools follow its scopes
+    if from_header && crate::keys::looks_like_key(token) && app.ingest_token.as_deref() != Some(token) {
+        match key_access(app, &HeaderMap::new(), token, crate::keys::Scope::Read).await {
+            Ok((ws, rec)) => return mcp_rpc(app, ws, Some(&rec), body).await,
+            Err(r) => return r,
+        }
+    }
     let Some(ws) = mcp_ws(app, token) else {
         let msg = if token.is_empty() { "Add your pricelab token: Authorization: Bearer plm_..., or use the address with the token in it" } else { "That pricelab token does not open a workspace. Make a new one in pricelab under Connect to Claude or ChatGPT" };
         return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], Json(json!({"error": msg}))).into_response();
     };
+    mcp_rpc(app, ws, None, body).await
+}
+
+async fn mcp_rpc(app: &App, ws: Arc<Ws>, key: Option<&crate::keys::KeyRecord>, body: &[u8]) -> Response {
     ws.last_seen.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
     let Ok(req) = serde_json::from_slice::<Value>(body) else {
         return (StatusCode::BAD_REQUEST, Json(rpc_err(&Value::Null, -32700, "Parse error"))).into_response();
@@ -3741,11 +3761,18 @@ async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "pricelab", "title": "pricelab", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": mcp::instructions(demo),
+                "instructions": format!("{}{}", mcp::instructions(demo), v1::mcp_tools::key_note(key)),
             })
         }
         "ping" => json!({}),
-        "tools/list" => mcp::tools_list(),
+        "tools/list" => {
+            let mut list = mcp::tools_list();
+            let extra = v1::mcp_tools::list(app, &ws, key).await;
+            if let Some(tools) = list["tools"].as_array_mut() {
+                tools.extend(extra);
+            }
+            list
+        }
         "tools/call" => {
             let name = req["params"]["name"].as_str().unwrap_or("");
             let data = mcp::Data {
@@ -3766,8 +3793,18 @@ async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
                     Ok((o, approved, saved)) => Some(mcp::ontology_answer(&data.business, demo, approved, saved, o)),
                     Err(_) => return Json(rpc_err(&id, -32603, "Could not read the pricing ontology")).into_response(),
                 }
+            } else if let Some(v) = mcp::call(&data, name, &req["params"]["arguments"]) {
+                Some(v)
             } else {
-                mcp::call(&data, name, &req["params"]["arguments"])
+                match v1::mcp_tools::call(app, &ws, key, demo, name, &req["params"]["arguments"]).await {
+                    Some(Ok(v)) => Some(v),
+                    // the tool ran and refused: an answer the model reads, marked as an error
+                    Some(Err(words)) => {
+                        let v = json!({"refused": words});
+                        return Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": words}], "structuredContent": v, "isError": true}})).into_response();
+                    }
+                    None => None,
+                }
             };
             match answer {
                 Some(v) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}], "structuredContent": v, "isError": false}),

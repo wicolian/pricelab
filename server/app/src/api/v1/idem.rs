@@ -40,18 +40,25 @@ fn table(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// the workspace the request acts in, as far as the gate or the key says. None: the handler will refuse
+/// whose keys these are: the workspace and the one caller in it (member, session or api key).
+/// a stored answer goes back only to the caller who made it, never to a teammate or another key
+/// that sends the same words. None (no slot, the handler decides): no caller the gate knows, or a
+/// key that is unknown or revoked, so a revoked key never gets a stored answer back
 fn scope_of(app: &App, req: &Request) -> Option<String> {
     if let Some(c) = req.extensions().get::<gate::Caller>() {
-        return c.workspace.clone();
+        return c.workspace.as_ref().map(|ws| format!("{ws}|{}:{}", c.actor.kind, c.actor.id));
     }
     let bearer = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
     if !crate::keys::looks_like_key(bearer) {
         return None;
     }
-    let rec = app.keys.find(bearer).ok().flatten()?;
-    Some(rec.workspace.as_str().to_string())
+    let found = app.keys.find(bearer).ok().flatten();
+    let rec = crate::keys::identify(found.as_ref(), None).ok()?;
+    Some(format!("{}|key:{}", rec.workspace.as_str(), rec.id))
 }
+
+/// a stored row: fingerprint, http status (0 while running), content type, body
+type Stored = (String, i64, Option<String>, Option<Vec<u8>>);
 
 enum Slot {
     /// first time: run the handler
@@ -74,7 +81,7 @@ fn claim(app: &App, scope: &str, key: &str, fp: &str, now: i64) -> rusqlite::Res
     if inserted == 1 {
         return Ok(Slot::Fresh);
     }
-    let row: Option<(String, i64, Option<String>, Option<Vec<u8>>)> = conn
+    let row: Option<Stored> = conn
         .query_row(
             "select fingerprint, status, content_type, body from v1_idempotency where scope = ?1 and key = ?2",
             params![scope, key],

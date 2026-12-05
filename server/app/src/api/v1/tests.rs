@@ -342,3 +342,98 @@ async fn the_served_openapi_document_is_public_and_the_generated_one() {
     assert_eq!(res.status(), Http::OK);
     assert_eq!(res.text().await.unwrap(), super::openapi::spec_json());
 }
+
+#[tokio::test]
+async fn a_stored_answer_goes_back_only_to_the_caller_that_made_it() {
+    let fx = Fx::start(Opts::default()).await;
+    seed(&fx).await;
+    let one = key(&fx, &["write"]).await;
+    let two = key(&fx, &["write"]).await;
+    let post = |k: &str| fx.req(M::POST, "/v1/ontology/drafts", Some(k)).header("idempotency-key", "same-words").json(&json!({}));
+    let first = post(&one).send().await.unwrap();
+    assert_eq!(first.status(), Http::CREATED);
+    // a teammate's key with the same words runs its own request, it is not handed the first answer
+    let other = post(&two).send().await.unwrap();
+    assert_eq!(other.status(), Http::CREATED);
+    assert!(other.headers().get("idempotent-replayed").is_none());
+    // a revoked key gets a refusal, never the stored answer
+    let rec = fx.app.keys.find(&one).unwrap().unwrap();
+    assert!(fx.app.keys.revoke(&crate::keys::WorkspaceId::new(&fx.b.id), &rec.id, chrono::Utc::now().timestamp()).unwrap());
+    let (s, b) = send(post(&one)).await;
+    assert_eq!((s, code(&b)), (Http::UNAUTHORIZED, "key_revoked"));
+}
+
+#[tokio::test]
+async fn an_owner_cannot_be_the_second_pair_of_eyes_with_their_own_key() {
+    let fx = Fx::start(Opts::default()).await;
+    let p = seed(&fx).await;
+    flag(&fx, Flag::Approvals).await;
+    let admin = member(&fx, Role::Admin).await;
+    // the owner's session makes a key that may confirm, then proposes in the session
+    let own_key = key(&fx, &["read", "switch:approve"]).await;
+    let (id, confirmation) = propose(&fx, &p.models[0].id).await;
+    let (s, b) = send(confirm(&fx, &id, Some(&own_key), &confirmation, "k1")).await;
+    assert_eq!((s, code(&b)), (Http::FORBIDDEN, "second_approver_needed"), "a key is the person who made it");
+    // a key made before pricelab kept its maker never counts as a second person either
+    let unknown = fx.app.keys.create(&crate::keys::WorkspaceId::new(&fx.b.id), crate::keys::Environment::Test, &[crate::keys::Scope::SwitchApprove], "old", 1).unwrap().0;
+    let (s, b) = send(confirm(&fx, &id, Some(&unknown), &confirmation, "k2")).await;
+    assert_eq!((s, code(&b)), (Http::FORBIDDEN, "second_approver_needed"));
+    // the other admin can
+    let (_, b) = send(confirm(&fx, &id, Some(&admin), &confirmation, "k3")).await;
+    assert_ne!(b["code"], "second_approver_needed", "{b}");
+}
+
+async fn rpc(fx: &Fx, bearer: &str, method: &str, params: Value) -> Value {
+    let (s, b) = send(fx.req(M::POST, "/mcp", Some(bearer)).json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))).await;
+    assert_eq!(s, Http::OK, "{b}");
+    b
+}
+
+fn tool_names(list: &Value) -> Vec<String> {
+    list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn mcp_write_tools_appear_only_for_a_scoped_key_with_the_flags_on() {
+    let fx = Fx::start(Opts::default()).await;
+    let p = seed(&fx).await;
+    let reader = key(&fx, &["read"]).await;
+    let switcher = key(&fx, &["read", "write", "switch:write"]).await;
+    // flags off: a key sees the same six read-only tools as before
+    let list = rpc(&fx, &switcher, "tools/list", json!({})).await;
+    assert_eq!(tool_names(&list).len(), 6);
+    let (s, b) = send(fx.req(M::POST, "/mcp", Some(&switcher)).json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "propose_switch", "arguments": {}}}))).await;
+    assert_eq!(s, Http::OK);
+    assert_eq!(b["error"]["code"], -32602, "an unlisted tool is unknown: {b}");
+
+    flag(&fx, Flag::McpToolsV2).await;
+    flag(&fx, Flag::McpWrite).await;
+    flag(&fx, Flag::Approvals).await;
+    let names = tool_names(&rpc(&fx, &reader, "tools/list", json!({})).await);
+    assert!(names.contains(&"customer_margin".into()) && names.contains(&"switch_status".into()));
+    assert!(!names.iter().any(|n| ["draft_prices", "run_replay", "propose_switch", "confirm_switch"].contains(&n.as_str())), "a read key gets no write tool: {names:?}");
+    let list = rpc(&fx, &switcher, "tools/list", json!({})).await;
+    let names = tool_names(&list);
+    assert!(names.contains(&"propose_switch".into()) && names.contains(&"draft_prices".into()));
+    assert!(!names.contains(&"confirm_switch".into()), "no switch:approve scope, no confirm tool");
+    let confirm_listed = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "propose_switch").unwrap();
+    assert_eq!(confirm_listed["annotations"]["readOnlyHint"], false);
+
+    // propose over MCP: the diff and a confirmation id, nothing in Stripe
+    let b = rpc(&fx, &switcher, "tools/call", json!({"name": "propose_switch", "arguments": {"model": p.models[0].id, "customers": ["cus_v1_hollow"]}})).await;
+    assert_eq!(b["result"]["isError"], false, "{b}");
+    let out = &b["result"]["structuredContent"];
+    assert_eq!(out["status"], "proposed");
+    assert!(out["confirmation_id"].as_str().is_some_and(|c| c.starts_with("swc_")));
+    let b = rpc(&fx, &reader, "tools/call", json!({"name": "switch_status", "arguments": {"switch": out["id"]}})).await;
+    assert_eq!(b["result"]["structuredContent"]["switch"]["status"], "proposed", "{b}");
+    assert!(b["result"]["structuredContent"]["switch"]["confirmation_id"].is_null());
+    let b = rpc(&fx, &reader, "tools/call", json!({"name": "customer_margin", "arguments": {"customer": "cus_v1_hollow"}})).await;
+    assert_eq!(b["result"]["structuredContent"]["customer"]["loss_per_month_cents"], 7_000, "{b}");
+    // an MCP connector token reads but never writes, even with every flag on
+    let (s, tok) = send(fx.req(M::POST, "/api/mcp/token", None).header("cookie", fx.cookie())).await;
+    assert_eq!(s, Http::OK, "{tok}");
+    let t = tok["token"].as_str().unwrap();
+    let names = tool_names(&rpc(&fx, t, "tools/list", json!({})).await);
+    assert!(!names.contains(&"propose_switch".into()), "{names:?}");
+}
