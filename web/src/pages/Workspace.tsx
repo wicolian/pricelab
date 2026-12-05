@@ -2,14 +2,14 @@ import { Database, KeyRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, type WorkspaceInfo } from '../api'
 import { useApp } from '../App'
-import { ago, Empty, ErrorBox, Fold, Logo, n, Skeleton, Spin, SubNav, targetMargin, useLoad, usePoll } from '../ui'
+import { ago, Empty, ErrorBox, Fold, Logo, n, Skeleton, Spin, SubNav, targetMargin, unitPrice, useLoad, usePoll } from '../ui'
 import Code from '../Code'
 
 type Seed = { status: string; lines: string[]; started_at: number }
 
 function priceText(p: WorkspaceInfo['catalogue'][number]['prices'][number], meters: WorkspaceInfo['meters']) {
   const cur = (p.currency || 'usd').toUpperCase()
-  const amt = p.unit_amount != null ? (p.unit_amount / 100).toLocaleString('en-US', { style: 'currency', currency: cur }) : p.unit_amount_decimal ? `${(+p.unit_amount_decimal).toFixed(2)}c` : 'Tiered'
+  const amt = p.unit_amount != null ? (p.unit_amount / 100).toLocaleString('en-US', { style: 'currency', currency: cur }) : p.unit_amount_decimal ? unitPrice(+p.unit_amount_decimal) : 'Tiered'
   const per = p.interval ? ` / ${p.interval}` : ' once'
   if (p.usage_type === 'metered') {
     const m = meters.find((x) => x.id === p.meter)

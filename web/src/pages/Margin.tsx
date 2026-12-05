@@ -4,7 +4,7 @@ import { api, ApiError, type AnalysisResponse } from '../api'
 import { useApp } from '../App'
 import AlertSheet from '../Alert'
 import McpSheet from '../Mcp'
-import { ago, Count, DemoLock, Empty, ErrorBox, flag, Fold, Logo, MarginBar, MenuItem, More, pct, Skeleton, Spin, SubNav, targetMargin, usd, usdK, useLoad } from '../ui'
+import { ago, Count, DemoLock, Empty, ErrorBox, flag, Fold, Logo, MarginBar, MenuItem, More, pct, Skeleton, Spin, SubNav, targetMargin, unitPrice, usd, usdK, useLoad } from '../ui'
 
 /** lower-case the first word for use mid-sentence, but keep acronyms like AI */
 const lowerFirst = (t: string) => (/^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t)
@@ -310,7 +310,7 @@ export default function Margin() {
                     </div>
                   </div>
                   <div className="sub" style={{ textAlign: 'right', minWidth: 90 }}>
-                    {f.cost_cents ? `${f.unit_cost_cents.toFixed(1)}c a unit` : `${Math.round(f.units).toLocaleString()} counted`}
+                    {f.cost_cents ? `${unitPrice(f.unit_cost_cents)} a unit` : `${Math.round(f.units).toLocaleString()} counted`}
                   </div>
                 </div>
               ))}

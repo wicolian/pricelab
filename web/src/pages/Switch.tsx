@@ -416,7 +416,7 @@ export default function Switch() {
                 </dl>
               ) : (
                 <p className="muted" style={{ margin: '8px 0 0' }}>
-                  {blocked!.name} is locked: {blocked!.guard!.detail}. Press the button and the server checks Stripe again, then refuses.
+                  {blocked!.name} is locked. {blocked!.guard!.detail}. Press the button and the server checks Stripe again, then refuses.
                 </p>
               )}
               <p className="why-lock">
