@@ -170,7 +170,8 @@ pub fn parse_key(key: &str) -> Option<Environment> {
 /// a bearer that starts like a pricelab key. such a bearer is never read as anything else,
 /// so a typo or a revoked key is refused instead of falling back to another login
 pub fn looks_like_key(bearer: &str) -> bool {
-    bearer.starts_with("pl_live_") || bearer.starts_with("pl_test_")
+    // any letter case: "PL_LIVE_..." is a mistyped key, refused as one, never another login
+    bearer.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("pl_live_") || p.eq_ignore_ascii_case("pl_test_"))
 }
 
 /// the part of a key that may be stored, shown and logged
@@ -186,6 +187,15 @@ pub fn key_hash(pepper: &[u8], key: &str) -> String {
     hex::encode(mac.finalize().into_bytes())
 }
 
+/// does this key hash to the stored hex HMAC. the compare takes the same time for every
+/// wrong answer (hmac's verify), so the stored hash cannot be guessed byte by byte
+pub fn key_matches(pepper: &[u8], key: &str, stored_hex: &str) -> bool {
+    let Ok(stored) = hex::decode(stored_hex) else { return false };
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(pepper).expect("hmac takes any key length");
+    mac.update(key.as_bytes());
+    mac.verify_slice(&stored).is_ok()
+}
+
 /// a stored key, without the key
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeyRecord {
@@ -199,6 +209,12 @@ pub struct KeyRecord {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub revoked_at: Option<i64>,
+    /// the Stripe account the workspace ran on when the key was made. with the environment this
+    /// is what the key is bound to: the same workspace id on another account is another workspace
+    pub account: String,
+    /// made with no login on a server that had no ingest token. such a key stops working once an
+    /// ingest token is set, so a key never outlives the open state it was made in
+    pub minted_open: bool,
 }
 
 /// why a key may not make a request. each has one http answer, so every route answers alike
@@ -214,13 +230,17 @@ pub enum Refusal {
     EnvironmentMismatch,
     /// the key does not carry the scope this route needs: 403
     MissingScope(Scope),
+    /// the key's workspace now runs on another Stripe account than the one the key was made for: 401
+    OtherAccount,
+    /// the key was made with no login before the server had an ingest token, and now it has one: 401
+    MadeBeforeToken,
 }
 
 impl Refusal {
     /// the machine code in the json error
     pub fn code(self) -> &'static str {
         match self {
-            Refusal::UnknownKey => "invalid_key",
+            Refusal::UnknownKey | Refusal::OtherAccount | Refusal::MadeBeforeToken => "invalid_key",
             Refusal::Revoked => "key_revoked",
             Refusal::OtherWorkspace => "not_found",
             Refusal::EnvironmentMismatch => "environment_mismatch",
@@ -229,7 +249,7 @@ impl Refusal {
     }
     pub fn status(self) -> u16 {
         match self {
-            Refusal::UnknownKey | Refusal::Revoked => 401,
+            Refusal::UnknownKey | Refusal::Revoked | Refusal::OtherAccount | Refusal::MadeBeforeToken => 401,
             Refusal::OtherWorkspace => 404,
             Refusal::EnvironmentMismatch | Refusal::MissingScope(_) => 403,
         }
@@ -241,6 +261,8 @@ impl Refusal {
             Refusal::OtherWorkspace => "No such workspace".into(),
             Refusal::EnvironmentMismatch => "This key's environment does not match the workspace (a pl_test_ key cannot reach a live workspace, nor a pl_live_ key a test one)".into(),
             Refusal::MissingScope(s) => format!("This api key does not have the {} scope", s.as_str()),
+            Refusal::OtherAccount => "This key was made for another Stripe account than the one its workspace runs on now. Make a new key".into(),
+            Refusal::MadeBeforeToken => "This key was made before an ingest token was set; make a new one with the token".into(),
         }
     }
 }
@@ -276,6 +298,18 @@ pub fn identify<'k>(key: Option<&'k KeyRecord>, named: Option<&str>) -> Result<&
     Ok(key)
 }
 
+/// the key is still bound to what its workspace is now: the same Stripe account, and not made in
+/// the open state of a server that has an ingest token now. checked before [`permit`]
+pub fn bound(key: &KeyRecord, workspace_account: &str, ingest_token_set: bool) -> Result<(), Refusal> {
+    if key.account.is_empty() || key.account != workspace_account {
+        return Err(Refusal::OtherAccount);
+    }
+    if key.minted_open && ingest_token_set {
+        return Err(Refusal::MadeBeforeToken);
+    }
+    Ok(())
+}
+
 /// the second half of [`authorize`], once the key's workspace is loaded: same environment, right scope
 pub fn permit(key: &KeyRecord, scope: Scope, workspace_env: Environment) -> Result<(), Refusal> {
     if key.environment != workspace_env {
@@ -303,6 +337,8 @@ mod tests {
             created_at: 1,
             last_used_at: None,
             revoked_at: None,
+            account: "acct_a".into(),
+            minted_open: false,
         }
     }
 

@@ -228,6 +228,9 @@ async fn serve(cfg: config::Config, db: db::Db) -> Result<()> {
     if ingest_token.is_some() {
         tracing::info!("PRICELAB_INGEST_TOKEN is set: the legacy ingest path. it reaches the server's own workspace only; apps should move to workspace api keys (/api/keys)");
     }
+    if keys.enabled() && ingest_token.is_none() {
+        tracing::warn!("api keys are on but PRICELAB_INGEST_TOKEN is not set: anyone who can reach this server can make keys for its own workspace. set PRICELAB_INGEST_TOKEN; keys made before it is set stop working then");
+    }
     // on the public demo the server's own account is look-only, so it is never where visitors are billed
     let app = api::App {
         base: cfg.clone(),

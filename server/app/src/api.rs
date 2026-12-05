@@ -204,6 +204,7 @@ pub struct W(pub Arc<Ws>);
 impl FromRequestParts<App> for W {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        no_api_key(app, &parts.headers)?;
         if let Some(id) = cookie_ws(&parts.headers) {
             let ws = match app.get(&id) {
                 Some(ws) => Some(ws),
@@ -270,8 +271,51 @@ fn refusal(code: StatusCode, err: &str, msg: impl Into<String>) -> Response {
     (code, Json(json!({"error": msg.into(), "code": err}))).into_response()
 }
 
+/// the token of an `Authorization: Bearer` header. the scheme is matched in any letter case
+/// (rfc 9110) and the space around the token is dropped; any other scheme is no bearer
 fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = v.split_once(|c: char| c.is_ascii_whitespace()).unwrap_or((v, ""));
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+/// what a request's credential is. the one classifier for scoped auth, key management and the
+/// browser routes, so a credential is never read one way on one route and another way on the next
+enum Cred<'a> {
+    /// no bearer
+    None,
+    /// the legacy PRICELAB_INGEST_TOKEN (checked first, so a token that starts with pl_ stays legacy)
+    Legacy,
+    /// a bearer shaped like a workspace api key (pl_live_ / pl_test_, any case): always read as a key
+    Key(&'a str),
+    /// some other bearer: the routes decide, as before keys existed
+    Other,
+}
+
+fn credential<'a>(app: &App, headers: &'a HeaderMap) -> Cred<'a> {
+    let Some(token) = bearer(headers) else { return Cred::None };
+    if app.ingest_token.as_deref().is_some_and(|t| same_secret(t, token)) {
+        return Cred::Legacy;
+    }
+    if crate::keys::looks_like_key(token) {
+        return Cred::Key(token);
+    }
+    Cred::Other
+}
+
+/// equal strings, compared in time that does not depend on where they differ
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// the browser routes (session cookie or the server's own workspace) take no api key: a key
+/// opens only the routes its scopes name. the legacy token and other bearers pass, as before
+fn no_api_key(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
+    if let Cred::Key(key) = credential(app, headers) {
+        tracing::info!(target: "pricelab::keys", key = %crate::keys::shown_prefix(key), "api key refused on a browser route");
+        return Err(bad(StatusCode::FORBIDDEN, "An api key cannot be used on this route. It works on the routes its scopes name (ingest, harness, ontology and reads); this one needs the pricelab app"));
+    }
+    Ok(())
 }
 
 /// a workspace the request itself names: the x-pricelab-workspace header, else the browser cookie
@@ -280,13 +324,18 @@ fn named_ws(headers: &HeaderMap) -> Option<String> {
     h.map(str::to_string).or_else(|| cookie_ws(headers))
 }
 
+/// the Stripe account a workspace runs on now, as Stripe answered when it was opened
+fn ws_account(ws: &Ws) -> &str {
+    ws.account["id"].as_str().unwrap_or("")
+}
+
+fn keys_off() -> Response {
+    refusal(StatusCode::SERVICE_UNAVAILABLE, "keys_off", "Api keys are off on this server. Set PRICELAB_KEY_PEPPER (32 or more random characters) and restart")
+}
+
 /// what a workspace runs on now: a live Stripe client is live, everything else is test
 fn ws_env(ws: &Ws) -> crate::keys::Environment {
     if ws.st.is_live() { crate::keys::Environment::Live } else { crate::keys::Environment::Test }
-}
-
-fn is_legacy(app: &App, headers: &HeaderMap) -> bool {
-    app.ingest_token.as_deref().is_some_and(|t| check_ingest_token(t, headers).is_ok())
 }
 
 impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
@@ -295,7 +344,8 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
         let wrap = |ws, via| Access { ws, via, _scope: std::marker::PhantomData };
         // the legacy token is checked first, so a self-hoster whose token happens to start
         // with pl_ keeps working
-        if is_legacy(app, &parts.headers) {
+        let cred = credential(app, &parts.headers);
+        if let Cred::Legacy = cred {
             if named_ws(&parts.headers).is_some_and(|n| n != DEFAULT_WS) {
                 return Err(refusal(StatusCode::NOT_FOUND, "not_found", "No such workspace"));
             }
@@ -304,7 +354,7 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
             })?;
             return Ok(wrap(ws, Via::Legacy));
         }
-        if let Some(key) = bearer(&parts.headers).filter(|b| crate::keys::looks_like_key(b)) {
+        if let Cred::Key(key) = cred {
             let ws = key_access(app, &parts.headers, key, S::SCOPE).await?;
             return Ok(wrap(ws, Via::Key));
         }
@@ -316,32 +366,45 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
 /// a request with a pricelab api key: refused unless the key is known, live, for this
 /// workspace, in its environment and carries the scope. logs show the 12-character prefix only
 async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::keys::Scope) -> Result<Arc<Ws>, Response> {
-    use crate::keys::{Refusal, identify, permit, shown_prefix};
+    use crate::keys::{Refusal, bound, identify, permit, shown_prefix};
     let prefix = shown_prefix(key);
+    if !app.keys.enabled() {
+        tracing::info!(target: "pricelab::keys", key = %prefix, "api key refused: keys are off");
+        return Err(keys_off());
+    }
     let refuse = |r: Refusal| {
         tracing::info!(target: "pricelab::keys", key = %prefix, code = r.code(), "api key refused");
         refusal(StatusCode::from_u16(r.status()).unwrap_or(StatusCode::FORBIDDEN), r.code(), r.message())
     };
-    let found = if crate::keys::parse_key(key).is_some() {
+    let lookup = || -> Result<Option<crate::keys::KeyRecord>, Response> {
+        if crate::keys::parse_key(key).is_none() {
+            return Ok(None);
+        }
         app.keys.find(key).map_err(|e| {
             tracing::error!(target: "pricelab::keys", key = %prefix, "api key lookup failed: {e:#}");
             refusal(StatusCode::INTERNAL_SERVER_ERROR, "error", "Could not check the api key")
-        })?
-    } else {
-        None
+        })
     };
     let named = named_ws(headers);
-    let rec = identify(found.as_ref(), named.as_deref()).map_err(refuse)?;
-    let id = rec.workspace.as_str();
-    let ws = match app.get(id) {
+    let found = lookup()?;
+    let id = identify(found.as_ref(), named.as_deref()).map_err(refuse)?.workspace.clone();
+    let ws = match app.get(id.as_str()) {
         Some(ws) => Some(ws),
-        None if id != DEFAULT_WS => restore_session(app, id).await,
+        None if id.as_str() != DEFAULT_WS => restore_session(app, id.as_str()).await,
         None => None,
     };
     let Some(ws) = ws else {
         tracing::info!(target: "pricelab::keys", key = %prefix, "api key refused: its workspace is gone");
         return Err(refusal(StatusCode::UNAUTHORIZED, "invalid_key", "This key's workspace is gone. Create a new key"));
     };
+    // read the key again now the workspace is loaded: a revoke (or a close) that landed while
+    // the workspace was being restored must win over the record read before it
+    let again = lookup()?;
+    let rec = identify(again.as_ref(), named.as_deref()).map_err(refuse)?;
+    if rec.workspace != id {
+        return Err(refuse(Refusal::UnknownKey));
+    }
+    bound(rec, ws_account(&ws), app.ingest_token.is_some()).map_err(refuse)?;
     permit(rec, scope, ws_env(&ws)).map_err(refuse)?;
     let now = chrono::Utc::now().timestamp();
     ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
@@ -454,6 +517,7 @@ fn account_view(app: &App, ws: &Ws) -> Value {
 }
 
 async fn state(State(app): State<App>, headers: HeaderMap) -> R<Value> {
+    no_api_key(&app, &headers)?;
     // a cookie the server no longer knows means the session ended: never show the server's own account instead
     let ws = match cookie_ws(&headers) {
         Some(id) => app.get(&id),
@@ -515,6 +579,7 @@ fn nonempty(v: &Option<String>) -> Option<String> {
 }
 
 async fn connect(State(app): State<App>, headers: HeaderMap, Json(req): Json<ConnectReq>) -> Result<Response, ApiError> {
+    no_api_key(&app, &headers)?;
     let key = req.stripe_key.trim().to_string();
     if key.starts_with("sk_live") || key.starts_with("rk_live") {
         return Err(bad(StatusCode::BAD_REQUEST, "That is a live key. pricelab only takes sandbox or test keys (sk_test_ or rk_test_)"));
@@ -580,22 +645,38 @@ pub fn drop_idle(app: &App) {
         .map(|w| w.id.clone())
         .collect();
     for id in idle {
-        drop_ws(app, &id);
+        evict_idle(app, &id);
     }
 }
 
+/// an idle workspace leaves memory. one signed in with Stripe comes back from its session (a
+/// browser or an api key brings it back), so its database and keys stay; a pasted-key workspace
+/// cannot come back, so it is closed for good
+fn evict_idle(app: &App, id: &str) {
+    if id == DEFAULT_WS {
+        return;
+    }
+    let restorable = app.get(id).is_some_and(|ws| ws.link.is_some());
+    if restorable {
+        app.workspaces.write().unwrap().remove(id);
+    } else {
+        drop_ws(app, id);
+    }
+}
+
+/// close a workspace for good (disconnect, or this browser connected another one): its api
+/// keys, its sign-in session record (so nothing can restore it) and its database go
 fn drop_ws(app: &App, id: &str) {
     if id == DEFAULT_WS {
         return;
     }
     let removed = app.workspaces.write().unwrap().remove(id);
-    if let Some(ws) = removed {
-        // a pasted-key workspace is gone for good, so its api keys go too. a workspace signed in
-        // with Stripe comes back from its session, and its keys keep working
-        if ws.link.is_none() {
-            if let Err(e) = app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id)) {
-                tracing::warn!("could not remove the api keys of a closed workspace: {e:#}");
-            }
+    if removed.is_some() {
+        if let Err(e) = app.keys.forget_workspace(&crate::keys::WorkspaceId::new(id)) {
+            tracing::warn!("could not remove the api keys of a closed workspace: {e:#}");
+        }
+        if let Err(e) = app.accounts.del(&oauth::session_key(id)) {
+            tracing::warn!("could not remove the session of a closed workspace: {e:#}");
         }
         let base = format!("{}/ws/{id}.db", data_dir(&app.base));
         for suffix in ["", "-wal", "-shm"] {
@@ -605,6 +686,9 @@ fn drop_ws(app: &App, id: &str) {
 }
 
 async fn disconnect(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Err(e) = no_api_key(&app, &headers) {
+        return e.into_response();
+    }
     if let Some(id) = cookie_ws(&headers) {
         drop_ws(&app, &id);
     }
@@ -1724,11 +1808,12 @@ async fn finance_disconnect(State(app): State<App>, W(ws): W) -> R<Value> {
 
 // ---------- continue with stripe ----------
 
-async fn auth_status(State(app): State<App>, headers: HeaderMap) -> Json<Value> {
+async fn auth_status(State(app): State<App>, headers: HeaderMap) -> R<Value> {
+    no_api_key(&app, &headers)?;
     let ws = cookie_ws(&headers).and_then(|id| app.get(&id));
     let link = ws.as_ref().and_then(|w| w.link.clone());
     let acct: Option<oauth::Account> = link.as_ref().and_then(|(a, _)| app.accounts.get(&oauth::key(a)).ok().flatten());
-    Json(json!({
+    Ok(Json(json!({
         "stripe_sign_in": app.oauth.ready(app.vault.is_some()),
         "switch_app": app.oauth.switch_url.is_some(),
         "signed_in": acct.as_ref().map(|a| json!({"account": a.account, "email": a.email, "name": a.name, "livemode": a.livemode, "app": a.app})),
@@ -1737,7 +1822,7 @@ async fn auth_status(State(app): State<App>, headers: HeaderMap) -> Json<Value> 
             Ok(l) => json!({"ok": true, "licensee": l.licensee, "expires_at": l.expires_at}),
             Err(e) => json!({"ok": false, "error": e.to_string()}),
         }),
-    }))
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1807,6 +1892,9 @@ async fn stripe_callback(State(app): State<App>, headers: HeaderMap, Query(q): Q
     if let Some(e) = q.error {
         return fail(&format!("Stripe sign-in was cancelled ({e})"));
     }
+    if let Err(e) = no_api_key(&app, &headers) {
+        return e.into_response();
+    }
     let (Some(code), Some(state)) = (q.code, q.state) else { return fail("Stripe sent no sign-in code") };
     if state_cookie(&headers).as_deref() != Some(state.as_str()) {
         return fail("This sign-in link expired or was opened in another browser. Start again");
@@ -1852,6 +1940,29 @@ fn oauth_cfg(app: &App, access: String, kind: oauth::AppKind, live: Option<(Stri
     cfg
 }
 
+/// the workspace a Stripe sign-in reuses, if any: the account's last one, else this browser's
+/// current one if it is the same account. a workspace is one Stripe account in one mode, so a
+/// sign-in in the other mode reuses neither and gets its own workspace and database
+fn signed_in_ws(app: &App, previous: Option<&oauth::Account>, account: &str, livemode: bool, current: Option<String>) -> Option<String> {
+    previous
+        .filter(|a| a.livemode == livemode)
+        .map(|a| a.ws.clone())
+        .or(current.filter(|c| app.get(c).is_some_and(|w| w.st.is_live() == livemode && w.link.as_ref().is_some_and(|l| l.0 == account))))
+}
+
+/// the Stripe account whose session may rebuild this workspace: its session record, and only
+/// while that account's sign-in still points at this workspace (a sign-in in the other mode
+/// moves it to that mode's workspace)
+fn restorable_account(app: &App, id: &str) -> Option<String> {
+    let acct: String = app.accounts.get(&oauth::session_key(id)).ok()??;
+    let current: oauth::Account = app.accounts.get(&oauth::key(&acct)).ok()??;
+    if current.ws != id {
+        tracing::info!("session restore skipped: the account now signs in to another workspace");
+        return None;
+    }
+    Some(acct)
+}
+
 /// a signed-in account becomes a workspace. signing in again, or granting the switch app,
 /// keeps the same workspace so its checks and replays stay
 async fn connect_oauth(
@@ -1863,7 +1974,8 @@ async fn connect_oauth(
     current: Option<String>,
 ) -> anyhow::Result<(String, bool)> {
     let previous: Option<oauth::Account> = app.accounts.get(&oauth::key(&tok.stripe_user_id))?;
-    let id = previous.as_ref().map(|a| a.ws.clone()).or(current.filter(|c| app.get(c).is_some_and(|w| w.link.as_ref().is_some_and(|l| l.0 == tok.stripe_user_id)))).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let id = signed_in_ws(app, previous.as_ref(), &tok.stripe_user_id, tok.livemode, current)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let live = licence.map(|l| (tok.stripe_user_id.clone(), l));
     let cfg = oauth_cfg(app, tok.access_token.clone(), kind, live);
     let path = format!("{}/ws/{id}.db", data_dir(&app.base));
@@ -1892,7 +2004,7 @@ async fn connect_oauth(
 /// after a restart a signed-in browser gets its workspace back from the sealed refresh token
 async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
     let vault = app.vault.clone()?;
-    let acct: String = app.accounts.get(&oauth::session_key(id)).ok()??;
+    let acct = restorable_account(app, id)?;
     let (a, access) = oauth::refresh(&app.accounts, &vault, &app.oauth, &acct).await.map_err(|e| tracing::warn!("session restore failed: {e:#}")).ok()?;
     let live = if a.livemode { Some((a.account.clone(), crate::licence::allow_live(&a.account).ok()?)) } else { None };
     let cfg = oauth_cfg(app, access, a.app, live);
@@ -1987,10 +2099,7 @@ fn audr_ingest_allowed(demo: bool, token: Option<&str>, headers: &HeaderMap) -> 
 }
 
 fn check_ingest_token(token: &str, headers: &HeaderMap) -> Result<(), ApiError> {
-    let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let want = format!("Bearer {token}");
-    let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
-    if !same {
+    if !bearer(headers).is_some_and(|got| same_secret(token, got)) {
         return Err(bad(StatusCode::UNAUTHORIZED, "Bad ingest token"));
     }
     Ok(())
@@ -2168,11 +2277,14 @@ async fn ontology_approve(State(app): State<App>, W(ws): W, Json(body): Json<App
 /// who may manage a workspace's keys: whoever holds its session (the browser cookie), and for the
 /// server's own workspace the holder of the ingest token when one is set, so a key never opens
 /// more than that token did. an api key cannot manage keys
+/// with no ingest token the server's own workspace is open to every write, keys included (the
+/// self-host rule); a key made in that state is marked and stops working once a token is set
 fn key_admin(app: &App, ws: &Ws, headers: &HeaderMap) -> Result<(), Response> {
-    if bearer(headers).is_some_and(crate::keys::looks_like_key) && !is_legacy(app, headers) {
+    let cred = credential(app, headers);
+    if let Cred::Key(_) = cred {
         return Err(refusal(StatusCode::FORBIDDEN, "forbidden", "An api key cannot manage api keys"));
     }
-    if ws.id == DEFAULT_WS && app.ingest_token.is_some() && !is_legacy(app, headers) {
+    if ws.id == DEFAULT_WS && app.ingest_token.is_some() && !matches!(cred, Cred::Legacy) {
         return Err(refusal(StatusCode::UNAUTHORIZED, "error", "Managing this workspace's keys needs the ingest token (PRICELAB_INGEST_TOKEN) as a bearer"));
     }
     Ok(())
@@ -2206,7 +2318,7 @@ async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
     key_admin(&app, &ws, &headers)?;
     write_allowed(is_demo(&app, &ws), "create api keys").map_err(IntoResponse::into_response)?;
     if !app.keys.enabled() {
-        return Err(refusal(StatusCode::SERVICE_UNAVAILABLE, "keys_off", "Api keys are off on this server. Set PRICELAB_KEY_PEPPER (32 or more random characters) and restart"));
+        return Err(keys_off());
     }
     let scopes: Vec<Scope> = match &req.scopes {
         None => Scope::HARNESS_DEFAULT.to_vec(),
@@ -2230,9 +2342,10 @@ async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
     if name.chars().count() > 60 {
         return Err(refusal(StatusCode::BAD_REQUEST, "error", "Name a key in 60 characters or fewer"));
     }
+    let open = ws.id == DEFAULT_WS && app.ingest_token.is_none();
     let (key, rec) = app
         .keys
-        .create(&crate::keys::WorkspaceId::new(&ws.id), env, &scopes, name, chrono::Utc::now().timestamp())
+        .create(&crate::keys::WorkspaceId::new(&ws.id), env, ws_account(&ws), open, &scopes, name, chrono::Utc::now().timestamp())
         .map_err(|e| refusal(StatusCode::CONFLICT, "error", format!("{e:#}")))?;
     tracing::info!(target: "pricelab::keys", key = %rec.prefix, workspace = %ws.id, "api key created");
     let mut view = key_view(&rec);
