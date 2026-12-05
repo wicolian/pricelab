@@ -10,10 +10,18 @@ RUN pnpm build
 # server: one rust binary that serves the api and the web build
 FROM rust:1.100-slim-trixie AS server
 WORKDIR /server
+# dependencies first, with empty crates, so a code change does not rebuild them
 COPY server/Cargo.toml server/Cargo.lock ./
-RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src
-COPY server/src ./src
-RUN touch src/main.rs && cargo build --release --locked
+COPY server/core/Cargo.toml core/
+COPY server/connect/Cargo.toml connect/
+COPY server/app/Cargo.toml app/
+RUN mkdir -p core/src connect/src app/src && touch core/src/lib.rs connect/src/lib.rs \
+  && echo 'fn main() {}' > app/src/main.rs && cargo build --release --locked \
+  && rm -rf core/src connect/src app/src
+COPY server/core/src core/src
+COPY server/connect/src connect/src
+COPY server/app/src app/src
+RUN touch core/src/lib.rs connect/src/lib.rs app/src/main.rs && cargo build --release --locked
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \

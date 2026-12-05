@@ -1,0 +1,33 @@
+//! pricelab-core: the math behind pricelab, with no io. no network, no
+//! database, no async runtime, no clock reads: plain serde types in, plain
+//! results out, so it runs the same in a server, a cli, a test or a notebook.
+//!
+//! the flow, in the order pricelab runs it:
+//!
+//! 1. a [`snapshot::Snapshot`] of a billing account (from any [`connector::BillingSource`])
+//! 2. ai cost put on each customer month: [`cost::attach`] (rows from any [`connector::CostStore`],
+//!    lines from any [`connector::CostSource`] matched to customers by [`sources::mapping::attribute`],
+//!    or [`audr`] records)
+//! 3. who costs more than they pay: [`margin::analyse`]
+//! 4. three pricing models drafted from it: [`pricing::draft`], explained by [`explain`]
+//! 5. the replayed bills summed per model: [`replay`]
+//! 6. the rules a switch can not break: [`guard`]; the pre-call check: [`harness`]
+//! 7. the words all of it agrees on: [`ontology`]
+
+pub mod audr;
+pub mod connector;
+pub mod context;
+pub mod cost;
+pub mod explain;
+pub mod finance;
+pub mod guard;
+pub mod harness;
+pub mod html;
+pub mod local;
+pub mod margin;
+pub mod ontology;
+pub mod pricing;
+pub mod replay;
+pub mod rng;
+pub mod snapshot;
+pub mod sources;

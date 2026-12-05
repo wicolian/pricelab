@@ -1175,6 +1175,8 @@ dependencies = [
  "futures",
  "hex",
  "hmac",
+ "pricelab-connect",
+ "pricelab-core",
  "reqwest",
  "rpassword",
  "rusqlite",
@@ -1186,6 +1188,36 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "pricelab-connect"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "chrono",
+ "ed25519-dalek",
+ "futures",
+ "pricelab-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "pricelab-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
