@@ -440,6 +440,8 @@ pub fn agent_runs_as_audr(customer: &str, runs: f64, slot_ts: i64, tag: &str, r:
                 billing_source: if model.starts_with("claude") { "anthropic".into() } else { "openai".into() },
                 input_tokens: tokens * 7 / 10,
                 output_tokens: tokens * 3 / 10,
+                // the same answer the store gives a record kept before layer 0 added this field
+                token_counts_reported: tokens * 7 / 10 > 0 || tokens * 3 / 10 > 0,
                 cost_micros: Some((cost * 1_000_000.0).round() as i64),
                 ts: slot_ts + i64::try_from(k).unwrap_or(0) % 3_600,
             });
