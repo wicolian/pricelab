@@ -141,19 +141,30 @@ jobs:
         env:
           PRICELAB_DOCS_SANDBOX_KEY: ${{ secrets.PRICELAB_DOCS_SANDBOX_KEY }}
         run: bash docs/site/scripts/ci-samples.sh sandbox-gate
-      # this job later reads the sandbox key, so its third-party actions are pinned to a commit
+      # this job later reads the sandbox key, so its third-party actions are pinned to a commit.
+      # the toolchain, cache and build only serve the sandbox samples, so they do not block either: a cache or
+      # crates.io hiccup is not a reason to fail a pull request, and a real compile error fails the server job.
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         if: steps.sandbox.outputs.run == 'true'
+        continue-on-error: true
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.sandbox.outputs.run == 'true'
+        continue-on-error: true
         with:
           workspaces: server
-      - name: build the server for the sandbox samples
+      - name: build the server for the sandbox samples (does not block)
+        id: sandbox-build
         if: steps.sandbox.outputs.run == 'true'
+        continue-on-error: true
         working-directory: server
         run: cargo build --locked -p pricelab
+      - name: the sandbox samples did not run (the server did not build)
+        if: steps.sandbox.outputs.run == 'true' && steps.sandbox-build.outcome != 'success'
+        run: |
+          echo "::warning title=docs sandbox samples not run (not blocking)::The server did not build in this job, so the sandbox samples did not run. The log of the build step says why."
+          printf 'docs: the sandbox samples did **not** run: the server did not build in this job (not blocking).\n\n' >>"$GITHUB_STEP_SUMMARY"
       - name: run the sandbox samples (does not block)
-        if: steps.sandbox.outputs.run == 'true'
+        if: steps.sandbox.outputs.run == 'true' && steps.sandbox-build.outcome == 'success'
         continue-on-error: true
         env:
           PRICELAB_DOCS_SANDBOX_KEY: ${{ secrets.PRICELAB_DOCS_SANDBOX_KEY }}

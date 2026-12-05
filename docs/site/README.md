@@ -41,6 +41,7 @@ refused and left as it is, so a wrong path cannot wipe the landing build. the ho
 | offline samples | yes |
 | live demo samples, retried once | no: a failure is a warning on the run and in the job summary |
 | sandbox samples (the `run=local` ones, through `scripts/local-stack.sh`) | no: same warning. they run only when the secret below is set |
+| the rust toolchain, cache and server build for the sandbox samples | no: a failure is a warning, and the sandbox samples do not run. a real compile error fails the `server` job |
 
 `scripts/ci-samples.sh` holds the two steps that do not block.
 
