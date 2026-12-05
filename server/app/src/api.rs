@@ -2698,7 +2698,16 @@ struct NewKey {
     environment: Option<String>,
 }
 
-async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(req): Json<NewKey>) -> Result<Json<Value>, Response> {
+/// every scope word, for error messages: "a, b and c"
+fn scope_words() -> String {
+    let words: Vec<&str> = crate::keys::Scope::ALL.iter().map(|s| s.as_str()).collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => words.join(""),
+    }
+}
+
+async fn keys_create(State(app): State<App>, W(ws): W, caller: Option<axum::Extension<gate::Caller>>, headers: HeaderMap, Json(req): Json<NewKey>) -> Result<Json<Value>, Response> {
     use crate::keys::{Environment, Scope};
     key_admin(&app, &ws, &headers)?;
     write_allowed(is_demo(&app, &ws), "create api keys").map_err(IntoResponse::into_response)?;
@@ -2711,10 +2720,15 @@ async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
             let parsed: Option<Vec<Scope>> = words.iter().map(|w| Scope::parse(w.trim())).collect();
             match parsed {
                 Some(v) if !v.is_empty() => v,
-                _ => return Err(refusal(StatusCode::BAD_REQUEST, "error", "Scopes are ingest:write, policy:read, ontology:read and read. Pick at least one")),
+                _ => return Err(refusal(StatusCode::BAD_REQUEST, "error", format!("Scopes are {}. Pick at least one", scope_words()))),
             }
         }
     };
+    // a key that confirms price switches moves money: only an owner or admin makes one
+    let approver = caller.as_ref().and_then(|c| c.role).is_some_and(|r| matches!(r, crate::platform::roles::Role::Owner | crate::platform::roles::Role::Admin));
+    if scopes.contains(&Scope::SwitchApprove) && !approver {
+        return Err(refusal(StatusCode::FORBIDDEN, "forbidden_role", "Only an owner or admin can make a key with switch:approve"));
+    }
     let env = ws_env(&ws);
     if let Some(asked) = req.environment.as_deref() {
         match Environment::parse(asked) {
