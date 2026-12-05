@@ -302,8 +302,22 @@ pub async fn catalog(st: &Stripe) -> Result<(String, String)> {
     Ok((meter, price))
 }
 
+/// where a workspace handle is mapped back to its id, so a webhook finds a workspace that is not in memory
+pub fn handle_key(handle: &str) -> String {
+    format!("handle:{handle}")
+}
+
+fn remember_handle(db: &Db, ws: &str) -> Result<()> {
+    let k = handle_key(&crate::platform::handle(ws));
+    if db.get::<String>(&k)?.is_none() {
+        db.put(&k, &ws.to_string())?;
+    }
+    Ok(())
+}
+
 pub async fn ensure(st: &Stripe, db: &Db, ws: &str, label: &str) -> Result<State> {
     let st = &st.why("pricelab billing: your billing customer");
+    remember_handle(db, ws)?;
     if let Some(s) = db.get::<State>(&key(ws))? {
         if !s.customer.is_empty() && !s.price.is_empty() {
             return Ok(s);
@@ -314,7 +328,7 @@ pub async fn ensure(st: &Stripe, db: &Db, ws: &str, label: &str) -> Result<State
         .set("name", format!("pricelab workspace: {label}"))
         .set("description", "the account pricelab bills for its outcome fee")
         .set("metadata[pricelab_role]", "workspace")
-        .set("metadata[pricelab_workspace]", ws);
+        .set("metadata[pricelab_workspace]", crate::platform::handle(ws));
     // in a sandbox the billing customer runs on its own test clock, so a month can be closed on demand
     let mut test_clock = None;
     if st.key_mode() == "test" {
@@ -340,6 +354,7 @@ pub fn state(db: &Db, ws: &str) -> Result<Option<State>> {
 /// checkout in subscription mode on the revenue-share price. the price is metered, so nothing is
 /// charged today: stripe bills the month at its end, at least the $9 floor
 pub async fn checkout(st: &Stripe, cfg: &Config, db: &Db, ws: &str) -> Result<String> {
+    remember_handle(db, ws)?;
     let st = &st.why("pricelab billing: checkout for the revenue share");
     let state: State = db.get(&key(ws))?.ok_or_else(|| anyhow!("Billing is not set up yet"))?;
     let base = cfg.public_url.trim_end_matches('/');
@@ -351,9 +366,9 @@ pub async fn checkout(st: &Stripe, cfg: &Config, db: &Db, ws: &str) -> Result<St
         .set("success_url", format!("{base}/bill?setup={{CHECKOUT_SESSION_ID}}"))
         .set("cancel_url", format!("{base}/bill"))
         .set("metadata[pricelab_role]", "share_checkout")
-        .set("metadata[pricelab_workspace]", ws)
+        .set("metadata[pricelab_workspace]", crate::platform::handle(ws))
         .set("subscription_data[metadata][pricelab_role]", "outcome")
-        .set("subscription_data[metadata][pricelab_workspace]", ws)
+        .set("subscription_data[metadata][pricelab_workspace]", crate::platform::handle(ws))
         .set("custom_text[submit][message]", "Nothing is charged today. Each month pricelab bills 1% of your Stripe revenue: at least $9, at most $499, plus $1 per crash test run.");
     // the per run crash test price rides on the same subscription; it bills only months with runs
     if let Ok((_, run_price)) = crate::crash::run_catalog(st).await {
@@ -527,8 +542,7 @@ pub async fn portal(st: &Stripe, cfg: &Config, db: &Db, ws: &str) -> Result<Stri
 }
 
 /// webhook: keep the subscription status current
-pub fn on_subscription(db: &Db, sub: &Value) -> Result<()> {
-    let Some(ws) = sub["metadata"]["pricelab_workspace"].as_str() else { return Ok(()) };
+pub fn on_subscription(db: &Db, ws: &str, sub: &Value) -> Result<()> {
     if let Some(mut state) = db.get::<State>(&key(ws))? {
         if state.subscription.as_deref() == sub["id"].as_str() {
             state.status = sub["status"].as_str().map(String::from);
@@ -611,9 +625,21 @@ pub async fn workspace_webhook(st: &Stripe, db: &Db, base: &str, ws: &str) -> Re
     if !base.starts_with("https://") {
         return Ok(());
     }
-    let url = format!("{}/api/stripe/webhook/{ws}", base.trim_end_matches('/'));
-    let have = db.get::<String>("share_webhook_secret")?.is_some();
-    let (_, secret) = webhook(&st.why("Listen for this sandbox's payments to pricelab"), &url, !have).await?;
+    let base = base.trim_end_matches('/');
+    // the url names the workspace by its handle: the id is a credential and must not sit in Stripe
+    let url = format!("{base}/api/stripe/webhook/{}", crate::platform::handle(ws));
+    let st = st.why("Listen for this sandbox's payments to pricelab");
+    // an endpoint made before handles names the id: remove it, and take a fresh secret for the new one
+    let old = format!("{base}/api/stripe/webhook/{ws}");
+    let mut replaced = false;
+    for ep in st.list_all("/v1/webhook_endpoints", &Form::new()).await? {
+        if s(&ep["url"]) == old {
+            st.delete(&format!("/v1/webhook_endpoints/{}", s(&ep["id"]))).await?;
+            replaced = true;
+        }
+    }
+    let have = db.get::<String>("share_webhook_secret")?.is_some() && !replaced;
+    let (_, secret) = webhook(&st, &url, !have).await?;
     if let Some(w) = secret {
         db.put("share_webhook_secret", &w)?;
     }

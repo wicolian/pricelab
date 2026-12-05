@@ -340,8 +340,8 @@ async fn serve(cfg: config::Config, db: db::Db, pg: Option<platform::pg::Pg>) ->
                     .unwrap_or(false);
                 if stale {
                     match api::do_sync(&weekly, &ws).await {
-                        Ok(a) => tracing::info!("weekly margin check for {}: {}", ws.id, a.alarm.headline),
-                        Err(e) => tracing::warn!("weekly margin check failed for {}: {e:#}", ws.id),
+                        Ok(a) => tracing::info!("weekly margin check for {}: {}", crate::platform::handle(&ws.id), a.alarm.headline),
+                        Err(e) => tracing::warn!("weekly margin check failed for {}: {e:#}", crate::platform::handle(&ws.id)),
                     }
                 }
                 api::weekly_alert(&weekly, &ws).await;

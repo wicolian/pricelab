@@ -82,8 +82,8 @@ async fn the_owner_session_writes_and_an_invited_viewer_reads_only() {
     // the viewer reads its own workspace's flags (no cookie needed) and cannot change them
     let (status, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), None, json!({})).await;
     assert_eq!(status, Http::OK);
-    // the member's own workspace, its id hidden: "this-workspace" is written only where the body held that id
-    assert_eq!(flags["workspace"], json!("this-workspace"));
+    // the member's own workspace, its id hidden: its handle is written only where the body held that id
+    assert_eq!(flags["workspace"], json!(crate::platform::handle(&fx.b.id)));
     assert_eq!(flags["flags"]["embed"], json!(true));
     let (status, body) = call(&fx, reqwest::Method::PUT, "/api/flags/embed", Some(&viewer), None, json!({"on": false})).await;
     assert_eq!((status, body["code"].clone()), (Http::FORBIDDEN, json!("forbidden_role")));
@@ -128,8 +128,8 @@ async fn a_member_or_a_session_never_reaches_another_workspace() {
     let (viewer, viewer_id) = invite(&fx, "viewer").await;
     // a member token with another workspace's cookie or header still lands in its own
     let (_, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), Some("pl_ws=00000000-0000-0000-0000-000000000000".into()), json!({})).await;
-    // its own workspace, id hidden: "this-workspace" is written only where the body held fx.b's id
-    assert_eq!(flags["workspace"], json!("this-workspace"));
+    // its own workspace, id hidden: its handle is written only where the body held fx.b's id
+    assert_eq!(flags["workspace"], json!(crate::platform::handle(&fx.b.id)));
     // the server's own workspace session cannot revoke the visitor's member
     let (status, _) = call(&fx, reqwest::Method::DELETE, &format!("/api/members/{viewer_id}"), None, None, json!({})).await;
     assert_eq!(status, Http::NOT_FOUND);
@@ -201,7 +201,7 @@ async fn on_postgres_the_owner_writes_a_viewer_cannot_and_members_stay_in_their_
     let (status, body) = call(&fx, reqwest::Method::PUT, "/api/flags/ledger_check", Some(&viewer), None, json!({"on": false})).await;
     assert_eq!((status, body["code"].clone()), (Http::FORBIDDEN, json!("forbidden_role")));
     let (_, flags) = call(&fx, reqwest::Method::GET, "/api/flags", Some(&viewer), Some("pl_ws=00000000-0000-0000-0000-000000000000".into()), json!({})).await;
-    assert_eq!((flags["workspace"].clone(), flags["flags"]["ledger_check"].clone()), (json!("this-workspace"), json!(true)));
+    assert_eq!((flags["workspace"].clone(), flags["flags"]["ledger_check"].clone()), (json!(crate::platform::handle(&fx.b.id)), json!(true)));
     let (_, own) = call(&fx, reqwest::Method::GET, "/api/flags", None, None, json!({})).await;
     assert_eq!(own["flags"]["ledger_check"], json!(false), "the server's own workspace is untouched");
     let rows = fx.app.gov.audit(&fx.b.id).await.unwrap();
@@ -267,4 +267,65 @@ async fn an_invited_member_never_sees_the_workspace_id() {
         }
     }
     assert!(checked > 20, "the GET routes were called");
+}
+
+/// a log line is read by whoever reads the server's logs, not only the workspace's owner: it
+/// names a workspace by handle. a whole run (key, member, export, delete, purge) logs no id
+#[tokio::test]
+async fn no_log_line_holds_a_workspace_id() {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let out = buf.clone();
+    let sub = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_writer(move || out.clone()).finish();
+    // current-thread runtime: the server's tasks log on this thread, under this subscriber
+    let _guard = tracing::subscriber::set_default(sub);
+
+    let fx = Fx::start(Opts::default()).await;
+    let id = fx.b.id.clone();
+    let key = super::key_tests::fixture::mint(&fx, Some(fx.cookie()), Some(&["ingest:write", "read"])).await;
+    let (status, _) = call(&fx, reqwest::Method::GET, "/api/analysis", Some(&key), None, json!({})).await;
+    assert_ne!(status, Http::UNAUTHORIZED);
+    let (admin, _) = invite(&fx, "admin").await;
+    let (status, _) = call(&fx, reqwest::Method::GET, "/api/workspace/export", Some(&admin), None, json!({})).await;
+    assert_eq!(status, Http::OK);
+    let (status, body) = call(&fx, reqwest::Method::POST, "/api/workspace/delete", None, Some(fx.cookie()), json!({})).await;
+    assert_eq!(status, Http::OK, "{body}");
+    let keys = fx.app.keys.list(&crate::keys::WorkspaceId::new(id.clone())).unwrap();
+    let (status, _) = call(&fx, reqwest::Method::DELETE, &format!("/api/keys/{}", keys[0].id), None, Some(fx.cookie()), json!({})).await;
+    assert_eq!(status, Http::OK);
+    super::workspace_routes::purge_workspace(&fx.app, &crate::platform::pg::TenantId::new(&id).unwrap()).await.unwrap();
+
+    let logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).to_string();
+    assert!(logs.contains(&crate::platform::handle(&id)), "the run logged the workspace by handle");
+    let hit = logs.lines().find(|l| l.contains(&id));
+    assert!(hit.is_none(), "a log line holds the workspace id: {}", hit.unwrap_or(""));
+}
+
+/// the visitor's own Stripe sandbox calls back at a url that names the workspace by handle; an
+/// endpoint made before handles names the id and still reaches it. a made-up handle reaches nothing
+#[tokio::test]
+async fn the_workspace_webhook_finds_its_workspace_by_handle_or_old_id() {
+    let fx = Fx::start(Opts::default()).await;
+    let h = crate::platform::handle(&fx.b.id);
+    assert!(h.starts_with("wsh_") && !h.contains(&fx.b.id));
+    assert_eq!(crate::platform::handle(&fx.b.id), h, "the same every time");
+    assert_eq!(crate::platform::handle(DEFAULT_WS), DEFAULT_WS);
+    let post = |r: &str| fx.req(reqwest::Method::POST, &format!("/api/stripe/webhook/{r}"), None).body("{}");
+    for r in [h.as_str(), fx.b.id.as_str()] {
+        let (status, body) = send(post(r)).await;
+        assert_eq!(status, Http::NOT_FOUND);
+        assert_eq!(body["error"], json!("No webhook for this workspace"), "{r} found its workspace");
+    }
+    let (status, body) = send(post("wsh_000000000000000000000000")).await;
+    assert_eq!((status, body["error"].clone()), (Http::NOT_FOUND, json!("No such workspace")));
 }

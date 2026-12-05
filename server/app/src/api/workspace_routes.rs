@@ -28,7 +28,7 @@ pub async fn export(State(app): State<App>, W(ws): W, caller: Option<Extension<g
             actor,
             action: "workspace.exported".into(),
             target_type: "workspace".into(),
-            target_id: ws.id.clone(),
+            target_id: crate::platform::handle(&ws.id),
             detail: counts.clone(),
         })
         .await?;
@@ -65,7 +65,7 @@ pub async fn delete_request(State(app): State<App>, W(ws): W, caller: Option<Ext
     let actor = super::roles::require(&app, &ws, &headers, caller.as_ref().map(|c| &c.0))?;
     not_the_servers_own(&ws)?;
     let d = app.gov.request_delete(&ws.id, app.gov.delete_grace_secs, actor).await?;
-    tracing::info!(target: "pricelab::delete", workspace = %ws.id, purge_after = d.purge_after, "workspace delete requested");
+    tracing::info!(target: "pricelab::delete", workspace = %crate::platform::handle(&ws.id), purge_after = d.purge_after, "workspace delete requested");
     Ok(Json(json!({"workspace": ws.id, "deletion": d})))
 }
 
@@ -97,7 +97,7 @@ pub async fn purge_workspace(app: &App, tenant: &TenantId) -> anyhow::Result<()>
     }
     app.gov.purge(id, Actor::system("purge")).await?;
     metrics::C.purged.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    tracing::info!(target: "pricelab::delete", workspace = %id, "workspace purged");
+    tracing::info!(target: "pricelab::delete", workspace = %crate::platform::handle(id), "workspace purged");
     Ok(())
 }
 
@@ -109,7 +109,7 @@ pub async fn purge_due(app: &App) -> anyhow::Result<usize> {
         match TenantId::new(&t) {
             Ok(tenant) => match purge_workspace(app, &tenant).await {
                 Ok(()) => n += 1,
-                Err(e) => tracing::error!(target: "pricelab::delete", workspace = %t, "purge failed: {e:#}"),
+                Err(e) => tracing::error!(target: "pricelab::delete", workspace = %crate::platform::handle(&t), "purge failed: {e:#}"),
             },
             Err(e) => tracing::error!(target: "pricelab::delete", "a delete request has no valid tenant id: {e:#}"),
         }

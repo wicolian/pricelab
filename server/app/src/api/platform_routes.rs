@@ -109,7 +109,7 @@ pub async fn members_add(
         return Err(bad(StatusCode::BAD_REQUEST, "Name a member in 60 characters or fewer"));
     }
     let (token, m) = app.gov.add_member(&ws.id, role, name, who).await?;
-    tracing::info!(target: "pricelab::roles", member = %m.id, workspace = %ws.id, role = role.as_str(), "member invited");
+    tracing::info!(target: "pricelab::roles", member = %m.id, workspace = %crate::platform::handle(&ws.id), role = role.as_str(), "member invited");
     let mut view = member_view(&m);
     view["token"] = json!(token);
     view["shown_once"] = json!(true);

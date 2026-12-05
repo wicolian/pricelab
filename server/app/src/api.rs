@@ -103,6 +103,13 @@ impl App {
     fn get(&self, id: &str) -> Option<Arc<Ws>> {
         self.workspaces.read().unwrap().get(id).cloned()
     }
+    /// a workspace named by its id (links and Stripe objects made before handles) or its handle
+    pub fn ws_by_ref(&self, r: &str) -> Option<Arc<Ws>> {
+        self.get(r).or_else(|| {
+            r.starts_with("wsh_").then(|| self.workspaces.read().unwrap().values().find(|w| crate::platform::handle(&w.id) == r).cloned()).flatten()
+        })
+    }
+
     fn billing_for(&self, ws: &Ws) -> (Stripe, Db) {
         match &self.billing {
             Some((st, db)) => (st.clone().owned_by(&ws.id), db.clone()),
@@ -419,6 +426,9 @@ impl<S: NeedScope + Send + Sync> FromRequestParts<App> for Access<S> {
         }
         if let Cred::Key(key) = cred {
             let ws = key_access(app, &parts.headers, key, S::SCOPE).await?;
+            if let Some(slot) = parts.extensions.get::<gate::KeyWs>() {
+                let _ = slot.0.set(ws.id.clone());
+            }
             return Ok(wrap(ws, Via::Key));
         }
         let W(ws) = W::from_request_parts(parts, app).await.map_err(IntoResponse::into_response)?;
@@ -479,7 +489,7 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
     let now = chrono::Utc::now().timestamp();
     ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
     app.keys.touch(rec, now);
-    tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %id, scope = scope.as_str(), "api key accepted");
+    tracing::debug!(target: "pricelab::keys", key = %prefix, workspace = %crate::platform::handle(id.as_str()), scope = scope.as_str(), "api key accepted");
     Ok(ws)
 }
 
@@ -1737,7 +1747,7 @@ async fn bill_setup(State(app): State<App>, W(ws): W) -> R<Value> {
     if app.billing.is_none() {
         // billed in the visitor's own sandbox: point its payment events at this server
         if let Err(e) = outcome::workspace_webhook(&st, &db, &app.base.public_url, &ws.id).await {
-            tracing::warn!("no webhook in {}'s sandbox: {e:#}", ws.id);
+            tracing::warn!("no webhook in {}'s sandbox: {e:#}", crate::platform::handle(&ws.id));
         }
     }
     let url = outcome::checkout(&st, &ws.cfg, &db, &ws.id).await?;
@@ -2670,7 +2680,7 @@ async fn keys_create(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
         .keys
         .create(&crate::keys::WorkspaceId::new(&ws.id), env, ws_account(&ws), open, &scopes, name, chrono::Utc::now().timestamp())
         .map_err(|e| refusal(StatusCode::CONFLICT, "error", format!("{e:#}")))?;
-    tracing::info!(target: "pricelab::keys", key = %rec.prefix, workspace = %ws.id, "api key created");
+    tracing::info!(target: "pricelab::keys", key = %rec.prefix, workspace = %crate::platform::handle(&ws.id), "api key created");
     let mut view = key_view(&rec);
     view["key"] = json!(key);
     view["shown_once"] = json!(true);
@@ -2687,7 +2697,7 @@ async fn keys_revoke(State(app): State<App>, W(ws): W, headers: HeaderMap, Path(
     if !done {
         return Err(refusal(StatusCode::NOT_FOUND, "not_found", "No such key"));
     }
-    tracing::info!(target: "pricelab::keys", key_id = %id, workspace = %ws.id, "api key revoked");
+    tracing::info!(target: "pricelab::keys", key_id = %id, workspace = %crate::platform::handle(&ws.id), "api key revoked");
     Ok(Json(json!({"ok": true, "id": id})))
 }
 
@@ -2949,8 +2959,10 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
 
 /// events from a visitor's own sandbox, signed with the secret of the endpoint made in that sandbox.
 /// they only ever touch that one workspace
-async fn workspace_webhook(State(app): State<App>, Path(ws_id): Path<String>, headers: HeaderMap, body: Bytes) -> Result<StatusCode, ApiError> {
-    let ws = app.get(&ws_id).ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such workspace"))?;
+async fn workspace_webhook(State(app): State<App>, Path(ws_ref): Path<String>, headers: HeaderMap, body: Bytes) -> Result<StatusCode, ApiError> {
+    // new endpoints carry the workspace handle, endpoints made before handles the id
+    let ws = app.ws_by_ref(&ws_ref).ok_or_else(|| bad(StatusCode::NOT_FOUND, "No such workspace"))?;
+    let ws_id = ws.id.clone();
     let (_, db) = app.billing_for(&ws);
     let secret = db.get::<String>("share_webhook_secret").ok().flatten().ok_or_else(|| bad(StatusCode::NOT_FOUND, "No webhook for this workspace"))?;
     let sig = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -2966,6 +2978,14 @@ async fn on_event(app: App, body: &[u8], only: Option<String>) -> Result<StatusC
     // pricelab bills in the server's account, or (on a public demo) in the workspace's own sandbox.
     // every handler reads the object back from stripe or matches it to stored ids, so an event
     // from another account changes nothing
+    // Stripe objects carry the workspace handle; objects made before handles carry the id
+    let resolve = |v: &str| -> Option<String> {
+        if let Some(ws) = app.ws_by_ref(v) {
+            return Some(ws.id.clone());
+        }
+        let mapped = app.billing.as_ref().and_then(|(_, db)| db.get::<String>(&outcome::handle_key(v)).ok().flatten());
+        mapped.or_else(|| (!v.starts_with("wsh_")).then(|| v.to_string()))
+    };
     let target = |ws_id: &str| match &app.billing {
         _ if only.as_deref().is_some_and(|o| o != ws_id) => None,
         Some((st, db)) => Some((st.clone(), db.clone())),
@@ -2993,18 +3013,18 @@ async fn on_event(app: App, body: &[u8], only: Option<String>) -> Result<StatusC
     }
     match ev["type"].as_str() {
         Some("checkout.session.completed") if matches!(obj["metadata"]["pricelab_role"].as_str(), Some("outcome_setup" | "share_checkout")) => {
-            if let (Some(id), Some(ws_id)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str()) {
-                if let Some((st, db)) = target(ws_id) {
-                    if let Err(e) = outcome::confirm(&st, &db, ws_id, id).await {
-                        tracing::warn!("webhook card setup for {ws_id} not confirmed: {e:#}");
+            if let (Some(id), Some(ws_id)) = (obj["id"].as_str(), obj["metadata"]["pricelab_workspace"].as_str().and_then(resolve)) {
+                if let Some((st, db)) = target(&ws_id) {
+                    if let Err(e) = outcome::confirm(&st, &db, &ws_id, id).await {
+                        tracing::warn!("webhook card setup for {} not confirmed: {e:#}", crate::platform::handle(&ws_id));
                     }
                 }
             }
         }
         Some(t) if t.starts_with("customer.subscription.") && obj["metadata"]["pricelab_role"].as_str() == Some("outcome") => {
-            if let Some(ws_id) = obj["metadata"]["pricelab_workspace"].as_str() {
-                if let Some((_, db)) = target(ws_id) {
-                    let _ = outcome::on_subscription(&db, obj);
+            if let Some(ws_id) = obj["metadata"]["pricelab_workspace"].as_str().and_then(resolve) {
+                if let Some((_, db)) = target(&ws_id) {
+                    let _ = outcome::on_subscription(&db, &ws_id, obj);
                 }
             }
         }
@@ -3014,11 +3034,11 @@ async fn on_event(app: App, body: &[u8], only: Option<String>) -> Result<StatusC
             let ws_id = obj["parent"]["subscription_details"]["metadata"]["pricelab_workspace"]
                 .as_str()
                 .or(obj["subscription_details"]["metadata"]["pricelab_workspace"].as_str())
-                .map(String::from);
+                .and_then(resolve);
             if let (Some(ws_id), Some(id)) = (ws_id, obj["id"].as_str()) {
                 if let Some((st, db)) = target(&ws_id) {
                     match outcome::on_invoice_paid(&st, &db, &ws_id, id).await {
-                        Ok(true) => tracing::info!("pricelab invoice {id} paid for {ws_id}"),
+                        Ok(true) => tracing::info!("pricelab invoice {id} paid for {}", crate::platform::handle(&ws_id)),
                         Ok(false) => {}
                         Err(e) => tracing::warn!("paid invoice {id} not recorded: {e:#}"),
                     }
@@ -3438,7 +3458,7 @@ pub async fn weekly_alert(app: &App, ws: &Ws) {
     let due = s.on && s.webhook_sealed.is_some() && chrono::Utc::now().timestamp() - s.last_sent_at.unwrap_or(s.saved_at) >= alert::EVERY;
     if due && !is_demo(app, ws) {
         if let Err(e) = send_alert(app, ws).await {
-            tracing::warn!("weekly alert for {} did not send: {}", ws.id, e.1);
+            tracing::warn!("weekly alert for {} did not send: {}", crate::platform::handle(&ws.id), e.1);
         }
     }
 }
