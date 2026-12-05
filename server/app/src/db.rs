@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -13,13 +13,7 @@ pub struct Db(Arc<Mutex<Connection>>);
 pub use pricelab_core::cost::{AudrStored, CostEvent, CostRow};
 use pricelab_core::cost::CostStore;
 
-/// The workspace selects one spend feed for each billing source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SpendFeed {
-    Collector,
-    Audr,
-}
+pub use pricelab_core::cost::SpendFeed;
 
 #[derive(Default)]
 pub struct SpendPolicy {
@@ -508,6 +502,10 @@ impl CostStore for Db {
 
     fn replace_source_costs(&self, provider: &str, from: i64, to: i64, events: &[CostEvent]) -> Result<usize> {
         Db::replace_source_costs(self, provider, from, to, events)
+    }
+
+    fn cost_sources(&self) -> Result<BTreeMap<String, SpendFeed>> {
+        Db::cost_sources(self)
     }
 }
 
