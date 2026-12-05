@@ -264,7 +264,7 @@ export class Pricelab {
     try {
       return await run.with(() => fn(run))
     } catch (e) {
-      run.fail((e as Error)?.name || 'error', (e as Error)?.message)
+      run.fail((e as Error)?.name || 'error')
       throw e
     }
   }
