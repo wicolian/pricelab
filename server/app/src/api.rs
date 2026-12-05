@@ -469,6 +469,13 @@ async fn key_access(app: &App, headers: &HeaderMap, key: &str, scope: crate::key
     }
     bound(rec, ws_account(&ws), app.ingest_token.is_some()).map_err(refuse)?;
     permit(rec, scope, ws_env(&ws)).map_err(refuse)?;
+    let class = if scope == crate::keys::Scope::IngestWrite { crate::platform::limits::Class::Ingest } else { crate::platform::limits::Class::Reads };
+    if let Err(wait) = app.gov.limits.take(&rec.id, class, std::time::Instant::now()) {
+        tracing::info!(target: "pricelab::keys", key = %prefix, wait, "api key rate limited");
+        let mut res = refusal(StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("Too many requests for this key. Try again in {wait} s"));
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        return Err(res);
+    }
     let now = chrono::Utc::now().timestamp();
     ws.last_seen.store(now, std::sync::atomic::Ordering::Relaxed);
     app.keys.touch(rec, now);

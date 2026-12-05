@@ -6,6 +6,7 @@
 
 pub mod audit;
 pub mod flags;
+pub mod limits;
 pub mod members;
 pub mod roles;
 pub mod sqlite;
@@ -26,6 +27,8 @@ enum Backend {
 #[derive(Clone)]
 pub struct Gov {
     backend: Backend,
+    /// per api key rate limits
+    pub limits: std::sync::Arc<limits::Limiter>,
 }
 
 fn now() -> i64 {
@@ -35,7 +38,13 @@ fn now() -> i64 {
 impl Gov {
     /// the default store: tables in the server-level SQLite file
     pub fn sqlite(db: crate::db::Db) -> Result<Self> {
-        Ok(Self { backend: Backend::Sqlite(sqlite::SqliteGov::open(db)?) })
+        Ok(Self { backend: Backend::Sqlite(sqlite::SqliteGov::open(db)?), limits: Default::default() })
+    }
+
+    /// the same store with other rate limits (the server passes LimitConfig::from_env())
+    pub fn with_limits(mut self, cfg: limits::LimitConfig) -> Self {
+        self.limits = std::sync::Arc::new(limits::Limiter::new(cfg));
+        self
     }
 
     /// every flag for a workspace (None: global values only), read now, never cached

@@ -74,7 +74,9 @@ fn member_view(m: &crate::platform::members::Member) -> Value {
 }
 
 /// GET /api/members: owner and admin
-pub async fn members_list(State(app): State<App>, W(ws): W) -> R<Value> {
+pub async fn members_list(State(app): State<App>, W(ws): W, caller: Option<Extension<gate::Caller>>, headers: HeaderMap) -> R<Value> {
+    // same rule as the api key list: on the server's own workspace with an ingest token, only its holder
+    super::roles::require(&app, &ws, &headers, caller.as_ref().map(|c| &c.0))?;
     let list = app.gov.members(&ws.id).await?;
     Ok(Json(json!({"members": list.iter().map(member_view).collect::<Vec<_>>()})))
 }
@@ -130,7 +132,8 @@ pub async fn members_revoke(
 }
 
 /// GET /api/audit: this workspace's audit log, newest first, and whether its hash chain holds
-pub async fn audit_get(State(app): State<App>, W(ws): W) -> R<Value> {
+pub async fn audit_get(State(app): State<App>, W(ws): W, caller: Option<Extension<gate::Caller>>, headers: HeaderMap) -> R<Value> {
+    super::roles::require(&app, &ws, &headers, caller.as_ref().map(|c| &c.0))?;
     let rows = app.gov.audit(&ws.id).await?;
     let check = crate::platform::audit::verify(&rows);
     let newest: Vec<_> = rows.iter().rev().take(500).collect();

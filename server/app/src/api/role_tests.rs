@@ -157,3 +157,27 @@ async fn a_successful_write_lands_in_the_audit_log_and_a_refused_one_does_not() 
     let (status, _) = call(&fx, reqwest::Method::GET, "/api/audit", Some(&viewer), None, json!({})).await;
     assert_eq!(status, Http::FORBIDDEN, "viewers do not read the audit log");
 }
+
+#[tokio::test]
+async fn a_key_over_its_rate_gets_429_with_retry_after_and_other_keys_carry_on() {
+    let mut fx = Fx::start(Opts::default()).await;
+    let cfg = crate::platform::limits::LimitConfig { ingest_per_sec: 1.0, ingest_burst: 1.0, reads_per_min: 2.0, reads_burst: 2.0 };
+    fx.app.gov = fx.app.gov.clone().with_limits(cfg);
+    // serve this app (with the small limits) on a new port
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fx.base = format!("http://{}", listener.local_addr().unwrap());
+    let served = fx.app.clone();
+    tokio::spawn(async move { axum::serve(listener, router(served)).await.unwrap() });
+
+    let a = super::key_tests::fixture::mint(&fx, Some(fx.cookie()), Some(&["policy:read"])).await;
+    let b = super::key_tests::fixture::mint(&fx, None, Some(&["policy:read"])).await;
+    for _ in 0..2 {
+        assert_eq!(fx.get("/api/harness/rule", Some(&a), None).await.0, Http::OK);
+    }
+    let r = fx.req(reqwest::Method::GET, "/api/harness/rule", Some(&a)).send().await.unwrap();
+    assert_eq!(r.status(), Http::TOO_MANY_REQUESTS);
+    let wait: u64 = r.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=60).contains(&wait), "{wait}");
+    assert_eq!(r.json::<Value>().await.unwrap()["code"], json!("rate_limited"));
+    assert_eq!(fx.get("/api/harness/rule", Some(&b), None).await.0, Http::OK, "another key is not slowed");
+}
