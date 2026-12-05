@@ -38,10 +38,12 @@ pub enum Flag {
     DigestDecision,
     /// HTTP 402 price quotes and paid requests for agents, test mode only
     AgentQuote,
+    /// Publish the findings from the money lever checks on HTTP and MCP.
+    MoneyLevers,
 }
 
 impl Flag {
-    pub const ALL: [Flag; 11] = [
+    pub const ALL: [Flag; 12] = [
         Flag::Embed,
         Flag::LedgerCheck,
         Flag::OntologyApprove,
@@ -53,6 +55,7 @@ impl Flag {
         Flag::Approvals,
         Flag::DigestDecision,
         Flag::AgentQuote,
+        Flag::MoneyLevers,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -68,6 +71,7 @@ impl Flag {
             Flag::Approvals => "approvals",
             Flag::DigestDecision => "digest_decision",
             Flag::AgentQuote => "agent_quote",
+            Flag::MoneyLevers => "money_levers",
         }
     }
 
@@ -85,7 +89,7 @@ impl Flag {
     /// endpoints and deliveries, api key makers). a server on postgres keeps them off and refuses
     /// to turn them on, so their data is never held in one server's memory by mistake
     pub fn needs_sqlite(self) -> bool {
-        matches!(self, Flag::WebhooksOut | Flag::Approvals | Flag::McpWrite)
+        matches!(self, Flag::WebhooksOut | Flag::Approvals | Flag::McpWrite | Flag::AgentQuote)
     }
 
     pub fn describe(self) -> &'static str {
@@ -101,6 +105,7 @@ impl Flag {
             Flag::Approvals => "A price switch through the api is proposed, then confirmed by an owner or admin",
             Flag::DigestDecision => "The weekly margin digest in Slack and email (test destinations only)",
             Flag::AgentQuote => "HTTP 402 price quotes for agents, test mode only",
+            Flag::MoneyLevers => "See money found and recovered across the five pricing checks",
         }
     }
 }

@@ -1214,3 +1214,5 @@ async fn on_postgres_the_sqlite_only_v1_stores_are_refused() {
     let (s, b) = send(sync()).await;
     assert_ne!(s, Http::NOT_IMPLEMENTED, "{b}");
 }
+
+mod engine_routes;

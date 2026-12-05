@@ -71,6 +71,8 @@ pub enum Code {
     ConfirmationExpired,
     /// what the proposal was built on (replay, drafts) changed after it was made: propose again
     StaleProposal,
+    MappedShapeNeedsPush,
+    QuoteExpired,
     /// four eyes: a second owner or admin must confirm what this caller proposed
     SecondApproverNeeded,
     /// the Stripe connection is read only and this needs write access
@@ -120,6 +122,8 @@ impl Code {
             Code::ConfirmationMismatch => "confirmation_mismatch",
             Code::ConfirmationExpired => "confirmation_expired",
             Code::StaleProposal => "stale_proposal",
+            Code::MappedShapeNeedsPush => "mapped_shape_needs_push",
+            Code::QuoteExpired => "quote_expired",
             Code::SecondApproverNeeded => "second_approver_needed",
             Code::NeedsWrite => "needs_write",
             Code::NeedsCard => "needs_card",
@@ -131,7 +135,7 @@ impl Code {
         }
     }
 
-    pub const ALL: [Code; 31] = [
+    pub const ALL: [Code; 33] = [
         Code::BadRequest,
         Code::InvalidCursor,
         Code::NotFound,
@@ -155,6 +159,8 @@ impl Code {
         Code::ConfirmationMismatch,
         Code::ConfirmationExpired,
         Code::StaleProposal,
+        Code::MappedShapeNeedsPush,
+        Code::QuoteExpired,
         Code::SecondApproverNeeded,
         Code::NeedsWrite,
         Code::NeedsCard,

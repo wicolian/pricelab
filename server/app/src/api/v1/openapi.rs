@@ -3,7 +3,7 @@
 //! the two differ; `PRICELAB_WRITE_OPENAPI=1 cargo test` (or `pricelab openapi > openapi/v1.json`)
 //! writes the file again.
 
-use super::{act, connect, decide, digest, error, see, webhooks};
+use super::{act, connect, decide, digest, engine, error, lever_routes, quotes, see, webhooks};
 use axum::{
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
@@ -18,11 +18,12 @@ use utoipa::{
     info(
         title = "pricelab api",
         version = "1.0.0",
-        description = "See which customers cost more in AI than they pay, decide on new prices with Stripe-priced replays, and act with a confirmation step. Errors are {\"error\": {\"code\", \"message\"}}. Writes take an Idempotency-Key. Lists take limit and cursor.",
+        description = "See margin and money levers, compare prices using the pricing engine or Stripe invoice previews, and switch with a confirmation step. Errors are {\"error\": {\"code\", \"message\"}}. Writes take an Idempotency-Key. Paginated lists take limit and cursor.",
         license(name = "pricelab License 1.0")
     ),
     paths(
-        see::margin, see::customers, see::customer, see::coverage, see::onboarding,
+        see::margin, see::customers, see::customer, see::coverage, see::onboarding, lever_routes::get,
+        engine::contracts, engine::calculate, engine::what_if, engine::contract_replay, quotes::quote, quotes::paid,
         decide::drafts, decide::make_drafts, decide::start_replay, decide::replay,
         act::list, act::propose, act::get, act::confirm,
         connect::sync, connect::ontology, connect::ontology_draft, connect::ontology_approve,
@@ -33,9 +34,9 @@ use utoipa::{
     components(schemas(error::ErrorBody, error::ErrorDetail, error::Code, super::Meta, super::CoverageShort)),
     modifiers(&Security),
     tags(
-        (name = "see", description = "Margin, customers losing money, coverage"),
-        (name = "decide", description = "Pricing drafts and Stripe-priced replays"),
-        (name = "act", description = "Propose a price switch, confirm it, read its receipts"),
+        (name = "see", description = "Margin, money levers and coverage"),
+        (name = "decide", description = "Pricing drafts, contract pricing, replays and sandbox quotes"),
+        (name = "act", description = "Confirmed price switches and simulated agent receipts"),
         (name = "connect", description = "Stripe, the pricing ontology, keys, unit costs, AI cost sources"),
         (name = "webhooks", description = "Signed events to your endpoints"),
         (name = "digest", description = "The weekly margin digest"),

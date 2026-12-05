@@ -1710,6 +1710,9 @@ async fn begin_switch(app: App, ws: Arc<Ws>, req: SwitchReq, approved: Option<(S
     };
     let model = p.models.iter().find(|m| m.id == req.model)
         .ok_or_else(|| bad(StatusCode::BAD_REQUEST, "Unknown pricing model"))?;
+    if model.priced_by() == pricelab_core::engine::PricedBy::Engine {
+        return Err(SwitchFailure::App(bad(StatusCode::CONFLICT, "This draft contains engine-priced shapes without switchable Stripe prices. No customers were moved")));
+    }
     let valid: Vec<String> =
         req.customers.iter().filter(|id| snap.customers.iter().any(|c| &c.id == *id)).cloned().collect();
     // a running price lock or custom deal from the finance notes keeps a customer where they are
@@ -3886,7 +3889,16 @@ async fn mcp_rpc(app: &App, ws: Arc<Ws>, key: Option<&crate::keys::KeyRecord>, b
                 demo,
                 business: if demo { ws.cfg.scope.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(|| "demo".into()) } else { ws.db.get::<Snapshot>("snapshot").ok().flatten().map(|s| s.account_name).unwrap_or_default() },
                 analysis: ws.db.get("analysis").ok().flatten(),
-                replay: ws.db.get("replay").ok().flatten(),
+                replay: {
+                    let replay: Option<Replay> = ws.db.get("replay").ok().flatten();
+                    if replay.as_ref().is_some_and(|r| r.results.iter().any(|m| m.engine_pricing_words().is_some()))
+                        && !app.gov.flag_on(crate::platform::flags::Flag::WhatIf, &ws.id).await
+                    {
+                        None
+                    } else {
+                        replay
+                    }
+                },
                 proposals: ws.db.get("proposals").ok().flatten(),
                 sources: ws.db.get("sources_report").ok().flatten(),
             };
