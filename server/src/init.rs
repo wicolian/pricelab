@@ -290,13 +290,13 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
         match sources::env_key(&names) {
             Some((name, key)) => {
                 t.status("ok", p.name(), &format!("{} from {name}", key_kind(&key)));
-                creds.push(Cred { provider: p, key, from: name, base_url });
+                creds.push(Cred { provider: p, key, from: name, one_time: false, base_url });
             }
             None => {
                 t.status("skip", p.name(), &format!("{} is not set", names[0]));
                 if t.interactive {
                     if let Some(key) = t.secret(&format!("{} key ({})", p.name(), p.key_hint())) {
-                        creds.push(Cred { provider: p, key, from: "pasted".into(), base_url });
+                        creds.push(Cred { provider: p, key, from: "pasted".into(), one_time: true, base_url });
                     }
                 }
             }
@@ -447,7 +447,7 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
         pricing: (!pricing.page_url.is_empty() || !pricing.competitors.is_empty()).then(|| pricing.clone()),
     };
     let json = serde_json::to_string_pretty(&file)?;
-    let pasted: Vec<&Cred> = creds.iter().filter(|c| c.from == "pasted").collect();
+    let pasted: Vec<&Cred> = creds.iter().filter(|c| c.one_time).collect();
     let report_cfg = Some(json.clone());
     if o.dry_run {
         t.note(&format!("Dry run: would write {} ({} sources, {} rules) and store {} cost events.", o.config.display(), file.sources.len(), file.mapping.rules.len(), att.events.len()));
@@ -455,6 +455,9 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
         if t.ask(&format!("Write {} and store {} days of AI cost?", o.config.display(), o.days), true) {
             std::fs::write(&o.config, json + "\n").with_context(|| format!("could not write {}", o.config.display()))?;
             t.status("ok", "Config", &format!("{} ({} sources, {} rules, no keys)", o.config.display(), file.sources.len(), file.mapping.rules.len()));
+            let mut policy = db.spend_policy()?;
+            policy.collectors = sources::configured_collectors(Some(&file));
+            sources::update_spend_policy(&db, &policy)?;
             let att2 = sources::apply(&db, &mut snap, &lines, &views, &file.mapping, from, to, true)?;
             t.status("ok", "Backfill", &format!("{} cost events from {} days. A re-run replaces them, it never adds twice.", att2.events.len(), o.days));
             if db.app_cost_count()? > 0 {
@@ -572,6 +575,16 @@ pub async fn run(cfg: Config, db: Db, o: Opts) -> Result<()> {
     let connected: Vec<&str> = report.providers.iter().filter(|v| v.state == "connected").map(|v| v.name.as_str()).collect();
     t.note(&format!("Sources: Stripe, {}{}", if report.metronome.state == "connected" { "Metronome, " } else { "" }, if connected.is_empty() { "no AI provider yet".to_string() } else { connected.join(", ") }));
     t.note(&format!("Coverage: {}", report.coverage.sentence()));
+    if !o.dry_run {
+        let cost_sources = db.cost_sources(&db.spend_policy()?)?;
+        for (source, feed) in cost_sources {
+            let detail = match feed {
+                crate::db::SpendFeed::Collector => "collector spend, including when coverage is partial. Switch to AUDR in workspace settings if needed.",
+                crate::db::SpendFeed::Audr => "AUDR spend.",
+            };
+            t.note(&format!("{source} uses {detail}"));
+        }
+    }
     if report.coverage.allocated_micros + report.coverage.name_micros > 0 {
         t.note("Estimated: shared cost split by usage, and matches made on a name. The app labels both.");
     }
@@ -593,7 +606,7 @@ fn merge_sources(existing: Option<&FileConfig>, creds: &[Cred]) -> Vec<SourceCfg
         if out.iter().any(|s| s.provider == c.provider) {
             continue;
         }
-        let key_env = if c.from == "pasted" { c.provider.key_envs().first().copied().unwrap_or("").to_string() } else { c.from.clone() };
+        let key_env = if c.one_time { c.provider.key_envs().first().copied().unwrap_or("").to_string() } else { c.from.clone() };
         out.push(SourceCfg { provider: c.provider, key_env, base_url: c.base_url.clone().filter(|u| !has_userinfo(u)) });
     }
     out
@@ -606,7 +619,7 @@ pub async fn poll_once(ws_id: &str, db: &Db, syncing: &tokio::sync::Mutex<()>, f
         .sources
         .iter()
         .filter_map(|s| {
-            sources::env_key(&[s.key_env.as_str()]).map(|(from, key)| Cred { provider: s.provider, key, from, base_url: s.base_url.clone() })
+            sources::env_key(&[s.key_env.as_str()]).map(|(from, key)| Cred { provider: s.provider, key, from, one_time: false, base_url: s.base_url.clone() })
         })
         .collect();
     if creds.is_empty() {

@@ -11,7 +11,7 @@ pub mod providers;
 use crate::{db::Db, margin, sync::Snapshot};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DAY: i64 = 86_400;
 pub const CONFIG_FILE: &str = "pricelab.config.json";
@@ -187,6 +187,9 @@ pub struct SourceView {
     /// the first day this source can report when that is later than the range asked for
     #[serde(skip)]
     pub covers_from: Option<i64>,
+    /// the provider was read with a key supplied for this run
+    #[serde(skip)]
+    pub one_time: bool,
 }
 
 // ---------- the config file: plain, reviewable, no secrets ----------
@@ -342,6 +345,24 @@ pub fn load_config(path: &std::path::Path) -> Result<Option<FileConfig>> {
     }
 }
 
+pub fn provider_cred_from_env(provider: Provider, file: Option<&FileConfig>) -> Option<providers::Cred> {
+    let cfg = file.and_then(|file| file.sources.iter().find(|source| source.provider == provider));
+    let names: Vec<&str> = match cfg {
+        Some(source) => vec![source.key_env.as_str()],
+        None => provider.key_envs().to_vec(),
+    };
+    let (from, key) = env_key(&names)?;
+    let base_url = cfg.and_then(|source| source.base_url.clone());
+    Some(providers::Cred { provider, key, from, one_time: false, base_url })
+}
+
+pub fn configured_collectors(file: Option<&FileConfig>) -> BTreeSet<String> {
+    Provider::ALL.into_iter()
+        .filter(|&provider| provider.unsupported().is_none() && provider_cred_from_env(provider, file).is_some())
+        .map(|provider| provider.id().into())
+        .collect()
+}
+
 pub fn env_key(names: &[&str]) -> Option<(String, String)> {
     names.iter().find_map(|n| {
         std::env::var(n).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(|v| (n.to_string(), v))
@@ -422,6 +443,8 @@ pub struct Report {
     pub stripe: SourceView,
     pub metronome: SourceView,
     pub providers: Vec<SourceView>,
+    #[serde(default)]
+    pub cost_sources: BTreeMap<String, crate::db::SpendFeed>,
     /// last 30 days
     pub coverage: Coverage,
     /// the whole collected range
@@ -442,6 +465,34 @@ pub struct Report {
     pub config: Option<String>,
     #[serde(default)]
     pub note: String,
+}
+
+impl Report {
+    pub fn with_cost_sources(mut self, picks: BTreeMap<String, crate::db::SpendFeed>) -> Self {
+        use crate::db::SpendFeed;
+        for provider in &mut self.providers {
+            let id = &provider.id;
+            let detail = match picks.get(id) {
+                Some(SpendFeed::Collector) => format!(
+                    "The {id} collector supplies all {id} spend for margin, even with partial coverage. To use AUDR spend for {id}, switch its cost source in workspace settings."
+                ),
+                Some(SpendFeed::Audr) => format!("AUDR supplies {id} spend for margin."),
+                None => continue,
+            };
+            if !provider.detail.is_empty() {
+                provider.detail.push(' ');
+            }
+            provider.detail.push_str(&detail);
+        }
+        if !picks.is_empty() {
+            if !self.note.is_empty() {
+                self.note.push(' ');
+            }
+            self.note.push_str("Coverage measures collector attribution. The cost sources show which feed supplies margin spend.");
+        }
+        self.cost_sources = picks;
+        self
+    }
 }
 
 /// read cost from every configured provider for [from, to)
@@ -481,6 +532,16 @@ pub async fn collect_all(
     (views, lines)
 }
 
+pub fn update_spend_policy(db: &Db, policy: &crate::db::SpendPolicy) -> Result<()> {
+    if let Some(mut snap) = db.get::<Snapshot>("snapshot")? {
+        crate::sync::attach_costs_with_policy(&mut snap.customers, &snap.windows, db, policy)?;
+        let analysis = margin::analyse_with_policy(&snap, db, policy)?;
+        db.put_spend_policy(policy, Some((&snap, &analysis)))
+    } else {
+        db.put_spend_policy(policy, None)
+    }
+}
+
 /// cost lines to cost events, then the margin analysis again from the saved
 /// snapshot (local only: no stripe call). returns the attribution result.
 pub fn apply(
@@ -501,15 +562,24 @@ pub fn apply(
             by_provider.entry(p).or_default().push(e.clone());
         }
         let touched: std::collections::BTreeSet<Provider> = lines.iter().map(|l| l.provider).collect();
+        let mut policy = db.spend_policy()?;
+        let mut policy_changed = false;
         for p in touched {
             // replace only the days this source reported on, so a re-run never drops older rows it can not see
-            let start = views.iter().find(|v| v.id == p.id()).and_then(|v| v.covers_from).unwrap_or(from);
+            let view = views.iter().find(|v| v.id == p.id());
+            let start = view.and_then(|v| v.covers_from).unwrap_or(from);
             db.replace_source_costs(p.id(), start, to, by_provider.get(&p).map(|v| v.as_slice()).unwrap_or(&[]))?;
+            if view.is_some_and(|v| v.one_time && v.state == "connected") {
+                policy_changed |= policy.record_import(p.id(), start, to);
+            }
         }
-        crate::sync::attach_costs(&mut snap.customers, &snap.windows, db)?;
-        db.put("snapshot", &*snap)?;
-        let a = margin::analyse(snap, db)?;
-        db.put("analysis", &a)?;
+        crate::sync::attach_costs_with_policy(&mut snap.customers, &snap.windows, db, &policy)?;
+        let analysis = margin::analyse_with_policy(snap, db, &policy)?;
+        if policy_changed {
+            db.put_spend_policy(&policy, Some((snap, &analysis)))?;
+        } else {
+            db.put_margin(snap, &analysis)?;
+        }
     }
     Ok(att)
 }
@@ -584,6 +654,7 @@ pub fn make_report(
         stripe,
         metronome,
         providers,
+        cost_sources: BTreeMap::new(),
         coverage: att.coverage.clone(),
         coverage_all: att.coverage_all.clone(),
         by_how: att.by_how.clone(),

@@ -83,6 +83,8 @@ pub struct Analysis {
     pub as_of: i64,
     pub windows: Vec<crate::sync::Window>,
     pub totals: Totals,
+    #[serde(default)]
+    pub cost_sources: BTreeMap<String, crate::db::SpendFeed>,
     pub customers: Vec<CustomerMargin>,
     pub by_feature: Vec<FeatureLeak>,
     pub by_plan: Vec<PlanLeak>,
@@ -101,8 +103,12 @@ pub fn pct(num: i64, den: i64) -> f64 {
 }
 
 pub fn analyse(snap: &Snapshot, db: &Db) -> Result<Analysis> {
+    analyse_with_policy(snap, db, &db.spend_policy()?)
+}
+
+pub fn analyse_with_policy(snap: &Snapshot, db: &Db, policy: &crate::db::SpendPolicy) -> Result<Analysis> {
     let week_start = snap.as_of - 7 * DAY;
-    let week = db.costs_between(week_start, snap.as_of + DAY)?;
+    let week = db.costs_with_policy(week_start, snap.as_of + DAY, policy)?;
     let mut customers = vec![];
     let mut by_feature_cost: BTreeMap<String, i64> = BTreeMap::new();
     let mut by_feature_units: BTreeMap<String, f64> = BTreeMap::new();
@@ -271,6 +277,7 @@ pub fn analyse(snap: &Snapshot, db: &Db) -> Result<Analysis> {
     Ok(Analysis {
         as_of: snap.as_of,
         windows: snap.windows.clone(),
+        cost_sources: db.cost_sources(policy)?,
         totals: Totals {
             customers: customers.len(),
             mrr_cents: snap.customers.iter().filter(|c| c.sub_status != "canceled").map(|c| c.mrr_cents).sum(),

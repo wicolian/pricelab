@@ -4,7 +4,7 @@
 
 use crate::{
     config::Config,
-    db::Db,
+    db::{Db, SpendPolicy},
     stripe::{i, s, Form, Stripe},
 };
 use anyhow::Result;
@@ -213,6 +213,10 @@ pub async fn run(st: &Stripe, cfg: &Config, db: &Db) -> Result<Snapshot> {
 /// puts the ai cost on each customer month: reported cost events first, then
 /// usage times the unit costs set on the workspace page for months without any
 pub fn attach_costs(customers: &mut [Customer], windows: &[Window], db: &Db) -> Result<()> {
+    attach_costs_with_policy(customers, windows, db, &db.spend_policy()?)
+}
+
+pub fn attach_costs_with_policy(customers: &mut [Customer], windows: &[Window], db: &Db, policy: &SpendPolicy) -> Result<()> {
     for c in customers.iter_mut() {
         for m in c.months.iter_mut() {
             m.cost_micros = 0;
@@ -224,7 +228,7 @@ pub fn attach_costs(customers: &mut [Customer], windows: &[Window], db: &Db) -> 
     }
     // ai cost per window
     for (wi, w) in windows.iter().enumerate() {
-        let rows = db.costs_between(w.start, w.end)?;
+        let rows = db.costs_with_policy(w.start, w.end, policy)?;
         for row in rows {
             if let Some(c) = customers.iter_mut().find(|c| c.id == row.customer) {
                 let m = &mut c.months[wi];

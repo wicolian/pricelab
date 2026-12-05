@@ -14,6 +14,7 @@ pub struct Cred {
     pub key: String,
     /// where the key came from, for the report: an env var name or "pasted"
     pub from: String,
+    pub one_time: bool,
     pub base_url: Option<String>,
 }
 
@@ -183,6 +184,7 @@ pub async fn collect(owner: &str, c: &Cred, from: i64, to: i64) -> (SourceView, 
     match res {
         Ok((lines, attribution, note)) => {
             view.state = "connected".into();
+            view.one_time = c.one_time;
             view.cost_micros = lines.iter().map(|l| l.cost_micros).sum();
             view.lines = lines.len();
             view.attribution = attribution;

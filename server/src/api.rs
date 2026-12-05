@@ -264,8 +264,15 @@ pub fn router(app: App) -> Router {
         .route("/api/metronome", get(metronome_ledger))
         .route("/api/activity", get(activity))
         .route("/api/cost-events", post(cost_events))
+        .route("/api/audr", post(audr_records))
+        .route("/api/harness/check", get(harness_check_get).post(harness_check_post))
+        .route("/api/harness/rule", get(harness_rule_get).post(harness_rule_set))
+        .route("/api/ontology", get(ontology_get))
+        .route("/api/ontology/draft", post(ontology_draft))
+        .route("/api/ontology/approve", post(ontology_approve))
         .route("/api/sources", get(get_sources))
         .route("/api/sources/run", post(run_sources))
+        .route("/api/sources/spend", axum::routing::put(set_spend_sources))
         .route("/api/playground/data", get(playground_data))
         .route("/api/playground/check", post(playground_check))
         .route("/api/stripe/webhook", post(webhook))
@@ -514,11 +521,10 @@ async fn set_unit_costs(State(app): State<App>, W(ws): W, Json(costs): Json<BTre
 }
 
 /// the gross margin on ai usage this workspace drafts prices for
+/// the approved pricing ontology's margin target wins over the workspace setting
 fn target_margin(ws: &Ws) -> f64 {
-    ws.db
-        .get::<f64>("target_margin_pct")
-        .ok()
-        .flatten()
+    crate::ontology::margin_target(&ws.db)
+        .or_else(|| ws.db.get::<f64>("target_margin_pct").ok().flatten())
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(pricing::MIN_TARGET_MARGIN_PCT, pricing::MAX_TARGET_MARGIN_PCT))
         .unwrap_or(pricing::DEFAULT_TARGET_MARGIN_PCT)
@@ -536,6 +542,7 @@ fn margin_view(app: &App, ws: &Ws) -> Result<Value, ApiError> {
         // the models on screen were drafted at another margin: ask the ai again to use this one
         "drafted_at_pct": drafted,
         "stale": drafted.is_some_and(|d| d != pct),
+        "from_ontology": crate::ontology::margin_target(&ws.db).is_some(),
         "demo": is_demo(app, ws),
     }))
 }
@@ -551,6 +558,12 @@ struct MarginIn {
 
 async fn set_target_margin(State(app): State<App>, W(ws): W, Json(body): Json<MarginIn>) -> R<Value> {
     writable(&app, &ws, "change the target margin")?;
+    if let Some(o) = crate::ontology::approved(&ws.db)? {
+        return Err(bad(
+            StatusCode::CONFLICT,
+            format!("Version {} of the pricing ontology sets the margin target. Draft and approve a new version to change it.", o.version),
+        ));
+    }
     let v = body.target_margin_pct;
     if !v.is_finite() || !(pricing::MIN_TARGET_MARGIN_PCT..=pricing::MAX_TARGET_MARGIN_PCT).contains(&v) {
         return Err(bad(
@@ -611,7 +624,11 @@ async fn start_seed(State(app): State<App>, W(ws): W) -> R<SeedState> {
 
 /// on a public demo the server's own workspace is view only: nothing writes to its stripe account
 fn writable(app: &App, ws: &Ws, what: &str) -> Result<(), ApiError> {
-    if is_demo(app, ws) {
+    write_allowed(is_demo(app, ws), what)
+}
+
+fn write_allowed(demo: bool, what: &str) -> Result<(), ApiError> {
+    if demo {
         return Err(bad(StatusCode::FORBIDDEN, format!("This is demo data, so it is view only. Connect your own sandbox to {what}.")));
     }
     Ok(())
@@ -1679,6 +1696,11 @@ async fn connect_oauth(
         Some(w) => w.db.clone(),
         None => Db::open(&path)?,
     };
+    if app.get(&id).is_none() {
+        let mut policy = db.spend_policy()?;
+        policy.collectors.clear();
+        crate::sources::update_spend_policy(&db, &policy)?;
+    }
     let ws = make_ws(&id, cfg, db, true).await?;
     let email = ws.account["email"].as_str().unwrap_or("").to_string();
     let name = account_name(&ws.account);
@@ -1699,7 +1721,11 @@ async fn restore_session(app: &App, id: &str) -> Option<Arc<Ws>> {
     if let Some(dir) = std::path::Path::new(&path).parent() {
         std::fs::create_dir_all(dir).ok()?;
     }
-    let ws = Arc::new(make_ws(id, cfg, Db::open(&path).ok()?, true).await.ok()?);
+    let db = Db::open(&path).ok()?;
+    let mut policy = db.spend_policy().ok()?;
+    policy.collectors.clear();
+    crate::sources::update_spend_policy(&db, &policy).map_err(|err| tracing::warn!(workspace = id, "could not update saved spend policy: {err:#}")).ok()?;
+    let ws = Arc::new(make_ws(id, cfg, db, true).await.ok()?);
     app.workspaces.write().unwrap().insert(id.to_string(), ws.clone());
     Some(ws)
 }
@@ -1768,35 +1794,47 @@ async fn metronome_ledger(W(ws): W) -> R<Value> {
     Ok(Json(json!({"enabled": true, "customer": customer, "metric": metric, "by_model": by_model, "from": to - 30 * 86_400, "to": to})))
 }
 
+/// who may send cost: the ingest token when one is set, else any workspace but the look-only demo
+fn ingest_allowed(app: &App, ws: &Ws, headers: &HeaderMap, what: &str) -> Result<(), ApiError> {
+    let Ok(token) = std::env::var("PRICELAB_INGEST_TOKEN") else {
+        return writable(app, ws, what);
+    };
+    check_ingest_token(&token, headers)
+}
+
+fn audr_ingest_allowed(demo: bool, token: Option<&str>, headers: &HeaderMap) -> Result<(), ApiError> {
+    write_allowed(demo, "send AUDR records")?;
+    token.map_or(Ok(()), |token| check_ingest_token(token, headers))
+}
+
+fn check_ingest_token(token: &str, headers: &HeaderMap) -> Result<(), ApiError> {
+    let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let want = format!("Bearer {token}");
+    let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+    if !same {
+        return Err(bad(StatusCode::UNAUTHORIZED, "Bad ingest token"));
+    }
+    Ok(())
+}
+
+fn valid_cost_event(e: &CostEvent, now: i64) -> bool {
+    (0..=100_000_000).contains(&e.cost_micros)
+        && e.ts > now - 400 * 86_400
+        && e.ts < now + 86_400
+        && [&e.id, &e.customer, &e.feature, &e.model].iter().all(|s| !s.is_empty() && s.len() <= 200)
+        && e.input_tokens >= 0
+        && e.output_tokens >= 0
+        // src: ids belong to cost pricelab collects from the providers itself
+        && !e.id.starts_with("src:")
+}
+
 async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(events): Json<Vec<CostEvent>>) -> R<Value> {
-    let token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
-    // without a token, the shared demo workspace stays look-only like every other write
-    if token.is_none() {
-        writable(&app, &ws, "send cost events")?;
-    }
-    if let Some(token) = token {
-        let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-        let want = format!("Bearer {token}");
-        let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
-        if !same {
-            return Err(bad(StatusCode::UNAUTHORIZED, "Bad ingest token"));
-        }
-    }
+    ingest_allowed(&app, &ws, &headers, "send cost events")?;
     if events.len() > 5000 {
         return Err(bad(StatusCode::PAYLOAD_TOO_LARGE, "Send at most 5000 events per call"));
     }
     let now = chrono::Utc::now().timestamp();
-    let ok = |e: &CostEvent| {
-        (0..=100_000_000).contains(&e.cost_micros)
-            && e.ts > now - 400 * 86_400
-            && e.ts < now + 86_400
-            && [&e.id, &e.customer, &e.feature, &e.model].iter().all(|s| !s.is_empty() && s.len() <= 200)
-            && e.input_tokens >= 0
-            && e.output_tokens >= 0
-            // src: ids belong to cost pricelab collects from the providers itself
-            && !e.id.starts_with("src:")
-    };
-    if let Some(bad_one) = events.iter().find(|e| !ok(e)) {
+    if let Some(bad_one) = events.iter().find(|e| !valid_cost_event(e, now)) {
         return Err(bad(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("event {} is out of range: cost_micros 0 to 100000000, ts within the last 400 days, short ids that do not start with src:", bad_one.id.chars().take(40).collect::<String>()),
@@ -1804,6 +1842,137 @@ async fn cost_events(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(
     }
     let n = ws.db.insert_costs(&events)?;
     Ok(Json(json!({"stored": n})))
+}
+
+/// AUDR records (https://openaudr.dev): one record, a JSON array, or NDJSON.
+/// pricelab is the sink: dedupe on record_id, merge on (customer, run_id, span_id)
+async fn audr_records(State(app): State<App>, W(ws): W, headers: HeaderMap, body: String) -> R<Value> {
+    let token = std::env::var("PRICELAB_INGEST_TOKEN").ok();
+    audr_ingest_allowed(is_demo(&app, &ws), token.as_deref(), &headers)?;
+    let values = crate::audr::split_body(&body).map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
+    if values.len() > 5000 {
+        return Err(bad(StatusCode::PAYLOAD_TOO_LARGE, "Send at most 5000 records per call"));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let (mut keep, mut ignored) = (vec![], vec![]);
+    for (i, v) in values.iter().enumerate() {
+        match crate::audr::parse(v, now) {
+            Ok(crate::audr::Parsed::Keep(r)) => keep.push(r),
+            Ok(crate::audr::Parsed::Ignore { record_id, reason }) => ignored.push(json!({"record_id": record_id, "reason": reason})),
+            Err(m) => {
+                let id = v.get("record_id").and_then(Value::as_str).map(|s| s.chars().take(64).collect::<String>());
+                let which = id.map(|id| format!("record {} ({id})", i + 1)).unwrap_or_else(|| format!("record {}", i + 1));
+                return Err(bad(StatusCode::BAD_REQUEST, format!("{which}: {m}")));
+            }
+        }
+    }
+    let out = ws.db.ingest_audr(&keep)?.map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
+    // the runs this batch touched, counted with the pricing ontology's outcome rule
+    let runs: Vec<_> = keep.iter().map(|r| (r.customer.as_str(), r.run_id.as_str()))
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let rows = if runs.is_empty() { vec![] } else { ws.db.audr_task_rows(None, &runs, 0, 0)? };
+    let (resolved, total) = crate::ontology::count_tasks(&crate::ontology::outcome_rule(&ws.db), &rows);
+    Ok(Json(json!({
+        "stored": out.stored, "duplicates": out.duplicates, "unpriced": out.unpriced, "ignored": ignored,
+        "tasks": {"resolved": resolved, "total": total},
+    })))
+}
+
+#[derive(Deserialize)]
+struct CheckQuery {
+    customer: String,
+    model: String,
+}
+
+/// the pricing harness asks before a model call: allow, downgrade or cap.
+/// read only, so it answers on the demo too; the demo's rule stays off
+async fn harness_check(app: &App, ws: &Ws, headers: &HeaderMap, q: CheckQuery) -> R<Value> {
+    if std::env::var("PRICELAB_INGEST_TOKEN").is_ok() {
+        ingest_allowed(app, ws, headers, "check calls")?;
+    }
+    for (name, v) in [("customer", &q.customer), ("model", &q.model)] {
+        if v.trim().is_empty() || v.len() > 200 {
+            return Err(bad(StatusCode::BAD_REQUEST, format!("{name} must be 1 to 200 characters")));
+        }
+    }
+    let d = crate::harness::check(&ws.db, &q.customer, &q.model)?;
+    if d.losing {
+        tracing::info!(customer = %q.customer, model = %q.model, decision = ?d.decision, "harness check: losing customer");
+    }
+    Ok(Json(json!(d)))
+}
+
+async fn harness_check_get(State(app): State<App>, W(ws): W, headers: HeaderMap, Query(q): Query<CheckQuery>) -> R<Value> {
+    harness_check(&app, &ws, &headers, q).await
+}
+
+async fn harness_check_post(State(app): State<App>, W(ws): W, headers: HeaderMap, Json(q): Json<CheckQuery>) -> R<Value> {
+    harness_check(&app, &ws, &headers, q).await
+}
+
+async fn harness_rule_get(W(ws): W) -> R<Value> {
+    Ok(Json(json!(crate::harness::rule(&ws.db)?)))
+}
+
+async fn harness_rule_set(State(app): State<App>, W(ws): W, Json(rule): Json<crate::harness::Rule>) -> R<Value> {
+    writable(&app, &ws, "change the harness rule")?;
+    rule.check().map_err(|m| bad(StatusCode::BAD_REQUEST, m))?;
+    crate::harness::save_rule(&ws.db, &rule)?;
+    Ok(Json(json!(rule)))
+}
+
+/// the approved pricing ontology, else the saved draft, else a draft built now
+/// and not saved (so the look-only demo can show one too)
+async fn ontology_get(W(ws): W) -> R<Value> {
+    if let Some(o) = crate::ontology::approved(&ws.db)? {
+        let pending = crate::ontology::draft(&ws.db)?.is_some();
+        return Ok(Json(json!({"ontology": o, "draft_pending": pending})));
+    }
+    if let Some(d) = crate::ontology::draft(&ws.db)? {
+        return Ok(Json(json!({"ontology": d, "saved": true})));
+    }
+    let snap: Option<Snapshot> = ws.db.get("snapshot")?;
+    let d = crate::ontology::build_draft(snap.as_ref(), &ws.db, target_margin(&ws), chrono::Utc::now().timestamp())?;
+    Ok(Json(json!({"ontology": d, "saved": false})))
+}
+
+/// the ontology the MCP tool reports: (document, approved, saved), same order as GET /api/ontology
+fn current_ontology(ws: &Ws) -> anyhow::Result<(Value, bool, bool)> {
+    if let Some(o) = crate::ontology::approved(&ws.db)? {
+        return Ok((serde_json::to_value(o)?, true, true));
+    }
+    if let Some(d) = crate::ontology::draft(&ws.db)? {
+        return Ok((serde_json::to_value(d)?, false, true));
+    }
+    let snap: Option<Snapshot> = ws.db.get("snapshot")?;
+    let d = crate::ontology::build_draft(snap.as_ref(), &ws.db, target_margin(ws), chrono::Utc::now().timestamp())?;
+    Ok((serde_json::to_value(d)?, false, false))
+}
+
+async fn ontology_draft(State(app): State<App>, W(ws): W) -> R<Value> {
+    writable(&app, &ws, "draft a pricing ontology")?;
+    let snap: Option<Snapshot> = ws.db.get("snapshot")?;
+    let d = crate::ontology::build_draft(snap.as_ref(), &ws.db, target_margin(&ws), chrono::Utc::now().timestamp())?;
+    crate::ontology::save_draft(&ws.db, &d)?;
+    Ok(Json(json!({"ontology": d, "saved": true})))
+}
+
+#[derive(Deserialize)]
+struct ApproveIn {
+    approved_by: String,
+    /// an edited copy; without it the saved draft is approved
+    #[serde(default)]
+    ontology: Option<crate::ontology::Ontology>,
+}
+
+async fn ontology_approve(State(app): State<App>, W(ws): W, Json(body): Json<ApproveIn>) -> R<Value> {
+    writable(&app, &ws, "approve a pricing ontology")?;
+    let o = crate::ontology::approve(&ws.db, body.ontology, &body.approved_by, chrono::Utc::now().timestamp())?
+        .map_err(|error| match error {
+            crate::ontology::ApproveError::NoDraft => bad(StatusCode::CONFLICT, "No draft to approve. POST /api/ontology/draft first"),
+            crate::ontology::ApproveError::Invalid(message) => bad(StatusCode::BAD_REQUEST, message),
+        })?;
+    Ok(Json(json!({"ontology": o})))
 }
 
 #[derive(Deserialize, Default)]
@@ -1821,9 +1990,42 @@ struct SourcesRun {
 /// own run, or the demo's example
 async fn get_sources(W(ws): W) -> R<Value> {
     let report: Option<crate::sources::Report> = ws.db.get("sources_report")?;
-    Ok(Json(json!({"report": report, "providers": crate::sources::Provider::ALL.iter().map(|p| json!({
-        "id": p.id(), "name": p.name(), "key_env": p.key_envs().first(), "hint": p.key_hint(), "unsupported": p.unsupported(),
-    })).collect::<Vec<_>>()})))
+    let policy = ws.db.spend_policy()?;
+    let cost_sources = ws.db.cost_sources(&policy)?;
+    let report = report.map(|report| report.with_cost_sources(cost_sources.clone()));
+    Ok(Json(json!({
+        "report": report,
+        "cost_sources": cost_sources,
+        "audr_spend_sources": policy.audr,
+        "providers": crate::sources::Provider::ALL.iter().map(|p| json!({
+            "id": p.id(), "name": p.name(), "key_env": p.key_envs().first(), "hint": p.key_hint(), "unsupported": p.unsupported(),
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct SpendSettings {
+    audr: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    remove_imports: std::collections::BTreeSet<String>,
+}
+
+async fn set_spend_sources(State(app): State<App>, W(ws): W, Json(input): Json<SpendSettings>) -> R<Value> {
+    writable(&app, &ws, "change the cost source")?;
+    if input.audr.len() > 100 || input.audr.iter().any(|id| !crate::audr::valid_billing_source(id)) {
+        return Err(bad(StatusCode::BAD_REQUEST, "Send up to 100 lowercase billing source IDs in audr."));
+    }
+    if input.remove_imports.len() > 100 || input.remove_imports.iter().any(|id| !crate::audr::valid_billing_source(id)) {
+        return Err(bad(StatusCode::BAD_REQUEST, "Send up to 100 lowercase billing source IDs in remove_imports."));
+    }
+    let _guard = ws.syncing.lock().await;
+    let mut policy = ws.db.spend_policy()?;
+    policy.audr = input.audr;
+    policy.remove_imports(&input.remove_imports);
+    let cost_sources = ws.db.cost_sources(&policy)?;
+    crate::sources::update_spend_policy(&ws.db, &policy)?;
+    tracing::info!(workspace = %ws.id, audr_sources = policy.audr.len(), "updated margin cost sources");
+    Ok(Json(json!({"cost_sources": cost_sources, "audr_spend_sources": policy.audr})))
 }
 
 /// read the providers now and store their cost. a visitor workspace only uses the
@@ -1838,19 +2040,14 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
         // a base url from the request goes only with a key from the same request: a server key never leaves for a url someone typed
         if let Some(k) = body.keys.get(p.id()).map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
             let base_url = if p == crate::sources::Provider::Litellm { body.litellm_base_url.clone() } else { None };
-            creds.push(crate::sources::providers::Cred { provider: p, key: k, from: "this screen".into(), base_url });
+            creds.push(crate::sources::providers::Cred { provider: p, key: k, from: "this screen".into(), one_time: true, base_url });
             continue;
         }
         if ws.visitor {
             continue;
         }
-        let names: Vec<&str> = match file.as_ref().and_then(|f| f.sources.iter().find(|s| s.provider == p)) {
-            Some(s) => vec![s.key_env.as_str()],
-            None => p.key_envs().to_vec(),
-        };
-        if let Some((from, key)) = crate::sources::env_key(&names) {
-            let base_url = file.as_ref().and_then(|f| f.sources.iter().find(|s| s.provider == p)).and_then(|s| s.base_url.clone());
-            creds.push(crate::sources::providers::Cred { provider: p, key, from, base_url });
+        if let Some(cred) = crate::sources::provider_cred_from_env(p, file.as_ref()) {
+            creds.push(cred);
         }
     }
     // a hosted server never calls an address a visitor typed: LiteLLM runs next to the app, so use pricelab init there
@@ -1858,6 +2055,12 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
         return Err(bad(StatusCode::UNPROCESSABLE_ENTITY, "LiteLLM runs next to your app. Read it with pricelab init on that machine."));
     }
     let _guard = ws.syncing.lock().await;
+    let mut policy = ws.db.spend_policy()?;
+    let configured = if ws.visitor { Default::default() } else { crate::sources::configured_collectors(file.as_ref()) };
+    if configured != policy.collectors {
+        policy.collectors = configured;
+        crate::sources::update_spend_policy(&ws.db, &policy)?;
+    }
     let mut snap: Snapshot = match ws.db.get("snapshot")? {
         Some(s) => s,
         None => sync::run(&ws.st.clone().read_only(), &ws.cfg, &ws.db).await?,
@@ -1872,7 +2075,7 @@ async fn run_sources(State(app): State<App>, W(ws): W, body: Option<Json<Sources
     let mut r = crate::sources::make_report(false, crate::sources::stripe_view(&snap), mv, views, &att, vec![], from, to, if ws.visitor { 0 } else { every }, None);
     r.note = if ws.visitor { "Keys from this screen were used for this run only and were not stored.".into() } else { String::new() };
     ws.db.put("sources_report", &r)?;
-    Ok(Json(r))
+    Ok(Json(r.with_cost_sources(ws.db.cost_sources(&ws.db.spend_policy()?)?)))
 }
 
 /// the public demo: build the margin check, the pricing models and one replay once
@@ -2706,7 +2909,15 @@ async fn mcp_answer(app: &App, token: &str, body: &[u8]) -> Response {
                 let _ = ws.db.put("mcp_used_at", &chrono::Utc::now().timestamp());
                 let _ = ws.db.put("mcp_used_tool", &name.to_string());
             }
-            match mcp::call(&data, name, &req["params"]["arguments"]) {
+            let answer = if name == mcp::ONTOLOGY_TOOL {
+                match current_ontology(&ws) {
+                    Ok((o, approved, saved)) => Some(mcp::ontology_answer(&data.business, demo, approved, saved, o)),
+                    Err(_) => return Json(rpc_err(&id, -32603, "Could not read the pricing ontology")).into_response(),
+                }
+            } else {
+                mcp::call(&data, name, &req["params"]["arguments"])
+            };
+            match answer {
                 Some(v) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}], "structuredContent": v, "isError": false}),
                 None => return Json(rpc_err(&id, -32602, &format!("Unknown tool: {name}"))).into_response(),
             }
@@ -2723,5 +2934,180 @@ async fn demo_page(Path(slug): Path<String>) -> Response {
     match context::demo_html(&slug) {
         Some(html) => ([(header::CACHE_CONTROL, "public, max-age=300")], Html(html)).into_response(),
         None => (StatusCode::NOT_FOUND, "No such demo page").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod ingest_tests {
+    use super::*;
+
+    #[test]
+    fn audr_demo_write_policy_wins_over_authentication() {
+        let headers = HeaderMap::new();
+        for configured in [None, Some("configured")] {
+            let refusal = audr_ingest_allowed(true, configured, &headers).unwrap_err();
+            assert_eq!(refusal.0, StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[test]
+    fn legacy_cost_events_accept_caller_ids_with_audr_prefix() {
+        let event = CostEvent {
+            id: "audr:application-call".into(),
+            customer: "cus_fixture".into(),
+            feature: "chat".into(),
+            model: "model-fixture".into(),
+            input_tokens: 1,
+            output_tokens: 1,
+            cost_micros: 1,
+            ts: 100,
+        };
+        assert!(valid_cost_event(&event, 101));
+    }
+}
+
+#[cfg(test)]
+mod spend_tests {
+    use super::*;
+    use crate::{
+        playground::{to_snapshot, CustomerRow, Tables},
+        sources::{self, CostLine, Dim, DimKind, Provider, SourceView, DAY},
+    };
+
+    #[tokio::test]
+    async fn audr_round_five_visitor_import_supplies_margin_until_put_selects_audr() {
+        let db = Db::open(":memory:").unwrap();
+        let now = 20_000 * DAY;
+        let customer = "cus_fixture";
+        let mut snap = to_snapshot(&Tables {
+            customers: vec![CustomerRow { id: customer.into(), name: "Test account".into(), plan: "Test plan".into(), seats: 1 }],
+            ..Default::default()
+        }, now).unwrap();
+        let bill = CostLine {
+            provider: Provider::Anthropic,
+            day: now - DAY,
+            cost_micros: 15_000,
+            model: "model-a".into(),
+            tokens: 0,
+            requests: 1,
+            dims: vec![Dim { kind: DimKind::User, id: customer.into(), name: String::new() }],
+        };
+        let view = SourceView {
+            id: "anthropic".into(),
+            state: "connected".into(),
+            one_time: true,
+            ..Default::default()
+        };
+        sources::apply(&db, &mut snap, &[bill], &[view], &Default::default(), now - DAY, now, true).unwrap();
+
+        let saved_cost = || {
+            let saved: Snapshot = db.get("snapshot").unwrap().unwrap();
+            saved.customers[0].months.last().unwrap().cost_micros
+        };
+        assert_eq!(saved_cost(), 15_000);
+
+        let cfg = Config::from_env().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let ws = Ws {
+            id: id.clone(),
+            cfg: cfg.clone(),
+            st: Stripe::new(String::new(), None).unwrap(),
+            db: db.clone(),
+            metronome: None,
+            replay: Default::default(),
+            switch: Default::default(),
+            crash: Default::default(),
+            syncing: Default::default(),
+            seeding: Default::default(),
+            account: Value::Null,
+            visitor: true,
+            last_seen: Default::default(),
+            warm: Default::default(),
+            warm_error: Default::default(),
+            link: None,
+        };
+        let app = App {
+            base: cfg,
+            workspaces: Arc::new(RwLock::new(HashMap::from([(id.clone(), Arc::new(ws))]))),
+            billing: None,
+            accounts: Db::open(":memory:").unwrap(),
+            vault: None,
+            oauth: oauth::Setup::from_env(),
+            slack: finance::Setup::from_env(),
+            demo_limits: Default::default(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/sources/spend", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let put_spend = |body: Value| {
+            let req = client.put(&url).header(header::COOKIE, format!("{COOKIE}={id}")).json(&body);
+            async move { req.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
+        };
+
+        let settings = put_spend(json!({"audr": ["anthropic"]})).await;
+        assert_eq!(settings["cost_sources"]["anthropic"], "audr");
+        assert_eq!(saved_cost(), 0);
+
+        let settings = put_spend(json!({"audr": []})).await;
+        assert_eq!(settings["cost_sources"]["anthropic"], "collector");
+        assert_eq!(saved_cost(), 15_000);
+
+        let settings = put_spend(json!({"audr": [], "remove_imports": ["anthropic"]})).await;
+        assert_eq!(settings["cost_sources"]["anthropic"], "audr");
+        assert_eq!(saved_cost(), 0);
+        assert_eq!(db.costs_raw(now - DAY).unwrap()[0].cost_micros, 15_000);
+        server.abort();
+    }
+
+    #[test]
+    fn audr_round_six_one_time_import_replaces_audr_spend_only_on_its_own_days() {
+        let db = Db::open(":memory:").unwrap();
+        let now = 20_000 * DAY;
+        let customer = "cus_fixture";
+        let mut snap = to_snapshot(&Tables {
+            customers: vec![CustomerRow { id: customer.into(), name: "Test account".into(), plan: "Test plan".into(), seats: 1 }],
+            ..Default::default()
+        }, now).unwrap();
+        let audr = |span: &str, ts: i64, cost_micros: i64| crate::audr::AudrRec {
+            record_id: format!("record-{span}"),
+            corrects: None,
+            component: "provider".into(),
+            merge_key: format!("run-fixture:{span}"),
+            run_id: "run-fixture".into(),
+            outcome: None,
+            customer: customer.into(),
+            feature: "chat".into(),
+            model: "model-a".into(),
+            billing_source: "anthropic".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            token_counts_reported: false,
+            cost_micros: Some(cost_micros),
+            ts,
+        };
+        // live AUDR before, inside and after the 30 days the import covers
+        db.ingest_audr(&[
+            audr("before", now - 40 * DAY + 3_600, 4_000),
+            audr("inside", now - 10 * DAY + 3_600, 6_000),
+            audr("after", now + 3_600, 2_000),
+        ]).unwrap().unwrap();
+        let bill = CostLine {
+            provider: Provider::Anthropic,
+            day: now - 10 * DAY,
+            cost_micros: 15_000,
+            model: "model-a".into(),
+            tokens: 0,
+            requests: 1,
+            dims: vec![Dim { kind: DimKind::User, id: customer.into(), name: String::new() }],
+        };
+        let view = SourceView { id: "anthropic".into(), state: "connected".into(), one_time: true, ..Default::default() };
+        sources::apply(&db, &mut snap, &[bill], &[view], &Default::default(), now - 30 * DAY, now, true).unwrap();
+
+        let spend = |from: i64, to: i64| db.costs_between(from, to).unwrap().iter().map(|r| r.cost_micros).sum::<i64>();
+        assert_eq!(spend(now - 30 * DAY, now), 15_000, "inside the import the bill replaces AUDR, counted once");
+        assert_eq!(spend(now - 60 * DAY, now - 30 * DAY), 4_000, "AUDR before the import still counts");
+        assert_eq!(spend(now, now + DAY), 2_000, "AUDR after the import still counts");
+        assert_eq!(db.cost_sources(&db.spend_policy().unwrap()).unwrap()["anthropic"], crate::db::SpendFeed::Collector);
     }
 }

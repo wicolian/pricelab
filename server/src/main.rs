@@ -1,5 +1,6 @@
 mod activity;
 mod alert;
+mod audr;
 mod api;
 mod config;
 mod crash;
@@ -26,7 +27,9 @@ mod seed;
 mod enterprise;
 mod finance;
 mod oauth;
+mod ontology;
 mod guard;
+mod harness;
 mod outcome;
 mod vault;
 mod webhook;
@@ -94,6 +97,14 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let db = db::Db::open(&cfg.db_path)?;
+    let mut spend_policy = db.spend_policy()?;
+    spend_policy.collectors = if cfg.default_readonly {
+        Default::default()
+    } else {
+        let file = sources::load_config(&sources::config_path()).ok().flatten();
+        sources::configured_collectors(file.as_ref())
+    };
+    sources::update_spend_policy(&db, &spend_policy)?;
     let metronome = cfg.metronome_key.clone().map(metronome::Metronome::new);
     if cmd == "serve" {
         return serve(cfg, db).await;

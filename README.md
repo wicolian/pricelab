@@ -122,7 +122,69 @@ curl -X POST localhost:8080/api/cost-events -H 'content-type: application/json' 
   -d '[{"id":"call_1","customer":"cus_123","feature":"pipwick_agent_run","model":"gpt-6-luna","input_tokens":900,"output_tokens":300,"cost_micros":4200,"ts":1796000000}]'
 ```
 
-Or set a cost per unit for each meter on the **Connections** page. Pricing drafts charge a multiple of these costs set by your target margin.
+Or send [AUDR](https://openaudr.dev) records (Agent Usage Detail Record, an open format for one metered AI operation). Post one record, a JSON array, or NDJSON:
+
+```
+curl -X POST localhost:8080/api/audr -H 'content-type: application/json' -d '{
+  "spec_version":"1.1.0","record_id":"01K4N8D2J4P7Q9R3S6T8V1W5X1",
+  "emitter":{"component":"router","name":"@audr/openrouter","version":"0.5.1"},
+  "timing":{"event_time":"2026-12-05T09:00:00.000Z"},
+  "resource":{"provider":"anthropic","type":"model","name":"claude-sonnet-5-5","operation":"generation","modality":"text"},
+  "run":{"run_id":"01K4N8B0M2C5F7H9J1L3N6P8QR","span_id":"model-call-1"},
+  "attribution":{"environment":"production","account_id":"cus_123","feature_id":"agent_run"},
+  "usage":{"llm":{"input_tokens":1200,"output_tokens":300}},
+  "cost":{"total_cost":0.0084,"currency":"USD"}}'
+```
+
+`attribution.account_id` is the Stripe customer id, `attribution.feature_id` (or `labels.feature`) the feature, `resource.name` the model, and `cost.total_cost` in USD the cost. pricelab is the sink the spec describes: a `record_id` it has seen is skipped, a record with `corrects` replaces the one it names, and records from several emitters with the same Stripe customer, `run.run_id` and `run.span_id` count as one operation. A record with no `attribution.environment` is not counted, as the spec says. pricelab has no token price table, so a record with no USD cost is stored but adds no cost. The configured ingest token is required and the demo is always read-only for AUDR.
+
+Each workspace uses one spend feed per billing source in margin. A configured collector or a successful one-time import supplies the entire source's spend, even with partial coverage or an empty day. An ordinary OpenRouter key, for example, covers just that key's monthly spend. Other sources use AUDR. Keys pasted for a one-time import are used only for that request. Their imported spend stays active until the workspace removes the import from margin or switches to AUDR. Restart the server or run source collection to apply a change to collector configuration.
+
+Each live AUDR operation counts once. A router observation sets its billing source. For a direct operation, the record that supplies the cost also supplies the resource provider when present. AUDR supplies token counts where it reports them for the same customer, billing source, UTC day and model. The collector's tokens fill gaps, and an explicit AUDR count of zero is kept. The existing priority of app cost events sent to `/api/cost-events` still applies.
+
+`GET /api/sources` shows the active choice for each source in `cost_sources` and lists the explicit overrides in `audr_spend_sources`. Use `PUT /api/sources/spend` in the same workspace with `{"audr":["openrouter"]}` to use AUDR for OpenRouter spend. This replaces the workspace's override list. Send `{"audr":[]}` to restore the defaults. Include `"remove_imports":["openrouter"]` in the same request to stop using a one-time import as a feed while keeping its bill in storage. A configured collector still supplies spend unless the workspace picks AUDR. The server recalculates saved margin from stored rows before publishing a new choice, including on startup after an upgrade. The source report's coverage totals describe collector attribution, and the margin analysis includes the effective `cost_sources`.
+
+Or set a cost per unit for each meter on the **Connections** page.
+
+## Pricing harness
+
+`harness/ts` (`@pricelab/harness`, not published yet) wraps each AI call in your app. It tags the Stripe customer, keeps a run id and a span id per call, and sends one AUDR record per call to `/api/audr`, batched in the background. It can also ask pricelab first (`check: true`): a customer who already costs more than they pay can be moved to a cheaper model or capped, if your workspace turns that rule on. Sending and checking fail open: if pricelab is slow (150 ms) or down, the call goes ahead and records are dropped with a warning.
+
+```ts
+import { createHarness } from '@pricelab/harness'
+const pricelab = createHarness({ url: process.env.PRICELAB_URL!, token: process.env.PRICELAB_INGEST_TOKEN, check: true })
+
+const run = pricelab.run(customer.stripeId, { feature: 'agent_run' })
+const msg = await run.call({ model: 'claude-opus-5-5', provider: 'anthropic' }, (model) =>
+  anthropic.messages.create({ model, max_tokens: 1024, messages }),
+)
+run.resolve() // or run.fail('timeout'), run.escalate()
+
+// Vercel AI SDK: const model = wrapLanguageModel({ model: gateway('anthropic/claude-opus-5-5'), middleware: pricelab.middleware() })
+// then generateText({ model, prompt, providerOptions: { pricelab: { customer: customer.stripeId } } })
+```
+
+Cost comes from the provider when it reports it (OpenRouter, AI Gateway), else from your `price(model, usage)` function: pricelab has no token price table. The rule is per workspace and off by default (every answer is allow, a losing customer is only logged):
+
+```
+curl -X POST localhost:8080/api/harness/rule -H 'content-type: application/json' -d '{"action":"downgrade","cheaper_model":"claude-haiku-5-5","source_models":["claude-opus-5-5"]}'
+curl -X POST localhost:8080/api/harness/check -H 'content-type: application/json' -d '{"customer":"cus_123","model":"claude-opus-5-5"}'
+# {"decision":"downgrade","model":"claude-haiku-5-5","losing":true,"reason":"..."}
+```
+
+`action` is `allow` (log only), `downgrade` or `cap`. A downgrade only applies to the requested model IDs in `source_models`. A losing customer is one the last margin check found costing more than they paid. On the public demo the rule cannot be changed.
+
+## Pricing ontology
+
+One approved map of what your pricing words mean, so the harness, the AUDR intake and the pricing drafts agree. It names the customer (the Stripe customer id), each plan (Stripe product and its prices), each feature and what one billable unit of it is (the meter event), a task (a harness run), what counts as a resolved task, which costs count (AI only for now), and the margin target.
+
+```
+curl -X POST localhost:8080/api/ontology/draft      # a first version from Stripe plans and meters, cost events and harness runs
+curl localhost:8080/api/ontology                     # the approved version, else the draft (marked draft)
+curl -X POST localhost:8080/api/ontology/approve -H 'content-type: application/json' -d '{"approved_by":"you"}'
+```
+
+You can send an edited copy as `ontology` in the approve call. Approval applies edits to definitions and rules and keeps the Stripe observations from the server draft. Each approval is a new version. Once one is approved, its outcome rule decides what a resolved task is (`{"kind":"harness_outcome","values":["resolved"]}`, or `{"kind":"event","name":"ticket_closed"}` for a run with a record of that name), which `/api/audr` and `/api/harness/check` report as `tasks`; and its `margin_target.default_pct` is the margin the pricing drafts use (change it by approving a new version). On the public demo you can read a draft but not save or approve one. Pricing drafts charge a multiple of these costs set by your target margin.
 
 ## Screens
 
